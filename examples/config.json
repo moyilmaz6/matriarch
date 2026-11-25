@@ -1,0 +1,27 @@
+{
+  "name": "orders",
+  "new": true,
+  "instances": 3,
+  "postgres": {
+    "image": "postgres:19.0",
+    "storage": "10Gi",
+    "storageClass": "",
+    "cpu": "1",
+    "memory": "2Gi",
+    "settings": { "log_min_duration_statement": "500" },
+    "extensions": []
+  },
+  "archive": {
+    "store": "https://S3_HOST/BUCKET/orders",
+    "credentials": "orders-s3",
+    "key": "orders-key",
+    "authority": "",
+    "copyEvery": "24h0m0s",
+    "keep": "168h0m0s",
+    "hold": "3Gi"
+  },
+  "reads": { "maxLag": "10s" },
+  "timing": { "primaryLost": "4s", "replaceAfter": "30m0s", "rebuildEvery": "168h0m0s" },
+  "app": { "passwordSecret": "" },
+  "kubernetes": { "namespace": "NAMESPACE", "image": "matriarch:local", "spreadOver": "topology.kubernetes.io/zone" }
+}
