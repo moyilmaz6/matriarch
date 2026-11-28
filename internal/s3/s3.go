@@ -289,8 +289,11 @@ func (c *Client) GetRange(ctx context.Context, key string, from, length int64) (
 	}
 	if resp.StatusCode != http.StatusPartialContent {
 		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
+		switch resp.StatusCode {
+		case http.StatusOK:
 			return nil, fmt.Errorf("get %s: the store ignored the range", key)
+		case http.StatusRequestedRangeNotSatisfiable:
+			return nil, fmt.Errorf("get %s: range %d+%d: %w", key, from, length, ErrNotFound)
 		}
 		return nil, refusal("get "+key, resp)
 	}
