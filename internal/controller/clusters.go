@@ -73,7 +73,7 @@ type counting struct {
 	image  string
 }
 
-// objects is one cluster of the config as Kubernetes shows it: its member pods and claims under its label, the image and the mode one of its pods runs, and its ConfigMap.
+// objects is one cluster of the config as Kubernetes shows it: its member pods and claims under its label, the image and the mode one of its pods runs, and its ConfigMap with the config it last had.
 type objects struct {
 	n            int
 	name         string
@@ -81,15 +81,7 @@ type objects struct {
 	image        string
 	one, ran     bool
 	cm           *kube.ConfigMap
-}
-
-// rendered is the cluster's config as its ConfigMap last had it; zero when it has none.
-func (o objects) rendered() rendered.Config {
-	var r rendered.Config
-	if o.cm != nil {
-		json.Unmarshal([]byte(o.cm.Data[KeyConfig]), &r)
-	}
-	return r
+	last         rendered.Config
 }
 
 // marks is one cluster of the config as the store shows it: its folder, which the founding claim under its founding mark names, else the first cluster's members run; that folder's identity marker; and whether the folder holds its "stopped here" marker.
@@ -279,6 +271,9 @@ func (c *Controller) observe(ctx context.Context) (map[int]objects, error) {
 	}
 	for _, cm := range cms {
 		if o, n, ok := at(cm.Meta.Labels[LabelCluster]); ok && cm.Meta.Name == ClusterConfig(o.name) {
+			if err := json.Unmarshal([]byte(cm.Data[KeyConfig]), &o.last); err != nil {
+				return nil, fmt.Errorf("read the config of %s: %w", o.name, err)
+			}
 			o.cm = &cm
 			clusters[n] = o
 		}
@@ -429,7 +424,7 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 	if u.Replicas() {
 		r.Endpoint, r.Members = "", ReplicasService(r.Name)
 	}
-	last := o.rendered()
+	last := o.last
 	switch {
 	case u.Replicas():
 	case o.ran:
@@ -626,7 +621,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	takenOver := has && mb.claimed && mb.identity.TakesOver != "" && mb.identity.TakesOver == ms.folder
 	finished := has && (ms.stopped || takenOver || c.handedOver(rs.Name, bname))
 	if finished {
-		switch last := clusters[b].rendered().Change; {
+		switch last := clusters[b].last.Change; {
 		case mb.claimed && mb.identity.Follows:
 			kind = "follows"
 		case mb.claimed && mb.identity.TakesOver == mb.identity.FromCluster:
