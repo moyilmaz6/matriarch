@@ -305,7 +305,7 @@ func verifies(verifier, password string) bool {
 	count, salt64, _ := strings.Cut(params, ":")
 	stored64, server64, _ := strings.Cut(keys, ":")
 	iterations, err := strconv.Atoi(count)
-	if method != scramMethod || err != nil || iterations < 1 {
+	if method != scramMethod || err != nil || iterations != scramIterations {
 		return false
 	}
 	salt, err1 := base64.StdEncoding.DecodeString(salt64)
