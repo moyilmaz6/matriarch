@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -32,10 +31,6 @@ const (
 	defaultRegion = "us-east-1"
 	attempts      = 4
 	retryPause    = 200 * time.Millisecond
-	firstPartSize = 16 << 20
-	partsPerStep  = 2000
-	maxParts      = 10000
-	abortTimeout  = 30 * time.Second
 )
 
 // Place is one location in S3, written as a path-style URL: https://host[:port]/bucket[/prefix][?region=name]. The region defaults to us-east-1.
@@ -131,132 +126,6 @@ func (c *Client) Put(ctx context.Context, key string, body []byte, cond Conditio
 		return refusal("put "+key, resp)
 	}
 	return nil
-}
-
-// Upload sends a body of unknown length as one put when it fits the first part and as a large upload in parts otherwise.
-func (c *Client) Upload(ctx context.Context, key string, body io.Reader, cond Condition) (err error) {
-	var (
-		uploadID string
-		etags    []string
-	)
-	defer func() {
-		if err != nil && uploadID != "" {
-			c.abort(key, uploadID)
-		}
-	}()
-	buf := make([]byte, firstPartSize)
-	for {
-		size := partSize(len(etags))
-		if len(buf) < size {
-			buf = make([]byte, size)
-		}
-		n, readErr := io.ReadFull(body, buf[:size])
-		last := readErr == io.EOF || readErr == io.ErrUnexpectedEOF
-		if readErr != nil && !last {
-			return fmt.Errorf("upload %s: reading the body: %w", key, readErr)
-		}
-		if uploadID == "" && !last {
-			var next [1]byte
-			switch m, err := io.ReadFull(body, next[:]); {
-			case m == 0 && err == io.EOF:
-				last = true
-			case err != nil:
-				return fmt.Errorf("upload %s: reading the body: %w", key, err)
-			default:
-				body = io.MultiReader(bytes.NewReader(next[:]), body)
-			}
-		}
-		if last && uploadID == "" {
-			return c.Put(ctx, key, buf[:n], cond)
-		}
-		if uploadID == "" {
-			if uploadID, err = c.initiate(ctx, key); err != nil {
-				return err
-			}
-		}
-		if n > 0 {
-			if len(etags) == maxParts {
-				return fmt.Errorf("upload %s: more than %d parts", key, maxParts)
-			}
-			etag, err := c.uploadPart(ctx, key, uploadID, len(etags)+1, buf[:n])
-			if err != nil {
-				return err
-			}
-			etags = append(etags, etag)
-		}
-		if last {
-			return c.complete(ctx, key, uploadID, etags, cond)
-		}
-	}
-}
-
-func partSize(parts int) int { return firstPartSize << (parts / partsPerStep) }
-
-func (c *Client) initiate(ctx context.Context, key string) (string, error) {
-	resp, err := c.do(ctx, http.MethodPost, c.keyPath(key), map[string]string{"uploads": ""}, nil, nil)
-	if err != nil {
-		return "", fmt.Errorf("upload %s: %w", key, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", refusal("upload "+key, resp)
-	}
-	var result struct {
-		UploadID string `xml:"UploadId"`
-	}
-	if err := xml.NewDecoder(resp.Body).Decode(&result); err != nil || result.UploadID == "" {
-		return "", fmt.Errorf("upload %s: no upload id in the answer: %v", key, err)
-	}
-	return result.UploadID, nil
-}
-
-func (c *Client) uploadPart(ctx context.Context, key, uploadID string, number int, part []byte) (string, error) {
-	query := map[string]string{"partNumber": strconv.Itoa(number), "uploadId": uploadID}
-	resp, err := c.do(ctx, http.MethodPut, c.keyPath(key), query, nil, part)
-	if err != nil {
-		return "", fmt.Errorf("upload %s part %d: %w", key, number, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", refusal(fmt.Sprintf("upload %s part %d", key, number), resp)
-	}
-	return resp.Header.Get("ETag"), nil
-}
-
-func (c *Client) complete(ctx context.Context, key, uploadID string, etags []string, cond Condition) error {
-	var list bytes.Buffer
-	list.WriteString("<CompleteMultipartUpload>")
-	for i, etag := range etags {
-		fmt.Fprintf(&list, "<Part><PartNumber>%d</PartNumber><ETag>%s</ETag></Part>", i+1, strings.ReplaceAll(etag, `"`, "&quot;"))
-	}
-	list.WriteString("</CompleteMultipartUpload>")
-	resp, err := c.do(ctx, http.MethodPost, c.keyPath(key), map[string]string{"uploadId": uploadID}, condition(cond), list.Bytes())
-	if err != nil {
-		return fmt.Errorf("upload %s: completing: %w", key, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return refusal("upload "+key+": completing", resp)
-	}
-	// S3 may answer 200 and carry an error in the body.
-	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-	if !bytes.Contains(answer, []byte("<Error>")) {
-		return nil
-	}
-	code, message := errorCode(answer)
-	if code == "PreconditionFailed" {
-		return fmt.Errorf("upload %s: %w", key, ErrExists)
-	}
-	return fmt.Errorf("upload %s: completing: s3 refused: code %s: %s", key, code, message)
-}
-
-func (c *Client) abort(key, uploadID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), abortTimeout)
-	defer cancel()
-	resp, err := c.do(ctx, http.MethodDelete, c.keyPath(key), map[string]string{"uploadId": uploadID}, nil, nil)
-	if err == nil {
-		resp.Body.Close()
-	}
 }
 
 func (c *Client) Get(ctx context.Context, key string) (io.ReadCloser, error) {
