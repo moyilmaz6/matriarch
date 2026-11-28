@@ -250,6 +250,14 @@ The header of each gate file lists every scenario and how to group the runs.
 
 The full design, every decision and every accepted edge is in [docs/design.md](docs/design.md).
 
+## Contributing and releases
+
+- **PR titles** follow [Conventional Commits](https://www.conventionalcommits.org). `fix:` releases a patch, `feat:` a minor version, and `feat!:` or a `BREAKING CHANGE:` footer a major version (a minor one while below 1.0). `docs:`, `ci:`, `test:`, `refactor:` and `chore:` don't release anything. A check fails any PR whose title doesn't follow this.
+- **Merging** is squash-only, and the PR title becomes the commit message on main.
+- **Releases** run through release-please, which keeps a release PR open on main. Merging it tags `vX.Y.Z`, writes `CHANGELOG.md`, publishes the ARM and Intel image to `ghcr.io/moyilmaz6/matriarch`, and attaches the binaries to the GitHub release.
+- **Versions** start at 0.1.0 and stay below 1.0 for now.
+- **CI** runs `go vet`, the unit tests and the build on every PR. The Docker and Kubernetes gates are run locally, as described in [Testing](#testing).
+
 ## Glossary
 
 - **Member:** one Postgres plus its agent and disk, in a cluster of 3 or 5.
