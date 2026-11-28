@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -105,13 +106,24 @@ func New(place Place, creds func() Credentials, roots *x509.CertPool) *Client {
 	if place.Region == "" {
 		place.Region = defaultRegion
 	}
+	return &Client{place: place, creds: creds, http: &http.Client{Transport: transportFor(roots)}, attempts: attempts}
+}
+
+// transports holds one transport for each roots pool, so every client of a store shares its connections.
+var transports sync.Map
+
+func transportFor(roots *x509.CertPool) *http.Transport {
+	if t, ok := transports.Load(roots); ok {
+		return t.(*http.Transport)
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	transport.ResponseHeaderTimeout = time.Minute
 	if roots != nil {
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
-	return &Client{place: place, creds: creds, http: &http.Client{Transport: transport}, attempts: attempts}
+	t, _ := transports.LoadOrStore(roots, transport)
+	return t.(*http.Transport)
 }
 
 // Once is the client making one attempt at each request.
