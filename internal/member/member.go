@@ -152,6 +152,7 @@ type Member struct {
 	stopping     *agent.Stopping
 	// stopAt is where the log ended when this primary run closed the cluster for its stop, zero while it has not.
 	stopAt cluster.Position
+	open   bool
 
 	followed followed
 }

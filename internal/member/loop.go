@@ -717,7 +717,7 @@ func (a *Member) statusAnswer() cluster.StatusAnswer {
 		answer.Followers = a.followings()
 		answer.Broken = a.broken
 		answer.Unopened = a.cable.Unopened()
-		answer.Serves, answer.Follows, answer.Number = safety.Open(a.known), a.known.Log.Follows(), a.known.Log.Number()
+		answer.Serves, answer.Follows, answer.Number = a.open, a.known.Log.Follows(), a.known.Log.Number()
 		answer.Switch = a.switchSaid()
 	}
 	if status.Role == cluster.Primary && !a.body.Busy() {

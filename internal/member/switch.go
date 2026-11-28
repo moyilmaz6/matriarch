@@ -47,6 +47,7 @@ func (a *Member) closedKnowledge() safety.Closed {
 func (a *Member) newPrimaryRun() {
 	a.switching.closed = closed{}
 	a.stopAt = 0
+	a.open = false
 	a.body.ForgetAccess()
 }
 
@@ -61,6 +62,7 @@ func (a *Member) decideOpen(ctx context.Context, k safety.Knowledge) {
 	}
 	stopped, _ := a.stopping.Stopped(ctx, k.Log.Cluster)
 	open := safety.Open(k) && !a.wanted.Stop && !stopped
+	a.open = open
 	a.body.SetAccess(open)
 	if n := k.Log.Number(); open && n > a.switching.served {
 		a.switching.served = n
