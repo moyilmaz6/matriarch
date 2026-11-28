@@ -373,7 +373,6 @@ func runFetchLog(ctx context.Context, log *slog.Logger, args []string) error {
 	return errNotInArchive
 }
 
-// current is the config file as it is now, cfg while the file cannot be read.
 // fromFile reads the config file at each call, cfg while it cannot be read.
 func fromFile(cfg rendered.Config, configPath string) func() rendered.Config {
 	return func() rendered.Config {

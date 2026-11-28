@@ -689,7 +689,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 		case why != "":
 			held = append(held, why)
 		case n > 0:
-			b, has, bname = n, true, config.ClusterName(u.Name, n)
+			b, has = n, true
 			rb, pb := c.building(ub, n, objects{}, marks{}, kind, cluster.Folder(u.Archive.Store, from), rs, ms.folder, upgrades(ub, u, uKnown, um, pm))
 			st.runs[n], st.parts[n] = rb, pb
 			serving.keeps = from
