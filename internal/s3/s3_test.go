@@ -2,7 +2,9 @@ package s3
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -23,5 +25,22 @@ func TestSignMatchesAWSExample(t *testing.T) {
 	want := "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
 	if got := req.Header.Get("Authorization"); got != want {
 		t.Fatalf("authorization\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestGetRangePastTheEndIsNotFound(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+	}))
+	defer server.Close()
+	place, err := ParsePlace(server.URL + "/bucket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := New(place, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: "id", SecretAccessKey: "secret"}, nil
+	}), nil)
+	if _, err := client.GetRange(context.Background(), "pack", 100, 10); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("got %v, want ErrNotFound", err)
 	}
 }
