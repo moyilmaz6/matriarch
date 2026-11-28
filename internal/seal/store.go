@@ -1,7 +1,9 @@
 package seal
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -176,7 +178,14 @@ func (s *Store) Reseal(ctx context.Context, key string) (bool, error) {
 	if etag == "" {
 		return false, fmt.Errorf("reseal %s: the store gave no ETag", name)
 	}
-	if err := s.client.Put(ctx, name, keys.Seal(name, plain), s3.IfMatch(etag)); err != nil {
+	err = s.client.Put(ctx, name, keys.Seal(name, plain), s3.IfMatch(etag))
+	if errors.Is(err, s3.ErrExists) {
+		now, nowID, _, readErr := s.get(ctx, name)
+		if readErr == nil && nowID == keys.IDs()[0] && bytes.Equal(now, plain) {
+			return true, nil
+		}
+	}
+	if err != nil {
 		return false, fmt.Errorf("reseal %s: %w", name, err)
 	}
 	return true, nil
