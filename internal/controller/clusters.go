@@ -202,16 +202,21 @@ func (c *Controller) round(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var wg sync.WaitGroup
+	runs := map[int]*Cluster{}
 	for _, n := range slices.Sorted(maps.Keys(st.runs)) {
-		cfg := st.runs[n]
-		if err := c.render(readCtx, clusters[n].cm, cfg); err != nil {
+		if err := c.render(readCtx, clusters[n].cm, st.runs[n]); err != nil {
 			return err
 		}
-		run, err := c.cluster(cfg)
+		run, err := c.cluster(st.runs[n])
 		if err != nil {
 			return err
 		}
+		runs[n] = run
+	}
+	var wg sync.WaitGroup
+	for _, n := range slices.Sorted(maps.Keys(runs)) {
+		run := runs[n]
+		cfg := st.runs[n]
 		run.part = st.parts[n]
 		run.part.config = fingerprint
 		run.part.settles = n == s && settles(u, st, s)
