@@ -45,3 +45,18 @@ func TestEverySessionIsMatriarchs(t *testing.T) {
 		}
 	}
 }
+
+// TestVerifierIterations guards that a stored verifier with another iteration count, which admin can set, is reset without running its count.
+func TestVerifierIterations(t *testing.T) {
+	verifier, err := newVerifier("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !verifies(verifier, "secret") {
+		t.Fatalf("%q does not verify its own password", verifier)
+	}
+	huge := strings.Replace(verifier, "$4096:", "$2147483647:", 1)
+	if verifies(huge, "secret") {
+		t.Fatalf("%q verifies", huge)
+	}
+}
