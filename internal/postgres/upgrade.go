@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/moyilmaz6/matriarch/internal/atomicfile"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
@@ -161,10 +162,17 @@ func (p *Postgres) upgrade(ctx context.Context) error {
 	if out, err := p.pgUpgrade(ctx, next, "--link"); err != nil {
 		return fmt.Errorf("pg_upgrade: %s", lastLines(out, err))
 	}
+	disk := filepath.Dir(p.cfg.Data)
 	if err := os.Rename(p.cfg.Data, aside); err != nil {
 		return err
 	}
+	if err := atomicfile.SyncDir(disk); err != nil {
+		return err
+	}
 	if err := os.Rename(next, p.cfg.Data); err != nil {
+		return err
+	}
+	if err := atomicfile.SyncDir(disk); err != nil {
 		return err
 	}
 	p.segment.Store(0)
