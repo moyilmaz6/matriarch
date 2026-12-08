@@ -1,0 +1,28 @@
+# An application that uses the orders database.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop-api
+  namespace: shop
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: shop-api }
+  template:
+    metadata:
+      labels: { app: shop-api }
+    spec:
+      containers:
+        - name: api
+          image: example/shop-api:latest
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: orders-app, key: uri } }
+            - name: DATABASE_READ_URL
+              valueFrom: { secretKeyRef: { name: orders-app, key: read-uri } }
+          volumeMounts:
+            # The connection strings point at the ca.crt in this folder.
+            - { name: db, mountPath: /etc/matriarch/app, readOnly: true }
+      volumes:
+        - name: db
+          secret: { secretName: orders-app }

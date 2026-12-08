@@ -1,14 +1,17 @@
+# Read replicas of orders in another region, serving reads there.
+# See "Read replicas" in runbook.md for the Secrets and issuer it needs.
 apiVersion: matriarch.moyilmaz.com/v1alpha1
 kind: Postgres
 metadata:
   name: orders-eu
   namespace: shop-eu
 spec:
+  image: postgres:19.0
   password: orders-password
   issuer:
     name: matriarch-ca
   backup:
-    store: https://S3_HOST/BUCKET/orders
+    store: https://s3.amazonaws.com/MY_BUCKET/orders
     credentials: orders-eu-s3
     key: orders-key
   replica:

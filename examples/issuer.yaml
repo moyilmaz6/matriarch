@@ -1,0 +1,35 @@
+# A private root CA for the databases in this namespace, made and kept by cert-manager.
+# Matriarch asks this issuer for every certificate its members use.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: matriarch-bootstrap
+  namespace: shop
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: matriarch-ca
+  namespace: shop
+spec:
+  isCA: true
+  commonName: matriarch-ca
+  secretName: matriarch-ca
+  duration: 87600h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: matriarch-bootstrap
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: matriarch-ca
+  namespace: shop
+spec:
+  ca:
+    secretName: matriarch-ca

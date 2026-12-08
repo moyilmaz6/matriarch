@@ -1,60 +1,124 @@
 # Runbook
 
-## Install
+How to run Matriarch day to day. The [README](README.md) covers the first setup.
 
-cert-manager must be running, with an issuer of one private root CA dedicated to this Matriarch deployment. Each database's certificates name its namespace and endpoint, and its members accept no other database's.
+## Checking on a database
 
-    helm install matriarch oci://ghcr.io/moyilmaz6/charts/matriarch -n matriarch --create-namespace
+```bash
+kubectl get postgres -A
+kubectl describe postgres orders -n shop
+```
 
-To watch only some namespaces: `--set 'watchNamespaces={shop,blog}'`; the operator then gets permissions in those namespaces alone.
+`STATUS` is one of three answers:
 
-Upgrade the operator with `helm upgrade` and a newer chart. Helm never upgrades the resource definition in the chart's `crds/`, so apply the release's first:
+- **healthy**: everything was checked recently and every promise holds.
+- **recovering**: Matriarch is fixing something on its own. `status.doing` and `status.why` say what.
+- **needs you**: nothing improves until a person acts. `status.question` says exactly what to do.
 
-    kubectl apply -f https://raw.githubusercontent.com/moyilmaz6/matriarch/vX.Y.Z/charts/matriarch/crds/postgres.yaml
+A change has landed when `SETTLED` is `true`. Events on the object say what changed and when.
 
-## A database
+For dashboards, the operator serves Prometheus metrics on port 9090 of the Service `matriarch` in its namespace, at `/metrics`.
 
-In the database's namespace, create three Secrets:
+## Changing a database
 
-    kubectl -n shop create secret generic orders-s3 \
-      --from-literal=AWS_ACCESS_KEY_ID=... \
-      --from-literal=AWS_SECRET_ACCESS_KEY=...
-    kubectl -n shop create secret generic orders-key --from-file=key=orders.key
-    kubectl -n shop create secret generic orders-password --from-literal=password=...
+Edit the YAML and apply it again. Matriarch changes one thing at a time and keeps the database available where it can.
 
-The key seals everything in the store. Keep a copy outside the cluster. A store behind a private authority needs a Secret with `ca.crt`, named in `backup.authority`.
+- **Size, CPU, memory, settings:** reloaded at once where Postgres allows it, otherwise rolled member by member.
+- **Instances:** 3 and 5 move between each other with no stop. Moving between 1 and 3 or 5 builds a new cluster beside the old one, with a short stop at the switch.
+- **A newer Postgres minor version** (`postgres:19.0` to `postgres:19.1`): members restart one at a time.
+- **A newer major version** (`postgres:19` to `postgres:20`): Matriarch builds the new cluster beside the old one and switches over. Writes pause for a few seconds. Until the old copy is removed, setting the old image back returns to it, giving up the writes made since the switch.
 
-Then apply a `Postgres` object, as in `examples/postgres.yaml`. `instances` is 1, 3 or 5. `settings` takes Postgres's own names and values. `extensions` lists the untrusted extensions that `admin` may install; the image must carry them.
+A few fields can never change once set: `backup.store` and `issuer`. Kubernetes refuses the edit.
 
-## Connect
+## Upgrading Matriarch
 
-The Secret `orders-app` holds `uri`, `read-uri`, `username`, `password`, `dbname` and `ca.crt`. Mount it at `/etc/matriarch/app`, since both strings point at the authority there. Writes use `uri`. Reads that may lag use `read-uri`, in a separate pool. Create your databases and roles as `admin` in plain SQL. `docs/design.md` says what a commit warning and a commit error mean.
+Apply the new release's resource definition first, since Helm never upgrades it, then the chart:
 
-## Status
+```bash
+kubectl apply -f https://raw.githubusercontent.com/moyilmaz6/matriarch/vX.Y.Z/charts/matriarch/crds/postgres.yaml
+helm upgrade matriarch oci://ghcr.io/moyilmaz6/charts/matriarch -n matriarch --version X.Y.Z
+```
 
-    kubectl get postgres -n shop
-    kubectl describe postgres orders -n shop
+Upgrading Matriarch never changes your Postgres version. Members pick up the new version one at a time.
 
-`status.answer` is `healthy`, `recovering` or `needs you`, with a `question` when it needs you. Events on the object say what changed. A change has landed when `status.observedGeneration` is the object's generation and `status.settled` is true.
+## Backups
 
-The operator serves `/metrics` and `/status/NAMESPACE/NAME` on port 9090 of the Service `matriarch`.
+Matriarch writes every confirmed change to S3 and takes a full copy every day (`backup.copyEvery`), keeping a week (`backup.keep`). Once a week it rebuilds one member from S3, which proves the backups restore.
 
-## Changes and upgrades
+**The key.** Everything in S3 is encrypted with your key. Keep a copy outside the cluster.
 
-Edit the object and apply it. `backup.store` and `issuer` never change once set, and `restore.from` and `restore.until` change only together with a new `recover.lost`; Kubernetes refuses the edit, and the operator refuses a spec that changes them anyway, with the reason in `status.refusal`. With 3 or 5 instances, a newer major in `image` builds the new cluster beside the old one, moves the endpoint and removes the old one. Going between 1 and 3 or 5, or a newer major with one instance, does the same with a short stop. Setting `image` back to the older major goes back to the old folder while it is kept; the writes since the switch are given up. A minor update rolls the members one at a time.
+To rotate it, put a new key on the first line of the key Secret and keep the old one below it:
 
-## Recovery
+```bash
+head -c 32 /dev/urandom | base64 > new.key
+cat new.key orders.key > both.key
+kubectl -n shop create secret generic orders-key --from-file=key=both.key --dry-run=client -o yaml | kubectl apply -f -
+```
 
-Losing most disks is declared in the spec: the status asks which members are gone and ends with the lines to put in the spec, `recover.lost` naming the lost members, `recover.by` who declares it, and `restore.from` the folder of the cluster to recover. The recovered cluster is founded under those lines, so keep them in the spec as they are afterwards. Removing or changing `recover` is refused, and the status says so; put it back as it was. Only a new declaration on a later bad day, naming other lost members, changes it.
+New data is encrypted with the new key. Once nothing needs the old key, `status` lists it under `oldKeys`, and you can remove its line.
 
-To restore into a new database, set `restore.from` and `restore.until` in a new object. The status asks when it needs an approval, such as retiring a member that is gone for good; that approval is the `take` command run in a pod.
+## Restoring
+
+To restore into a new database, create a new `Postgres` object with `restore.from` set to the folder to restore, and optionally `restore.until` for a point in time:
+
+```yaml
+spec:
+  restore:
+    from: ["https://s3.amazonaws.com/MY_BUCKET/orders/CLUSTER_ID"]
+    until: "2026-12-01T10:00:00Z"
+```
+
+The folder's cluster ID appears in the bucket under the database's store path.
+
+## When most disks are lost
+
+If a majority of members lose their disks, writes stop and the status says **needs you**. Its question lists the lost members and ends with the exact lines to add to the spec under `recover` and `restore`. Add them, apply, and Matriarch recovers from the most advanced copy it has. It reports exactly what, if anything, was lost.
+
+Keep those lines in the spec afterwards. Removing them is refused.
+
+Rarely, the status asks a person to approve a single step, such as retiring a member that is gone for good. That approval is the `take` command, run in a member pod.
 
 ## Read replicas in another region
 
-In the replica's namespace, create `orders-eu-s3` with read-only access to the store's path. Copy the key from the home namespace:
+Replicas in another region serve reads there. They replay the database's log from S3 and never connect to the home region; writes go to the home region.
 
-    kubectl -n shop get secret orders-key -o json | jq '{apiVersion, kind, type, data, metadata: {name: .metadata.name}}' | kubectl -n eu apply -f -
+In the region's namespace (here `shop-eu`):
 
-Create the region's own password Secret, holding the home admin password, since the region's `uri` reaches the home members. Then apply `examples/replica.yaml`; the region's controller writes `orders-app` there from it. Its `replica` block names the home endpoint, the home write name as the region reaches it (for example `orders.shop.svc.cluster.local`) and how many replicas. The replicas replay the log from the store and never reach the home region. Their certificates come from the issuer named in the replica's own spec, which must chain to the home root: the region's `orders-app` takes its `ca.crt` from it, and its `uri` reaches the home members.
+1. **S3 credentials** as `orders-eu-s3`, with read access to the store's path.
+2. **The same key and password** as the home database:
 
-A minor update changes `image` in the replica's object. After a major upgrade at home, set `image` to the new major; the replicas serve nothing until they run it and are filled again.
+   ```bash
+   for s in orders-key orders-password; do
+     kubectl -n shop get secret $s -o json \
+       | jq '{apiVersion, kind, type, data, metadata: {name: .metadata.name}}' \
+       | kubectl -n shop-eu apply -f -
+   done
+   ```
+
+3. **An issuer on the same root CA**, so applications there trust the home database too. Copy the CA Secret and create the issuer:
+
+   ```bash
+   kubectl -n shop get secret matriarch-ca -o json \
+     | jq '{apiVersion, kind, type, data, metadata: {name: .metadata.name}}' \
+     | kubectl -n shop-eu apply -f -
+   kubectl apply -f - <<EOF
+   apiVersion: cert-manager.io/v1
+   kind: Issuer
+   metadata: { name: matriarch-ca, namespace: shop-eu }
+   spec: { ca: { secretName: matriarch-ca } }
+   EOF
+   ```
+
+4. **Apply** [`examples/replica.yaml`](examples/replica.yaml).
+
+Applications in the region mount `orders-app` from their own namespace, as at home.
+
+After a major upgrade at home, set the same new `image` on the replicas.
+
+## Removing a database
+
+```bash
+kubectl delete postgres orders -n shop
+```
+
+The pods and Services go away. The disks (PersistentVolumeClaims) and everything in S3 are kept. Delete those yourself when you are sure.

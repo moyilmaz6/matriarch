@@ -1,93 +1,73 @@
 # Matriarch
 
-Matriarch runs Postgres in Kubernetes. Install it once, then describe each database in a short YAML file.
+Postgres on Kubernetes that never loses a confirmed write.
 
-It uses what you give it and generates nothing: no keys, no passwords, no certificate authority.
+You install it once per cluster. Each database is then a short YAML file you apply with `kubectl`. Matriarch runs 1, 3 or 5 Postgres instances across zones, fails over on its own, backs everything up to S3, and asks you when it truly needs a person.
 
-## Install
+It only uses what you give it. Your S3 bucket, your encryption key, your password and your certificate issuer stay yours.
 
-You need cert-manager in the cluster, and an issuer for Matriarch to use. Use one private root CA per Matriarch deployment, dedicated to it. Each database's certificates name its namespace and endpoint, and its members accept only those, so a certificate of one database never joins another. Anyone who can get a certificate from the issuer that names a database's namespace and endpoint can join that database as a member. A read replica region's issuer must chain to the home root: its applications check the home members against the `ca.crt` the region's issuer gives.
+## Before you start
+
+- A Kubernetes cluster with a storage class, ideally with nodes in three zones.
+- [cert-manager](https://cert-manager.io) installed.
+- An S3 bucket (AWS, or anything S3 compatible) and credentials for it.
+
+## Set up a database
+
+The files in [`examples/`](examples) are a complete setup for a database named `orders` in the namespace `shop`.
+
+**1. Install Matriarch** (once per cluster):
 
 ```bash
 helm install matriarch oci://ghcr.io/moyilmaz6/charts/matriarch -n matriarch --create-namespace
 ```
 
-Helm installs the `Postgres` resource definition but never upgrades it. On every upgrade, apply the release's definition first, then upgrade the chart:
+**2. Create a certificate issuer** in the database's namespace:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/moyilmaz6/matriarch/vX.Y.Z/charts/matriarch/crds/postgres.yaml
-helm upgrade matriarch oci://ghcr.io/moyilmaz6/charts/matriarch -n matriarch --version X.Y.Z
+kubectl create namespace shop
+kubectl apply -f examples/issuer.yaml
 ```
 
-## A database
-
-Give it S3 credentials, the key its backups are encrypted with, and the admin password. Keep a copy of the key outside the cluster: without it the backups cannot be read.
+**3. Create the three Secrets:**
 
 ```bash
+head -c 32 /dev/urandom | base64 > orders.key
+
 kubectl -n shop create secret generic orders-s3 \
   --from-literal=AWS_ACCESS_KEY_ID=... \
   --from-literal=AWS_SECRET_ACCESS_KEY=...
 kubectl -n shop create secret generic orders-key --from-file=key=orders.key
-kubectl -n shop create secret generic orders-password --from-literal=password=...
+kubectl -n shop create secret generic orders-password --from-literal=password="$(openssl rand -base64 24)"
 ```
 
-Describe it and apply it:
+Store `orders.key` somewhere safe outside the cluster, such as your password manager. Without it the backups cannot be read.
 
-```yaml
-apiVersion: matriarch.moyilmaz.com/v1alpha1
-kind: Postgres
-metadata:
-  name: orders
-  namespace: shop
-spec:
-  image: postgres:19.0
-  instances: 3
-  storage: 10Gi
-  backup:
-    store: https://s3.example.com/my-bucket/orders
-    credentials: orders-s3
-    key: orders-key
-  password: orders-password
-  issuer:
-    name: matriarch-ca
-    kind: Issuer
-```
+**4. Create the database.** Set your bucket in `examples/postgres.yaml`, then:
 
 ```bash
-kubectl apply -f orders.yaml
+kubectl apply -f examples/postgres.yaml
 kubectl get postgres -n shop
 ```
 
 ```
 NAME     INSTANCES   STATUS    SETTLED   AGE
-orders   3           healthy   true      2d
+orders   3           healthy   true      2m
 ```
 
-`examples/postgres.yaml` lists every field with its default.
+**5. Connect your application.** Matriarch writes a Secret named `orders-app` with ready connection strings. [`examples/app.yaml`](examples/app.yaml) shows how to mount it. Use `uri` for writes and `read-uri` for reads that may lag slightly.
 
-## Connect an application
+## Day to day
 
-Matriarch puts a Secret named `orders-app` beside the database, with `uri`, `read-uri` and `ca.crt`. Mount it at `/etc/matriarch/app` and read `uri` for writes and `read-uri` for reads that may lag.
+| To | Do |
+|---|---|
+| Change size, settings or instances | Edit the YAML and apply it again |
+| Upgrade Postgres | Set a newer `image` and apply |
+| Check on it | `kubectl get postgres` and `kubectl describe postgres orders` |
+| Remove it | `kubectl delete postgres orders`. Disks and backups are kept. |
 
-```yaml
-env:
-  - name: DATABASE_URL
-    valueFrom: { secretKeyRef: { name: orders-app, key: uri } }
-volumes:
-  - name: db
-    secret: { secretName: orders-app }
-```
+The [runbook](runbook.md) covers upgrades, recovery, restores and read replicas. [docs/design.md](docs/design.md) explains how Matriarch keeps your data safe.
 
-A repository that needs a database commits one file, `deploy/postgres.yaml`, and mounts that Secret.
+## From Go
 
-## Change it
-
-Edit the YAML and apply it again. A newer `image` upgrades Postgres. A different `instances` resizes the cluster. Deleting the object stops the database and keeps its disks and its backups. Matriarch never deletes data on its own.
-
-When it needs a person, `kubectl describe postgres orders` and the status say so.
-
-## More
-
-`runbook.md` covers day to day use and read replicas. `docs/design.md` explains how it keeps your data safe.
-
-Go code can build a `Postgres` object with `github.com/moyilmaz6/matriarch/api/v1alpha1`.
+Repositories that build their deployment in Go can import the `Postgres` type from `github.com/moyilmaz6/matriarch/api/v1alpha1`.
