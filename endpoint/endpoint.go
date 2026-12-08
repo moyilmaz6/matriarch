@@ -33,11 +33,7 @@ const (
 	KeyAuthorityCert = "ca.crt"
 )
 
-// ConfigMap is the config handed over.
-func ConfigMap(name string) string      { return name + "-config" }
-func ControllerName(name string) string { return name + "-controller" }
-
-// The controller's metrics port and the paths it serves there.
+// The operator's port and the paths it serves there: every database's metrics, and one database's status at PathStatus/<namespace>/<name>.
 const (
 	MetricsPort = 9090
 	PathStatus  = "/status"

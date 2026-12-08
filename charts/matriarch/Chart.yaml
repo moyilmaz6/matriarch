@@ -1,0 +1,6 @@
+apiVersion: v2
+name: matriarch
+description: Runs Postgres in Kubernetes from Postgres objects
+type: application
+version: 0.0.0
+appVersion: 0.0.0

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/moyilmaz6/matriarch/internal/atomicfile"
+	"github.com/moyilmaz6/matriarch/internal/authority"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
@@ -27,15 +28,29 @@ var includes = []string{settingsFile, followFile, ruleFile}
 
 const hba = `local    all          postgres                 peer
 local    replication  postgres                 peer
-hostssl  replication  matriarch  all           cert map=members
-hostssl  all          matriarch  all           cert map=members
+hostssl  replication  matriarch  all           cert map=members clientname=DN
+hostssl  all          matriarch  all           cert map=members clientname=DN
 hostssl  template1    all        all           reject
 hostssl  all          postgres   all           reject
 hostssl  all          all        all           scram-sha-256
 `
 
-const ident = `members  /^slot-[0-9]+$  matriarch
-`
+// ident maps the subject of every member of the database the member's own certificate in dir belongs to, and no other, to matriarch.
+func ident(dir string) (string, error) {
+	i, err := authority.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	leaf, err := i.Leaf()
+	if err != nil {
+		return "", err
+	}
+	members, err := authority.MemberNames(leaf)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("members  \"/%s\"  matriarch\n", strings.ReplaceAll(members, `"`, `""`)), nil
+}
 
 func (p *Postgres) fetchLog(ctx context.Context, place string, strict bool, highest cluster.Term) (string, error) {
 	size, err := p.SegmentSize(ctx)
@@ -69,7 +84,11 @@ func (p *Postgres) prepare(signal string, control map[string]int64) error {
 	if err := p.put(hba, hbaFile); err != nil {
 		return err
 	}
-	if err := p.put(ident, identFile); err != nil {
+	members, err := ident(p.cfg.TLS)
+	if err != nil {
+		return fmt.Errorf("the member's certificate: %w", err)
+	}
+	if err := p.put(members, identFile); err != nil {
 		return err
 	}
 	if err := p.matchSettings(control); err != nil {

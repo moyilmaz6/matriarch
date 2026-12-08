@@ -26,19 +26,15 @@ const (
 	foundedKey   = "founded.json"
 	lossKey      = "loss.json"
 	stoppedKey   = "stopped.json"
-
-	certificatesDir = "certificates/"
-	requestKey      = "request.json"
-	certificateKey  = "certificate.json"
 )
 
-// Config gives the places, read at each use like Credentials and Keys, and the roots an https store is checked against, nil for the binary's own. Running is the cluster that runs: the members' as the controller last heard them, or the cluster one instance's disk runs; empty at a founding, nil where the place is read only at a founding or with an empty disk.
+// Config gives the places, read at each use like Credentials, Keys and the roots an https store is checked against, nil for the binary's own. Running is the cluster that runs: the members' as the controller last heard them, or the cluster one instance's disk runs; empty at a founding, nil where the place is read only at a founding or with an empty disk.
 type Config struct {
 	Places      func() Places
 	Running     func() cluster.ClusterID
 	Credentials func() s3.Credentials
 	Keys        func() (seal.Keys, error)
-	Roots       *x509.CertPool
+	Roots       func() *x509.CertPool
 	// Major is the Postgres major of the programs the agent runs, written into each founding it claims; zero where none is claimed.
 	Major int
 }
@@ -87,7 +83,7 @@ func (p *Place) client(store string) (*seal.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return seal.New(s3.New(parsed, p.cfg.Credentials, p.cfg.Roots), p.cfg.Keys), nil
+	return seal.New(s3.New(parsed, p.cfg.Credentials, p.roots()), p.cfg.Keys), nil
 }
 
 // folder is the client of a folder's place, <store>/<cluster id>.
@@ -595,73 +591,7 @@ func (p *Place) next(ctx context.Context, c *seal.Store, ids []cluster.Identity,
 	return cluster.Identity{}, false, fmt.Errorf("folder %s stopped after handing the endpoint to cluster %s, and the store holds no claim of that cluster", id, stopped.HandedTo)
 }
 
-func certificatePath(endpoint, install, key string) string {
-	return certificatesDir + endpoint + "/" + install + "/" + key
-}
-
-// AskCertificate writes a replica install's request for its read replicas' certificate, in place of the one there.
-func (p *Place) AskCertificate(ctx context.Context, endpoint, install string, r cluster.CertificateRequest) error {
-	return p.putJSON(ctx, certificatePath(endpoint, install, requestKey), r)
-}
-
-// Certificate reads the answer to a replica install's request; the zero value while there is none.
-func (p *Place) Certificate(ctx context.Context, endpoint, install string) (cluster.CertificateAnswer, error) {
-	c, err := p.client(p.cfg.Places().Store)
-	if err != nil {
-		return cluster.CertificateAnswer{}, err
-	}
-	answer, _, err := readJSON[cluster.CertificateAnswer](ctx, c, certificatePath(endpoint, install, certificateKey))
-	return answer, failed(err)
-}
-
-// CertificatesAsked is every replica install's request under the endpoint, by the install's name; one that does not open is left out and said once.
-func (p *Place) CertificatesAsked(ctx context.Context, endpoint string) (map[string]cluster.CertificateRequest, error) {
-	c, err := p.client(p.cfg.Places().Store)
-	if err != nil {
-		return nil, err
-	}
-	prefix := certificatesDir + endpoint + "/"
-	objects, err := c.List(ctx, prefix)
-	if err != nil {
-		return nil, failed(fmt.Errorf("list %s: %w", prefix, err))
-	}
-	asked := map[string]cluster.CertificateRequest{}
-	for _, o := range objects {
-		install, ok := strings.CutSuffix(strings.TrimPrefix(o.Key, prefix), "/"+requestKey)
-		if !ok || strings.Contains(install, "/") {
-			continue
-		}
-		r, _, err := readJSON[cluster.CertificateRequest](ctx, c, o.Key)
-		switch {
-		case errors.Is(err, seal.ErrNotOurKey), errors.Is(err, seal.ErrTampered):
-			p.warnOnce(o.Key, "a replica install's request for its certificate does not open and is left out", "key", o.Key, "err", err)
-		case err != nil:
-			return nil, failed(err)
-		default:
-			asked[install] = r
-		}
-	}
-	return asked, nil
-}
-
-// GiveCertificate writes the answer to a replica install's request, in place of the one there.
-func (p *Place) GiveCertificate(ctx context.Context, endpoint, install string, a cluster.CertificateAnswer) error {
-	return p.putJSON(ctx, certificatePath(endpoint, install, certificateKey), a)
-}
-
-func (p *Place) putJSON(ctx context.Context, key string, doc any) error {
-	c, err := p.client(p.cfg.Places().Store)
-	if err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	return failed(c.Put(ctx, key, b, s3.Always))
-}
-
-// Reseal writes every founding claim that opens, each claimed folder's markers and the replica certificates' requests and answers again under the key that seals now; while the key file holds one key it does nothing. Only the controller runs it.
+// Reseal writes every founding claim that opens and each claimed folder's markers again under the key that seals now; while the key file holds one key it does nothing. Only the controller runs it.
 func (p *Place) Reseal(ctx context.Context) error {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
@@ -680,13 +610,6 @@ func (p *Place) Reseal(ctx context.Context) error {
 		for _, key := range []string{identityKey, foundedKey, lossKey, stoppedKey} {
 			markers = append(markers, string(id.Cluster)+"/"+key)
 		}
-	}
-	certificates, err := c.List(ctx, certificatesDir)
-	if err != nil {
-		return failed(fmt.Errorf("list %s: %w", certificatesDir, err))
-	}
-	for _, o := range certificates {
-		markers = append(markers, o.Key)
 	}
 	for _, key := range markers {
 		resealed, err := c.Reseal(ctx, key)
@@ -741,4 +664,12 @@ func putOnce(ctx context.Context, c *seal.Store, key string, body []byte) error 
 		return nil
 	}
 	return err
+}
+
+// roots is the pool an https store is checked against now: nil, the binary's own, when none is given.
+func (p *Place) roots() *x509.CertPool {
+	if p.cfg.Roots == nil {
+		return nil
+	}
+	return p.cfg.Roots()
 }

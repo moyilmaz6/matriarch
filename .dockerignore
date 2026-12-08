@@ -1,0 +1,11 @@
+.git
+.github
+.claude
+charts
+docs
+gate
+scripts
+*.md
+bin
+model
+__pycache__

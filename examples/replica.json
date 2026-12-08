@@ -1,6 +1,0 @@
-{
-  "name": "orders-eu",
-  "archive": { "store": "https://S3_HOST/BUCKET/orders", "credentials": "orders-eu-s3", "key": "orders-key" },
-  "replica": { "endpoint": "orders", "writeName": "orders.NAMESPACE.svc.cluster.local", "instances": 2 },
-  "kubernetes": { "namespace": "REGION_NAMESPACE", "image": "matriarch:local" }
-}

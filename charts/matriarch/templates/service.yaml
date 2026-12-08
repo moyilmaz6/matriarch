@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: matriarch
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: matriarch
+spec:
+  selector:
+    app.kubernetes.io/name: matriarch
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http

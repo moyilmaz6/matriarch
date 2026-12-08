@@ -311,7 +311,23 @@ type Question struct {
 	Folder    string
 }
 
-func (q Question) String() string {
+func (q Question) String() string { return q.Ask(ConfigDeclaration) }
+
+// ConfigDeclaration is the sentence that ends the question: the lines to paste into the config, naming the members lost and the folder to recover from, when there is one.
+func ConfigDeclaration(lost []string, folder string) string {
+	quoted := make([]string, len(lost))
+	for i, id := range lost {
+		quoted[i] = strconv.Quote(id)
+	}
+	s := fmt.Sprintf(`To recover, put in the config, naming only those gone for good: "recover": {"lost": [%s], "by": "…"}`, strings.Join(quoted, ", "))
+	if folder != "" {
+		s += fmt.Sprintf(` and "archive": {"restoreFrom": [%s]}`, strconv.Quote(folder))
+	}
+	return s
+}
+
+// Ask is the question, ending with the declaration declare says for the members that may be gone and the folder to recover from.
+func (q Question) Ask(declare func(lost []string, folder string) string) string {
 	var b strings.Builder
 	var says []string
 	for _, part := range []struct {
@@ -335,15 +351,11 @@ func (q Question) String() string {
 	}
 	fmt.Fprintf(&b, " Recovery would found a new cluster from %s, cut at term %d, position %s; writes after the cut are lost.",
 		describe(q.Source), q.Source.History.Term, q.Source.History.End)
-	lost := slices.Concat(q.Gone, q.Silent, q.Unreadable)
-	quoted := make([]string, len(lost))
-	for i, id := range lost {
-		quoted[i] = strconv.Quote(string(id))
+	var lost []string
+	for _, id := range slices.Concat(q.Gone, q.Silent, q.Unreadable) {
+		lost = append(lost, string(id))
 	}
-	fmt.Fprintf(&b, ` To recover, put in the config, naming only those gone for good: "recover": {"lost": [%s], "by": "…"}`, strings.Join(quoted, ", "))
-	if q.Folder != "" {
-		fmt.Fprintf(&b, ` and "archive": {"restoreFrom": [%s]}`, strconv.Quote(q.Folder))
-	}
+	b.WriteString(" " + declare(lost, q.Folder))
 	return b.String()
 }
 

@@ -2,7 +2,7 @@
 """The Docker gate: real members, a real S3 server, and Matriarch doing everything from day one.
 
 Day one by the product: three empty members found the cluster through S3, start as standbys and vote. Everything is encrypted: each member
-has a certificate of the cluster's own authority (`matriarch issue`) and the application's password in a file, laid down as Kubernetes lays
+has a certificate of the cluster's own authority (made by gate/issue, standing in for cert-manager) and the application's password in a file, laid down as Kubernetes lays
 down a Secret; the client is admin, in the database gate it creates, verify-full. All S3 holds is sealed with the run's key file, also laid
 down as a Secret: a stored byte flipped and an agent with another key are refused. Then, on that cluster:
   password  the password changed in its file reaches Postgres by itself; the old one refused, writes go on with the new
@@ -102,6 +102,11 @@ READ_DOOR = 6433
 AGENT = "/usr/local/bin/matriarch"
 READLOG = "/usr/local/bin/readlog"
 READSTORE = "/usr/local/bin/readstore"
+ISSUE = "/usr/local/bin/issue"
+PASSWORD_SECRET = "gate-password"
+ISSUER = "gate-issuer"
+# NAMESPACE is the namespace every certificate of the Docker gate names: its agents run outside Kubernetes, and only the endpoint tells their databases apart.
+NAMESPACE = "gate"
 SEGMENT = 16 << 20
 SEALED = len(b"MTR1") + 8 + 12 + 16
 STRANDED = 1_000_000
@@ -384,8 +389,13 @@ class Cluster:
         self.controller = ""
         self.key = key
         self.config = {"name": self.name, "members": self.name, "new": True, "instances": members,
-                       "archive": {"store": self.place, "key": "gate-key", **(archive or {})}}
+                       "archive": {"store": self.place, "key": "gate-key", **(archive or {})},
+                       "app": {"passwordSecret": PASSWORD_SECRET}, "certificates": {"issuer": {"name": ISSUER}}}
         self.write_config()
+
+    def endpoint(self):
+        """The endpoint the cluster serves, which its certificates name as cert-manager's do."""
+        return self.config.get("endpoint", self.name)
 
     def config_file(self):
         return os.path.join(self.binaries, self.name + ".json")
@@ -411,19 +421,19 @@ def as_root(container, command, timeout=15):
     return docker("exec", "-u", "root", container, "sh", "-c", command, timeout=timeout)
 
 
-def issue(pki, holder, name, dns=(), serves_only=False):
-    """`matriarch issue` in the client: the authority of `pki` is made when missing; the certificate of one holder lands in its own directory."""
+def issue(pki, holder, name, endpoint, dns=(), serves_only=False):
+    """gate/issue in the client, standing in for cert-manager: the authority of `pki` is made when missing; the certificate of one holder, bound to the gate's namespace and the endpoint as cert-manager's are, lands in its own directory."""
     out = f"{PKI}/{pki}/{holder}"
     flags = f" -dns {','.join(dns)}" if dns else ""
     flags += " -serves-only" if serves_only else ""
-    in_container(CLIENT, f"mkdir -p {out} && {AGENT} issue -authority {PKI}/{pki}/authority -name {name}{flags} -out {out}", timeout=30)
+    in_container(CLIENT, f"mkdir -p {out} && {ISSUE} -authority {PKI}/{pki}/authority -name {name} -namespace {NAMESPACE} -endpoint {endpoint}{flags} -out {out}", timeout=30)
     return out
 
 
 def lay_down(m, holder="", pki=""):
     """The member's certificate, of the cluster's authority unless another pki is named, the application's password, the archive's credentials and the key file, root:postgres 0440 in 0750 directories, as a mounted Secret is."""
     c = m.cluster
-    src = issue(pki or c.authority, m.name, holder or f"slot-{m.number}", [m.name, c.name])
+    src = issue(pki or c.authority, m.name, holder or f"slot-{m.number}", c.endpoint(), [m.name, c.name])
     lay_certificate(m, src, TLS_DIR)
     as_root(m.name, f"mkdir -p {APP_DIR} {CREDENTIALS_DIR} {ARCHIVE_KEY_DIR}")
     as_root(m.name, f"chown -R root:postgres {APP_DIR} {CREDENTIALS_DIR} {ARCHIVE_KEY_DIR} && chmod 0750 {APP_DIR} {CREDENTIALS_DIR} {ARCHIVE_KEY_DIR}")
@@ -450,7 +460,7 @@ def write_password(m, password):
 
 def controller_tls(cluster):
     if not cluster.controller:
-        cluster.controller = issue(cluster.name, "controller", "controller")
+        cluster.controller = issue(cluster.name, "controller", "controller", cluster.endpoint())
     return cluster.controller
 
 
@@ -753,7 +763,7 @@ def check_encryption(cluster, primary):
 
 def check_strangers(cluster, primary):
     psql = lambda user, **options: psql_as(cluster.ca, primary.name, user, **options)
-    common.check_strangers(check, psql, cluster.password, issue("stranger", "slot-9", "slot-9"), issue(cluster.name, "probe", "slot-8"))
+    common.check_strangers(check, psql, cluster.password, issue("stranger", "slot-9", "slot-9", cluster.endpoint()), issue(cluster.name, "probe", "slot-8", cluster.endpoint()))
 
 
 # ---------------------------------------------------------------- set-up and day one
@@ -797,6 +807,7 @@ def build_binaries(into):
     run(["go", "build", "-o", os.path.join(into, "matriarch"), "./cmd/matriarch"], timeout=120, env=env)
     run(["go", "build", "-o", os.path.join(into, "readlog"), "./gate/readlog"], timeout=120, env=env)
     run(["go", "build", "-o", os.path.join(into, "readstore"), "./gate/readstore"], timeout=120, env=env)
+    run(["go", "build", "-o", os.path.join(into, "issue"), "./gate/issue"], timeout=120, env=env)
     say(f"built the binaries for linux/{ARCH}")
 
 
@@ -804,6 +815,7 @@ def start_client(binaries):
     docker("run", "-d", "--init", *owned(), "--name", CLIENT, "--network", NETWORK, "--user", "postgres", "--entrypoint", "sleep", IMAGE, "infinity")
     docker("cp", os.path.join(binaries, "matriarch"), f"{CLIENT}:{AGENT}")
     docker("cp", os.path.join(binaries, "readstore"), f"{CLIENT}:{READSTORE}")
+    docker("cp", os.path.join(binaries, "issue"), f"{CLIENT}:{ISSUE}")
     in_container(CLIENT, f"umask 0077; printf '%s\\n' {quote(KEY)} > {CLIENT_KEY}")
 
 
@@ -1009,7 +1021,7 @@ def scenario_settings(cluster, writer):
         json.dump(refused, f)
     os.chmod(path, 0o644)
     docker("cp", path, f"{CLIENT}:/tmp/refused.json")
-    p = in_container(CLIENT, f"{AGENT} install -config /tmp/refused.json", check=False)
+    p = in_container(CLIENT, f"{AGENT} agent -config /tmp/refused.json -address 127.0.0.1", check=False)
     check("settings: a config that sets synchronous_commit is refused at parse, naming why", p.returncode != 0 and "synchronous_commit is refused, Matriarch runs on it" in p.stderr,
           first_line(p.stderr))
 
@@ -1737,9 +1749,9 @@ def scenario_restore(cluster, writer):
     check(f"restore: {whole.name} takes its own password and refuses the first cluster's", own[0] and own[1] == ADMIN and not theirs[0] and "password authentication failed" in theirs[2],
           f"own: ok {own[0]} '{own[1]}' {own[2][:80]}; the first cluster's: ok {theirs[0]}, '{first_line(theirs[2])}'")
     target = up[whole].name
-    foreign_cert = issue(cluster.name, "foreign", "slot-7")
+    foreign_cert = issue(cluster.name, "foreign", "slot-7", whole.endpoint())
     rc, out, err = psql_as(whole.ca, target, "matriarch", sql="IDENTIFY_SYSTEM", replication=True, cert=foreign_cert)
-    crc, cout, cerr = psql_as(whole.ca, target, "matriarch", sql="IDENTIFY_SYSTEM", replication=True, cert=issue(whole.name, "probe", "slot-8"))
+    crc, cout, cerr = psql_as(whole.ca, target, "matriarch", sql="IDENTIFY_SYSTEM", replication=True, cert=issue(whole.name, "probe", "slot-8", whole.endpoint()))
     check(f"restore: a certificate of the first cluster's authority is refused for replication by {whole.name}; its own authority's is let in",
           rc != 0 and not out and crc == 0 and bool(cout), f"first cluster's: rc {rc}, out '{out[:60]}', '{first_line(err)}'; own: rc {crc}, '{first_line(cerr)}'")
 
@@ -2257,10 +2269,11 @@ def scenario_switchopen(cluster, writer):
 
 
 def add_replica(cluster):
-    """A read replica of the cluster's endpoint in an install of its own, as another region runs it: its own container and config, a certificate named replica-0 of the install's own authority, and its Postgres's certificate of the cluster's authority, which may only serve, as the home controller signs it through the store; the write name is never reached here."""
+    """A read replica of the cluster's endpoint in an install of its own, as another region runs it: its own container and config, a certificate named replica-0 of the install's own authority, and its Postgres's certificate of the cluster's authority, which may only serve, as cert-manager gives it from the home issuer; the write name is never reached here."""
     install = PREFIX + "eu"
     endpoint = cluster.config.get("endpoint", cluster.name)
     config = {"name": install, "members": install, "archive": {"store": cluster.place, "key": "gate-key"},
+              "app": {"passwordSecret": PASSWORD_SECRET}, "certificates": {"issuer": {"name": ISSUER}},
               "replica": {"endpoint": endpoint, "writeName": f"{endpoint}.home", "instances": 1}}
     r = Member(cluster)
     script = f"until [ -e {READY} ]; do sleep 0.2; done; echo $$ > {PIDFILE}; exec {agent_command(r)} -replica-certificate {REPLICA_CERTIFICATE_DIR}"
@@ -2272,7 +2285,7 @@ def add_replica(cluster):
     docker("start", r.name)
     write_replica_config(r, config)
     lay_down(r, "replica-0", install)
-    certificate = issue(cluster.authority, "replica-certificate", "replica", [r.name, cluster.name], serves_only=True)
+    certificate = issue(cluster.authority, "replica-certificate", "replica", endpoint, [r.name, cluster.name], serves_only=True)
     lay_certificate(r, certificate, REPLICA_CERTIFICATE_DIR)
     in_container(r.name, f"touch {READY}")
     r.identity = wait_until(f"{r.name} has an identity", lambda: member_file(r).get("id"), 15)
@@ -2298,7 +2311,7 @@ def replica_read(cluster, replica, sql):
 
 def scenario_replica(cluster, writer):
     replica, config, certificate = add_replica(cluster)
-    asker = types.SimpleNamespace(name=config["name"], ca=f"{PKI}/{config['name']}/authority/ca.crt", controller=issue(config["name"], "controller", "controller"))
+    asker = types.SimpleNamespace(name=config["name"], ca=f"{PKI}/{config['name']}/authority/ca.crt", controller=issue(config["name"], "controller", "controller", config["replica"]["endpoint"]))
     status = lambda: peers_exchange(asker, replica, "status_request", {}) or {}
     serves = lambda: (status().get("Status") or {}).get("ServesReads")
     reached = lambda primary: member_sql(primary, f"SELECT count(*) FROM pg_stat_activity WHERE client_addr = '{replica.ip}'")

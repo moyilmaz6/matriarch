@@ -1,0 +1,13 @@
+image:
+  repository: ghcr.io/moyilmaz6/matriarch
+  tag: ""
+  pullPolicy: IfNotPresent
+
+watchNamespaces: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 512Mi

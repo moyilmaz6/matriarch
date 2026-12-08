@@ -110,7 +110,7 @@ func TestAnEraseRefusesAnotherClaim(t *testing.T) {
 		"another claim seated":   {"disk-new", "disk-new", "disk-old", true},
 	} {
 		recorded := &deleteKube{}
-		c := newCluster(rendered.Config{}, nil, recorded, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		c := newCluster(rendered.Config{}, nil, recorded, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		c.seen.claims[2] = kube.Claim{Meta: kube.Meta{Name: tc.seated, UID: "c"}}
 		c.seen.pods[2] = mounting(tc.mounted)
 		err := c.erase(t.Context(), 2, false, tc.decided, false)
@@ -167,7 +167,7 @@ func TestLossIsWrittenOnceWithTheOldClustersUntil(t *testing.T) {
 	}
 	store, events := &lossPlace{}, &eventKube{}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	c := newCluster(rendered.Config{}, nil, events, store, nil, nil, nil, quiet)
+	c := newCluster(rendered.Config{}, nil, events, store, nil, nil, quiet)
 	lost := time.Unix(100, 0)
 	for _, seen := range []struct {
 		at time.Time
@@ -183,7 +183,7 @@ func TestLossIsWrittenOnceWithTheOldClustersUntil(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	restarted := newCluster(rendered.Config{}, nil, events, store, nil, nil, nil, quiet)
+	restarted := newCluster(rendered.Config{}, nil, events, store, nil, nil, quiet)
 	restarted.watch.read.place, _ = store.State(t.Context())
 	if err := restarted.keepLoss(t.Context(), founded); err != nil {
 		t.Fatal(err)

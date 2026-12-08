@@ -25,16 +25,9 @@ func ProbePodName(name, hash string) string { return name + "-probe-" + hash[:mi
 
 func ReplicasService(name string) string { return name + "-replicas" }
 
-// ReplicaKeySecret is where a replica install keeps its one replica key, made by its controller, and the certificate the home cluster gave for it.
+// ReplicaKeySecret names the Certificate and Secret of a replica install's read replicas' own certificate, their Postgres's.
 func ReplicaKeySecret(name string) string { return name + "-replica-key" }
 
-// OwnAuthority is the Secret of the authority the install signs with: its endpoint's, or a replica install's own, which the home cluster never trusts.
-func OwnAuthority(cfg config.Config) string {
-	if cfg.Replicas() {
-		return AuthoritySecret(cfg.Name)
-	}
-	return AuthoritySecret(cfg.EndpointName())
-}
 func ReplicaPodName(name string, slot int) string {
 	return fmt.Sprintf("%s-replica-%d", name, slot)
 }
@@ -44,8 +37,6 @@ func ScratchPodName(name string) string { return name + "-scratch" }
 
 // CountPodName names the count of the commits the way back of the cluster gave up.
 func CountPodName(name string) string { return name + "-count" }
-
-func AuthoritySecret(endpoint string) string { return endpoint + "-authority" }
 
 // ClaimName names a disk claim by a random nonce the controller mints; it is never the member identity, which the disk mints itself.
 func ClaimName(name, nonce string) string { return name + "-disk-" + nonce }
@@ -64,6 +55,11 @@ func ReplicaHost(slot int) string { return fmt.Sprintf("replica-%d", slot) }
 // ReplicaName is the read replica's stable name: it resolves to the pod in the slot, ready or not.
 func ReplicaName(name, namespace string, slot int) string {
 	return fmt.Sprintf("%s.%s.%s.svc.%s", ReplicaHost(slot), ReplicasService(name), namespace, endpoint.ClusterDomain)
+}
+
+// ServiceName is a Service's full name, which resolves from any namespace, the operator's included.
+func ServiceName(service, namespace string) string {
+	return fmt.Sprintf("%s.%s.svc.%s", service, namespace, endpoint.ClusterDomain)
 }
 
 // WritersName is the cluster's own name for its write door, the one the endpoint's write name points at.
@@ -86,7 +82,7 @@ func ReplicaHolder(cfg config.Config, slot int) authority.Holder {
 	return authority.Holder{Name: ReplicaHost(slot), DNS: append([]string{ReplicaName(cfg.Name, cfg.Kubernetes.Namespace, slot)}, endpointNames(cfg)...)}
 }
 
-// ReplicaCertificateHolder is who a replica install's certificate names: a read replica of the endpoint, serving under the short read name its region's application resolves, and never connecting.
+// ReplicaCertificateHolder is who a replica install's read replicas' certificate names: a read replica of the endpoint, serving under the short read name its region's application resolves, and never connecting.
 func ReplicaCertificateHolder(endpointName string) authority.Holder {
 	return authority.Holder{Name: cluster.ReplicaCertificate, DNS: []string{endpoint.ReadService(endpointName)}, ServesOnly: true}
 }
@@ -97,7 +93,7 @@ func endpointNames(cfg config.Config) []string {
 	return []string{endpoint.WriteName(endpointName, ns), endpoint.ReadName(endpointName, ns), endpoint.WriteService(endpointName), endpoint.ReadService(endpointName)}
 }
 
-// ControllerHolder is only the common name of the controller's certificate, kept in memory; the controller has no Secret.
+// ControllerHolder is the common name of the controller's own certificate.
 const ControllerHolder = "controller"
 
 // ConnectionStrings are the application's write string, which names the endpoint's short write name and asks for the writable member, and its read string, which names the short read name; a short name resolves in the client's own namespace, so the same strings serve every region. The password is percent-encoded as userinfo.
@@ -128,12 +124,11 @@ const (
 	LabelLeaving = "matriarch.io/leaving"
 	Leaving      = "true"
 
-	ComponentMember     = "member"
-	ComponentReplica    = "replica"
-	ComponentController = "controller"
-	ComponentProbe      = "probe"
-	ComponentScratch    = "scratch"
-	ComponentCount      = "count"
+	ComponentMember  = "member"
+	ComponentReplica = "replica"
+	ComponentProbe   = "probe"
+	ComponentScratch = "scratch"
+	ComponentCount   = "count"
 
 	// AnnotationCutOff marks a disk kept after its member was declared gone: who declared it.
 	AnnotationCutOff = "matriarch.io/cut-off"
@@ -159,11 +154,10 @@ func Selector(cluster, component string) kube.Labels {
 	return kube.Labels{LabelCluster: cluster, LabelComponent: component}
 }
 
-// Secret keys. A holder's Secret and the authority's carry authority's file names, so a mounted Secret is a holder's directory; the authority's certificate sits in every holder's Secret and in the application's.
+// Secret keys. A holder's Secret, as cert-manager keeps it, carries authority's file names, so a mounted Secret is a holder's directory; the issuer's certificate sits in every holder's Secret and in the application's.
 const (
-	KeyAuthorityKey = authority.AuthorityKey
-	KeyCert         = authority.CertFile
-	KeyKey          = authority.KeyFile
+	KeyCert = authority.CertFile
+	KeyKey  = authority.KeyFile
 
 	KeyConfig = "config.json"
 )
@@ -179,10 +173,10 @@ const (
 	ConfigDir   = "/etc/matriarch/config"
 	ConfigFile  = ConfigDir + "/" + KeyConfig
 	TLSDir      = "/etc/matriarch/tls"
-	// ReplicaCertificateDir is where a read replica mounts its install's replica key and the certificate the home cluster gave for it, its Postgres's own.
+	// ReplicaCertificateDir is where a read replica mounts its install's read replicas' certificate, its Postgres's own.
 	ReplicaCertificateDir = "/etc/matriarch/replica-certificate"
 	PasswordFile          = endpoint.AppDir + "/" + endpoint.KeyPassword
-	// CredentialsDir is the one fixed path where a member and the controller mount the archive's credentials Secret.
+	// CredentialsDir is the one fixed path where a member mounts the archive's credentials Secret.
 	CredentialsDir = "/etc/matriarch/credentials"
 	RunDir         = "/run/matriarch"
 	// OldDir is where a founder that upgrades finds the older major's programs, copied from that major's image.
@@ -192,25 +186,23 @@ const (
 	TerminationLog = "/dev/termination-log"
 )
 
-// The controller's readiness path, the user every member pod runs as, the stock image's postgres, and the controller's.
+// An instance's readiness path, and the user every member pod runs as, the stock image's postgres.
 const (
-	PathReady     = "/ready"
-	PostgresUID   = 999
-	ControllerUID = 65532
+	PathReady   = "/ready"
+	PostgresUID = 999
 )
 
 // Command names and the flags the pods pass; cmd/matriarch parses exactly these.
 const (
-	CommandAgent      = "agent"
-	CommandController = "controller"
-	CommandInstall    = "install"
-	CommandIssue      = "issue"
-	CommandTake       = "take"
-	CommandFetchLog   = "fetch-log"
-	CommandCopy       = "copy"
-	CommandProbe      = "probe"
-	CommandProve      = "prove"
-	CommandCount      = "count"
+	CommandOperator = "operator"
+	CommandVersion  = "version"
+	CommandAgent    = "agent"
+	CommandTake     = "take"
+	CommandFetchLog = "fetch-log"
+	CommandCopy     = "copy"
+	CommandProbe    = "probe"
+	CommandProve    = "prove"
+	CommandCount    = "count"
 
 	FlagConfig             = "config"
 	FlagData               = "data"
@@ -226,11 +218,14 @@ const (
 	FlagPlace              = "place"
 	FlagFolder             = "folder"
 	FlagFrom               = "from"
+	FlagImage              = "image"
+	FlagNamespaces         = "namespaces"
+	FlagListen             = "listen"
 )
 
 func flag(name string) string { return "-" + name }
 
-// The key file that seals all the store holds and the store's own certificate authority: each a Secret mounted at one fixed path in a member's pod and the controller's, and the flag that names its file.
+// The key file that seals all the store holds and the store's own certificate authority: each a Secret mounted at one fixed path in a member's pod, and the flag that names its file; the operator reads the same keys through the API.
 const (
 	KeyArchiveKey      = "key"
 	KeyStoreAuthority  = "ca.crt"

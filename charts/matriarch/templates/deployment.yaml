@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matriarch
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: matriarch
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: matriarch
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: matriarch
+    spec:
+      serviceAccountName: matriarch
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: matriarch
+          image: {{ include "matriarch.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - operator
+            - -image
+            - {{ include "matriarch.image" . | quote }}
+            {{- if .Values.watchNamespaces }}
+            - -namespaces
+            - {{ join "," .Values.watchNamespaces | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 9090
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}

@@ -116,11 +116,11 @@ def member_file(p):
 
 
 def check_encryption(check, sql, client, primary, standbys):
-    sessions = sql(primary, "SELECT count(*) || ' ' || count(*) FILTER (WHERE s.ssl AND s.version = 'TLSv1.3' AND s.client_dn ~ 'slot-[0-9]+') "
+    sessions = sql(primary, "SELECT count(*) || ' ' || count(*) FILTER (WHERE s.ssl AND s.version = 'TLSv1.3' AND s.client_dn ~ '^/O=[^/]+/OU=[^/]+/CN=slot-[0-9]+$') "
                             "FROM pg_stat_replication r JOIN pg_stat_ssl s USING (pid) WHERE r.client_addr IS NOT NULL")
     want = f"{standbys} {standbys}"
-    check("dayone: every replication connection is TLS 1.3 and carries a member's certificate (pg_stat_ssl joined with pg_stat_replication)",
-          sessions == want, f"saw '{sessions}', expected '{want}': connections, and those encrypted with a slot certificate")
+    check("dayone: every replication connection is TLS 1.3 and carries a member's certificate, bound to its namespace and endpoint (pg_stat_ssl joined with pg_stat_replication)",
+          sessions == want, f"saw '{sessions}', expected '{want}': connections, and those encrypted with a slot certificate naming an organization and an organizational unit")
     ok, out, err = client("SELECT current_user || ' ' || ssl || ' ' || version FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
     check("dayone: the client's session is user admin and encrypted with TLS 1.3 (pg_stat_ssl for its own backend)",
           ok and out == f"{ADMIN} true TLSv1.3", f"saw '{out}' {err[:120]}, expected '{ADMIN} true TLSv1.3'")

@@ -222,6 +222,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - It writes only to its own folder. Two clusters never share one archive, and a founding interrupted halfway resumes.
 - Day one is the same act with nothing to read from.
 - A founding is refused when its disks, or the folder it would write to, belong to another cluster.
+- The store, the issuer and the lines a cluster was founded under never change once set: a spec that changes them is refused. The only change is a new declaration of lost members on a bad day.
 - The founder initializes Postgres where nobody can reach it, has the cable put the first copy and its log into S3, and stops. Every member then starts as a standby, rebuilds from S3, and they vote.
 - A cluster built from another, in a move, the way back or blue-green, is built ahead first: a standby replaying its source's folder. It claims its folder only once it is caught up and every check passed. Until it claims, it is not a cluster and stops nothing.
 - The first write gets its yes by the mode's own rule. With one instance, the founding's first copy is in the store before it. With 3 or 5, it waits only for a majority, and the cable takes the first copy once the cluster serves.
@@ -236,8 +237,9 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 **How recovery runs**
 - Recovery is a founding. The recovered cluster gets a new identity, so a returning old member can never join it. It is refused and reported.
 - It starts from the most advanced source among the surviving disks and the archive, by term first, then position. The cut is that source's end.
-- The human declares the lost members in the config, the way day one and a restore are declared. The question says exactly what to put there.
+- The human declares the lost members in the spec, the way day one and a restore are declared. The question says exactly what to put there.
 - The declaration reads the old cluster's folder as a source, like a restore. The recovered cluster writes to its own folder in the same store. The question prints the lines to paste.
+- The declaration stays in the spec afterwards: the recovered cluster is founded under it. Removing or changing it is refused.
 - The recovered cluster writes "stopped here" in the folder it recovered from, so a returning old majority never opens it again.
 - Only a recovery writes a loss report: its claim records the members declared lost. A cluster built from another gives nothing up.
 - The question is asked only when every missing member is confirmed gone or has been silent past the replacement time. It says which is which.
@@ -265,11 +267,12 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 
 ## Certificates and passwords
 
-- Every endpoint has its own certificate authority, made with its first cluster. Matriarch makes it itself.
-- The authority's key is kept in Kubernetes and the controller signs with it. S3 holds no key and no password in the clear, only what the database itself stores.
+- Every certificate comes from cert-manager, through the issuer the spec names. Matriarch makes no authority, key or certificate itself.
+- One private root CA serves one Matriarch deployment, dedicated to it. Its key stays with cert-manager. S3 holds no key and no password in the clear, only what the database itself stores.
 - Every member gets a certificate that names it, and so does the controller. They prove who they are with it, to each other and for replication. Anyone who cannot is refused.
+- Every certificate also names its database: the namespace as its organization, the endpoint as its organizational unit. A member and the controller accept a peer only of their own namespace and endpoint, and Postgres lets in for replication only members of its own. Databases that share an issuer never accept each other's members.
 - Only a member may replicate. The admin login and read replicas cannot.
-- A read replica's certificate serves its region's clients and has no right at home. The region's controller makes the replica's key, kept in Kubernetes, and asks for the certificate through the store, sealed with your key; the controller signs it and puts it back. It is renewed, and follows a new authority, by itself. Its key never leaves its region.
+- A read replica's certificate serves its region's clients and has no right at home. It comes from the region's issuer, which chains to the home root, since the region's applications check the home members against its `ca.crt`. Its key never leaves its region.
 - A certificate only proves who is talking. Who may vote, confirm or erase is still decided by the log.
 - A certificate keeps strangers out. A member is trusted to say who it is.
 - There are no passwords between members.
@@ -277,13 +280,13 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - Every connection to the database and between members is encrypted, also an application's. The controller's status and metrics are served inside the cluster without a certificate and carry no secret.
 - The founding creates one login for you, `admin`, and no database: you connect to the `postgres` database. ("What you touch")
 - Roles `admin` creates are your data. A restore carries them over as they were.
-- `admin` logs in with a password. Matriarch makes it and puts it in the application's Secret. You can bring your own instead.
+- `admin` logs in with the password in the Secret the spec names. Matriarch never makes one; it puts yours in the application's Secret.
 - The Secret holds the password that should be. The primary keeps Postgres in line with it, at a founding and at any time after.
 - The superuser is never reachable over the network.
-- A founding makes a new authority and a new admin password before anyone can reach the cluster: for a new endpoint, a restore and a recovery. Only a cluster founded to serve an existing endpoint, as in blue-green or a move between the modes, uses that endpoint's.
+- Every founding, a restore and a recovery included, uses the issuer and the password the spec names. A recovery keeps them, so the application connects as before.
 - Two clusters of one endpoint accept each other's certificates. Every message between members names the cluster's identity, and a member refuses another cluster's.
-- If the controller was away during a recovery, it makes them when it returns.
-- Certificates and stored passwords are access, not truth. Lost ones are made again and no data is affected. Whoever can change the cluster's secrets in Kubernetes can get in.
+- Without a usable password the application's Secret waits and the status says why. Every other change goes on.
+- Certificates and stored passwords are access, not truth. Lost certificates are issued again and no data is affected. Whoever can change the cluster's secrets in Kubernetes can get in, and so can whoever gets a certificate from the issuer naming a database's namespace and endpoint.
 - Every secret reaches a member as a mounted file, read when it is used. A container's start depends only on what is already on its machine.
 
 ## What you touch
@@ -396,7 +399,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 
 ## Client endpoint
 
-- The endpoint is the application's side of Matriarch's Postgres: its names, its password and its authority. It is made once and outlives every cluster.
+- The endpoint is the application's side of Matriarch's Postgres: its names, its password and the root its certificates chain to. It is made once and outlives every cluster.
 - A cluster serves an endpoint, one at a time. The endpoint's names point at the cluster that serves it.
 - Matriarch puts a ready connection string into the application's Secret, next to the password and the certificate. It logs in as `admin` to the `postgres` database.
 - Each region has one write name and one read name. They never change: not in a failover, not when a member is replaced, not between 3 and 5 members, not in a switch, not in a move between the modes.
@@ -408,7 +411,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - The endpoint works while the Kubernetes control plane is down, as long as the cluster's DNS keeps running. Open connections are not affected.
 - While the Kubernetes control plane is down, the list of serving members does not update.
 - Kubernetes sends connections only to a member that serves: its agent runs and its Postgres is up. Each agent says so on a plain port that tells nothing else. A member that hangs or is copying leaves the names within seconds; until it has, a connection that reaches it fails after the two-second connect timeout.
-- The client verifies the server against the cluster's authority. The application mounts its Secret at a fixed path.
+- The client verifies the server against the issuer's root, the `ca.crt` in its Secret. The application mounts its Secret at a fixed path.
 - The door is not needed for safety. A wrong route only refuses writes.
 - Later upgrade: pooling, and holding a connection across a primary change.
 
@@ -434,7 +437,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - The cluster, the cable and S3. The cluster decides. The cable carries data between the cluster and S3. S3 stores.
 - The cable decides nothing for the cluster. It writes no record, casts no vote and sets no status. With 3 or 5 the cluster never waits for it; with one instance a commit waits until the store holds its log.
 - The cable is smart only about carrying: what to store, how to pack and compress it, when to take a copy, and what to delete.
-- An https store is checked against the public CA roots Matriarch carries in its own binary, the same wherever it runs. A store behind a private certificate authority has its authority handed in as a file.
+- An https store is checked against the public CA roots Matriarch carries in its own binary, the same wherever it runs. A store behind a private certificate authority has its authority handed in, in a Secret the spec names, read again when it changes.
 - The store must offer conditional writes and consistent listing.
 
 **Encryption**
@@ -444,7 +447,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - It is always on: without a key Matriarch does not start.
 - Your key is a file you hand in, mounted, for example from a Kubernetes Secret written by whoever derives it. Matriarch never makes or keeps the key. The controller and every replica get it too.
 - Each line of the key file is one key, 32 bytes in base64. The first line encrypts; every line can decrypt. Each object records which key sealed it, by an id derived from the key itself.
-- Rotating is adding a line on top. Everything new is sealed with the new key, the next copy stores every block again under it, and old objects age out with the normal keep. Markers and history files, which are never deleted, are written again under the new key, and from then on only those are read. The report says when an old key is no longer needed, so you remove its line.
+- Rotating is adding a line on top. Everything new is sealed with the new key, the next copy stores every block again under it, and old objects age out with the normal keep. Markers, history files and the first segment of every history, which are never deleted, are written again under the new key, their content unchanged, once every agent reports it opens the new key. The report says when an old key is no longer needed, so you remove its line.
 - A store path belongs to one key set. A claim sealed with a key the key file does not hold refuses the store, with the reason. What cannot be read is never empty.
 - Without the key the backups are unreadable, by design.
 - A store not founded with your key is refused.
@@ -599,22 +602,22 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 
 **The pieces**
 - Agent: one beside every Postgres. It controls every start and stop of its Postgres and reports status. With 3 or 5 it votes and fences.
-- Controller: one per config. It runs the config's clusters, the serving one and, during a change, the one built ahead and the stopped one. It does the Kubernetes housekeeping and is never in the vote.
+- Operator: one per Kubernetes cluster, installed with a Helm chart. It watches every `Postgres` object and runs one controller for each.
+- Controller: one per database. It runs the database's clusters, the serving one and, during a change, the one built ahead and the stopped one. It does the Kubernetes housekeeping, writes the object's status and is never in the vote.
 - Kubernetes runs the pods. S3 holds the backups and the log. The cable carries them between the cluster and S3.
-- You: one config for the desired state, and a few endpoints.
+- You: one `Postgres` object for each database's desired state, the Secrets it names and an issuer.
 - Members and the controller read the cluster's wishes from the config every round: the number of instances, the reads, the endpoint, a founding. A setting that changes how a member runs takes effect by a roll.
 - Every member gets exactly the CPU and memory the config names, so Kubernetes evicts it last.
 - Kubernetes may take away one member at a time, never two: a node drain waits for the cluster.
 - The controller keeps nothing in its own memory that it needs after a restart: what it times is written beside the disks, and it knows the cluster from the members when S3 cannot be read.
 - Across an upgrade or a mode change, every step leaves its mark where the data lives: the new cluster's claim names its source and the cluster it takes over, the old one leaves its "stopped here" marker, and the endpoint's names say where they point. A restarted controller reads those and carries on. If Kubernetes has lost the endpoint's names, the claims and the markers alone say which cluster serves; they are never deleted.
 - Agents remember each other's addresses on disk and talk directly. Names only refresh them: a convenience, never a dependency.
-- Matriarch is one binary and one image in two roles: the agent and the controller. Like Kubernetes itself, with a small agent on every machine and controllers in the middle.
-- Nothing is shared between database clusters, and nothing is installed cluster-wide.
-- You hand over the config with one command. It prints plain Kubernetes objects, so any deploy tool can apply them.
-- Code hands the config over the same way, as a Go package. The command prints exactly what the package renders.
-- Four packages are public: the config, the install, the endpoint's names and the status. Everything else is Matriarch's own.
-- Code imports a commit of main.
-- Later: a release renders its install with its own image, so the config does not name Matriarch's image.
+- Matriarch is one binary and one image in two roles: the agent and the operator. Like Kubernetes itself, with a small agent on every machine and controllers in the middle.
+- Nothing is shared between databases but the operator, which keeps no data. The chart installs it, its permissions and the `Postgres` resource definition. Told which namespaces to watch, its permissions stay in those.
+- Everything the operator makes for a database is owned by its `Postgres` object, except the member disks, which outlive it. An object deleted and made again under the same name takes over what the earlier one owned.
+- You hand a database over as a `Postgres` object, which any deploy tool can apply. Code can build it with the Go types in `api/v1alpha1`.
+- Four packages are public: the `Postgres` types, the config, the endpoint's names and the status. Everything else is Matriarch's own.
+- The image, the chart and the Go types share one version, released together.
 - The controller asks Kubernetes for each pod and disk itself. Kubernetes' own controller for numbered pods is not used, because it takes away without asking.
 - The controller notes on each disk which member it last heard there. The note names a member that no longer answers. It is never proof, and nothing is erased on it.
 
@@ -627,7 +630,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - The controller runs the cable's deletes. Only the controller deletes from the store.
 
 **Upgrading Matriarch itself**
-- The controller can be upgraded freely.
+- The operator can be upgraded freely.
 - The agents are the safety system. They roll by the same rules as Postgres: one member at a time, whole again first, with a handover to the first upgraded member.
 - An agent and its Postgres are one unit: an agent upgrade restarts its member, and every change to a member rolls the same way. Old and new agents work together during a rollout.
 - Upgrading Matriarch never changes your Postgres major.
@@ -733,7 +736,6 @@ What is not built, in one place. Each is recorded in the section named after it;
 - The controller deletes with credentials of its own, so members' credentials cannot delete. ("Backups: the cable")
 - A rule for a slow but not dead primary. ("Known edges")
 - The set-aside mode and its settings. ("Member lifecycle: one way in")
-- A release's install naming its own image. ("Matriarch's own shape")
 - Read replicas built ahead from the follower's folder before a major switch, so the region's reads have no gap. ("Reads")
 
 ## Not to forget

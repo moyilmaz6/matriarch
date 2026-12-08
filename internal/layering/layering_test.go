@@ -28,13 +28,13 @@ var allowed = map[string][]string{
 	"internal/s3":           {},
 	"internal/s3/s3test":    {},
 	"internal/seal":         {"internal/s3"},
-	"internal/kube":         {},
+	"internal/kube":         {"api/v1alpha1"},
 	"internal/authority":    {"internal/cluster", "endpoint"},
 	"internal/housekeeping": {"internal/cluster"},
 	"config":                {"internal/cluster", "internal/settings"},
 	"endpoint":              {},
 	"status":                {},
-	"install":               {"internal/controller"},
+	"api/v1alpha1":          {"config"},
 	"internal/rendered":     {"config"},
 	"internal/report":       {"internal/cluster", "internal/founding", "status"},
 	"internal/agent":        {"internal/cluster"},
@@ -45,11 +45,11 @@ var allowed = map[string][]string{
 	"internal/controller": {
 		"internal/cluster", "config", "internal/founding", "internal/report",
 		"internal/housekeeping", "internal/kube", "internal/authority", "internal/settings",
-		"internal/rendered", "endpoint", "status",
+		"internal/rendered", "endpoint", "status", "api/v1alpha1",
 	},
 	"internal/layering": {},
 	"cmd/matriarch": {
-		"internal/agent", "internal/authority", "internal/cable", "internal/cluster", "config", "internal/rendered", "install", "internal/controller",
+		"internal/agent", "internal/authority", "internal/cable", "internal/cluster", "config", "endpoint", "internal/rendered", "internal/controller",
 		"internal/disk", "internal/door", "internal/founding", "internal/kube", "internal/member", "internal/peers", "internal/place", "internal/postgres", "internal/replica", "internal/s3",
 		"internal/seal", "internal/single", "internal/standin",
 	},
@@ -61,7 +61,7 @@ var impure = []string{"context", "io", "net", "os", "time", "syscall", "math/ran
 
 // TestLayering fails when the dependency rule is broken.
 func TestLayering(t *testing.T) {
-	for _, top := range []string{"internal", "cmd", "config", "endpoint", "status", "install"} {
+	for _, top := range []string{"internal", "cmd", "config", "endpoint", "status", "api"} {
 		err := filepath.WalkDir(filepath.Join("..", "..", top), func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
 				return err

@@ -1,0 +1,17 @@
+apiVersion: matriarch.moyilmaz.com/v1alpha1
+kind: Postgres
+metadata:
+  name: orders-eu
+  namespace: shop-eu
+spec:
+  password: orders-password
+  issuer:
+    name: matriarch-ca
+  backup:
+    store: https://S3_HOST/BUCKET/orders
+    credentials: orders-eu-s3
+    key: orders-key
+  replica:
+    endpoint: orders
+    writeName: orders.shop.svc.cluster.local
+    instances: 2

@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/moyilmaz6/matriarch/api/v1alpha1"
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/endpoint"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
@@ -92,9 +94,10 @@ func (c *Cluster) report(k housekeeping.Knowledge, change housekeeping.Change, d
 	round.Settled = c.settled(k, change, round.Doing, restart)
 	asks := append(c.seen.image.asks(), c.part.asks...)
 	if ask := question(day); ask != "" {
-		asks = append(asks, ask+" Name the ones that are gone for good in recover.lost, say who you are in recover.by, and set a new store.")
+		asks = append(asks, ask+" Name the ones that are gone for good in recover.lost and say who you are in recover.by.")
 	}
 	asks = append(asks, notMatriarchs(k)...)
+	asks = append(asks, password(k)...)
 	asks = append(asks, foreign(k, v.Cluster)...)
 	asks = append(asks, unrepairable(k, v)...)
 	asks = append(asks, filling(k)...)
@@ -196,6 +199,7 @@ func (c *Cluster) replicaReport(k housekeeping.Knowledge, change housekeeping.Ch
 	}
 	round.Settled = c.settled(k, change, round.Doing, restart)
 	asks := append(c.seen.image.asks(), notMatriarchs(k)...)
+	asks = append(asks, password(k)...)
 	asks = append(asks, filling(k)...)
 	asks = append(asks, refusedSettings(k)...)
 	for i, s := range k.ReplicaSlots {
@@ -256,6 +260,14 @@ func notMatriarchs(k housekeeping.Knowledge) []string {
 	return []string{fmt.Sprintf("%s carries a name of this cluster's but is not Matriarch's. Rename or delete it.", strings.Join(k.Foreign, ", "))}
 }
 
+// password says why the admin password cannot be used; the application's Secret waits for it, and the members' pods mount it.
+func password(k housekeeping.Knowledge) []string {
+	if k.Shared.Password == "" {
+		return nil
+	}
+	return []string{fmt.Sprintf("The admin password cannot be used: %s. Put it in the Secret named in password, under the key %s.", k.Shared.Password, endpoint.KeyPassword)}
+}
+
 // question is the bad day's question, with the members whose Postgres exits at every start among those that may be gone.
 func question(day badDay) string {
 	q := day.question
@@ -268,9 +280,9 @@ func question(day badDay) string {
 	}
 	switch {
 	case len(q.Gone)+len(q.Silent)+len(q.Unreadable) > 0 && len(exits) > 0:
-		return q.String() + " Not serving either, as its Postgres exits at every start: " + strings.Join(exits, ", ") + "."
+		return q.Ask(v1alpha1.Declaration) + " Not serving either, as its Postgres exits at every start: " + strings.Join(exits, ", ") + "."
 	case len(q.Gone)+len(q.Silent)+len(q.Unreadable) > 0:
-		return q.String()
+		return q.Ask(v1alpha1.Declaration)
 	case len(exits) > 0:
 		return "Not serving, as its Postgres exits at every start: " + strings.Join(exits, ", ") + ". Which of them are gone for good?"
 	}
@@ -289,16 +301,10 @@ func describe(change housekeeping.Change) (doing, why string) {
 		return "creating the services", ""
 	case housekeeping.PointEndpoint:
 		return "pointing the endpoint's names at this cluster", ""
-	case housekeeping.MakeAuthority:
-		return "making the certificate authority", ""
 	case housekeeping.MakeApp:
 		return "writing the application's Secret", ""
-	case housekeeping.SignReplicaCertificates:
-		return "signing the read replicas' certificates", "a replica install asked for its certificate through the store"
-	case housekeeping.AskReplicaCertificate:
-		return "asking for the read replicas' certificate", "the home cluster's controller signs it through the store"
-	case housekeeping.KeepReplicaCertificate:
-		return "keeping the read replicas' certificate", "the home cluster's controller gave it through the store"
+	case housekeeping.IssueReplicaCertificate:
+		return "asking cert-manager for the read replicas' certificate", ""
 	case housekeeping.CreateDisk:
 		return fmt.Sprintf("adding a disk in %s", housekeeping.SlotWord(change.Slot, change.Replica)), ""
 	case housekeeping.CreatePod:
@@ -587,10 +593,15 @@ func (c *Cluster) current(now time.Time) report.Report {
 }
 
 func (c *Cluster) say(ctx context.Context, event report.Event) {
+	tell(ctx, c.kube, c.owner, event, c.log)
+}
+
+// tell writes the event about the Postgres object owner.
+func tell(ctx context.Context, k Kubernetes, owner kube.ObjectRef, event report.Event, log *slog.Logger) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	e := kube.Event{
-		Meta:           kube.Meta{Namespace: c.cfg.Kubernetes.Namespace},
-		InvolvedObject: kube.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Name: endpoint.ConfigMap(c.named), Namespace: c.cfg.Kubernetes.Namespace},
+		Meta:           kube.Meta{Namespace: owner.Namespace},
+		InvolvedObject: owner,
 		Type:           "Normal",
 		Reason:         event.Reason,
 		Message:        event.Message,
@@ -601,9 +612,9 @@ func (c *Cluster) say(ctx context.Context, event report.Event) {
 	if event.Warning {
 		e.Type = "Warning"
 	}
-	e.Source.Component = endpoint.ControllerName(c.named)
-	if err := c.kube.CreateEvent(ctx, e); err != nil {
-		c.log.Warn("event is not written", "reason", event.Reason, "err", err)
+	e.Source.Component = ManagedBy
+	if err := k.CreateEvent(ctx, e); err != nil {
+		log.Warn("event is not written", "reason", event.Reason, "err", err)
 	}
 }
 

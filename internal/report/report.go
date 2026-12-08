@@ -180,7 +180,7 @@ func Stale(r Report, now time.Time, within time.Duration) Report {
 	return r
 }
 
-// Event is one thing said as a Kubernetes event on the controller's config.
+// Event is one thing said as a Kubernetes event on the Postgres object.
 type Event struct {
 	Warning bool
 	Reason  string
@@ -237,41 +237,76 @@ const (
 	MetricServes         = "matriarch_serves"
 )
 
-// WriteMetrics writes the report in the Prometheus text format; a number not known recently is left out, never written as zero.
-func WriteMetrics(w io.Writer, r Report, now time.Time) error {
-	var b strings.Builder
-	gauge := func(name, labels string, value float64) {
-		fmt.Fprintf(&b, "# TYPE %s gauge\n%s%s %g\n", name, name, labels, value)
-	}
-	gauge(MetricAnswer, "", float64(r.Answer))
-	serves := 0.0
-	if r.Serves {
-		serves = 1
-	}
-	gauge(MetricServes, "", serves)
-	n := r.Numbers
-	if v := n.NotWhole; v.Known(now, Recent) {
-		gauge(MetricNotWhole, "", v.Value.Seconds())
-	}
-	if v := n.ArchiveBehind; v.Known(now, Recent) {
-		gauge(MetricArchiveBehind, "", v.Value.Seconds())
-	}
-	if v := n.ProvenRestore; v.Known(now, Recent) && !v.Value.IsZero() {
-		gauge(MetricProvenRestore, "", now.Sub(v.Value).Seconds())
-	}
-	for _, id := range slices.Sorted(maps.Keys(n.Lag)) {
-		if v := n.Lag[id]; v.Known(now, Recent) {
-			gauge(MetricLag, fmt.Sprintf("{member=%q}", string(id)), v.Value.Seconds())
+// Label is one label of a metric.
+type Label struct{ Name, Value string }
+
+// Labeled is one report and the labels every one of its metrics carries.
+type Labeled struct {
+	Labels []Label
+	Report Report
+}
+
+var metrics = []string{MetricAnswer, MetricServes, MetricNotWhole, MetricArchiveBehind, MetricProvenRestore, MetricLag, MetricDiskLeft, MetricFollowerBehind}
+
+// WriteMetrics writes the reports in the Prometheus text format, each metric once with a sample of each report; a number not known recently is left out, never written as zero.
+func WriteMetrics(w io.Writer, reports []Labeled, now time.Time) error {
+	samples := map[string][]string{}
+	for _, l := range reports {
+		gauge := func(name string, value float64, extra ...Label) {
+			samples[name] = append(samples[name], fmt.Sprintf("%s%s %g", name, labels(slices.Concat(l.Labels, extra)), value))
+		}
+		r := l.Report
+		gauge(MetricAnswer, float64(r.Answer))
+		serves := 0.0
+		if r.Serves {
+			serves = 1
+		}
+		gauge(MetricServes, serves)
+		n := r.Numbers
+		if v := n.NotWhole; v.Known(now, Recent) {
+			gauge(MetricNotWhole, v.Value.Seconds())
+		}
+		if v := n.ArchiveBehind; v.Known(now, Recent) {
+			gauge(MetricArchiveBehind, v.Value.Seconds())
+		}
+		if v := n.ProvenRestore; v.Known(now, Recent) && !v.Value.IsZero() {
+			gauge(MetricProvenRestore, now.Sub(v.Value).Seconds())
+		}
+		for _, id := range slices.Sorted(maps.Keys(n.Lag)) {
+			if v := n.Lag[id]; v.Known(now, Recent) {
+				gauge(MetricLag, v.Value.Seconds(), Label{"member", string(id)})
+			}
+		}
+		if v := n.DiskLeft; v.Known(now, Recent) {
+			gauge(MetricDiskLeft, v.Value.Seconds())
+		}
+		for _, f := range r.Followers {
+			gauge(MetricFollowerBehind, float64(f.BehindBytes), Label{"follower", f.Name})
 		}
 	}
-	if v := n.DiskLeft; v.Known(now, Recent) {
-		gauge(MetricDiskLeft, "", v.Value.Seconds())
-	}
-	for _, f := range r.Followers {
-		gauge(MetricFollowerBehind, fmt.Sprintf("{follower=%q}", f.Name), float64(f.BehindBytes))
+	var b strings.Builder
+	for _, name := range metrics {
+		if len(samples[name]) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "# TYPE %s gauge\n", name)
+		for _, sample := range samples[name] {
+			b.WriteString(sample + "\n")
+		}
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func labels(ls []Label) string {
+	if len(ls) == 0 {
+		return ""
+	}
+	pairs := make([]string, len(ls))
+	for i, l := range ls {
+		pairs[i] = fmt.Sprintf("%s=%q", l.Name, l.Value)
+	}
+	return "{" + strings.Join(pairs, ",") + "}"
 }
 
 // WriteStatus writes the report as JSON; a number not known recently is null.

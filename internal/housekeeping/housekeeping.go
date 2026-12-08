@@ -87,8 +87,10 @@ type Slot struct {
 	Restart string
 	// Settings is the hash of the config's settings, which the slot's agent must report applied for its pod to be current.
 	Settings string
-	// Due is whether the slot's certificate must be issued.
+	// Due is whether the slot's Certificate must be made or brought in line with the config, or its Secret taken in as the cluster's own.
 	Due bool
+	// Issuing is why the slot's Secret does not hold its certificate yet; empty once it does.
+	Issuing string
 	// Lost is whether Kubernetes reports the slot's claim lost: its volume is gone. Going is whether a claim of the slot is being deleted.
 	Lost, Going bool
 }
@@ -147,16 +149,14 @@ type Shared struct {
 	ReadersService  bool
 	ReplicasService bool
 	Budget          bool
-	Authority       Secret
 	App             Secret
-	// Brought is whether the config names the application's own password Secret.
-	Brought bool
-	// ReplicaCertificates is, at home, whether every replica install's request in the store has its answer: signed by the authority for the key asked with, and not due.
-	ReplicaCertificates bool
-	// ReplicaAsked is, in a replica install, whether its replica key is made and the store holds the request for it, or cannot be read; ReplicaAnswered whether the store holds an answer for that key, not due, that its Secret does not hold yet; ReplicaHeld whether its Secret holds a certificate.
-	ReplicaAsked    bool
-	ReplicaAnswered bool
-	ReplicaHeld     bool
+	// Authority is whether the certificate the application verifies the endpoint against is known: a member's Secret's, in a replica install its read replicas' Secret's.
+	Authority bool
+	// Password is why the admin password in the config's Secret cannot be used; empty when it can.
+	Password string
+	// ReplicaDue is, in a replica install, whether its read replicas' Certificate must be made or brought in line, or its Secret taken in; ReplicaIssuing why that Secret does not hold the certificate yet, empty once it does.
+	ReplicaDue     bool
+	ReplicaIssuing string
 }
 
 // Secret is how a shared Secret stands: Stale was made for another founding, Behind for this one with content no longer what it should be.
@@ -184,21 +184,13 @@ type CreateShared struct{}
 
 type PointEndpoint struct{}
 
-type MakeAuthority struct{}
-
 // MakeApp writes the application's Secret: the connection string, the password and the authority's certificate.
 type MakeApp struct{}
 
-// SignReplicaCertificates signs, for each replica install's request in the store that has no answer as it should be, the certificate of the key it asked with, and puts it back beside the request.
-type SignReplicaCertificates struct{}
+// IssueReplicaCertificate asks cert-manager for the replica install's read replicas' certificate, and takes its Secret in.
+type IssueReplicaCertificate struct{}
 
-// AskReplicaCertificate makes the replica install's key once, and writes its request into the store.
-type AskReplicaCertificate struct{}
-
-// KeepReplicaCertificate copies the store's answer into the replica install's Secret, beside its key.
-type KeepReplicaCertificate struct{}
-
-// Issue signs a certificate for the slot's holder; Replica names a replica slot, here and in CreateDisk, CreatePod, DeletePod and NoteMember.
+// Issue asks cert-manager for the certificate of the slot's holder, and takes its Secret in; Replica names a replica slot, here and in CreateDisk, CreatePod, DeletePod and NoteMember.
 type Issue struct {
 	Slot    int
 	Replica bool
@@ -282,11 +274,8 @@ const Idle = "nothing to do"
 
 func (CreateShared) change()            {}
 func (PointEndpoint) change()           {}
-func (MakeAuthority) change()           {}
 func (MakeApp) change()                 {}
-func (SignReplicaCertificates) change() {}
-func (AskReplicaCertificate) change()   {}
-func (KeepReplicaCertificate) change()  {}
+func (IssueReplicaCertificate) change() {}
 func (Issue) change()                   {}
 func (SetLeaving) change()              {}
 func (CreateDisk) change()              {}
@@ -324,15 +313,9 @@ func Decide(k Knowledge) Change {
 	}
 	v := Look(k)
 	again := v.disks == 0 || founds(k) || founded(k, v)
-	if k.Endpoint == EndpointHere {
-		if k.Shared.Authority == Missing || k.Shared.Authority == Stale && again {
-			return MakeAuthority{}
-		}
-		if k.Shared.App == Missing || k.Shared.App == Behind || k.Shared.App == Stale && again {
-			return MakeApp{}
-		}
-		if !k.Shared.ReplicaCertificates {
-			return SignReplicaCertificates{}
+	if k.Endpoint == EndpointHere && k.Shared.Authority && (k.Shared.App == Missing || k.Shared.App == Behind || k.Shared.App == Stale && again) {
+		if change, ok := app(k); ok {
+			return change
 		}
 	}
 	if k.Members == 1 {
@@ -445,7 +428,15 @@ func single(k Knowledge) Change {
 	return wait(k.Slots[:1], false, Idle)
 }
 
-// pods issues the certificates, checks the config's image, makes and clears the slots' pods and notes on each claim the member heard in it.
+// app makes the application's Secret when the password can be used; while it cannot, the Secret waits, as it is or missing, and every other change goes on.
+func app(k Knowledge) (Change, bool) {
+	if k.Shared.Password == "" {
+		return MakeApp{}, true
+	}
+	return nil, false
+}
+
+// pods issues the certificates, checks the config's image, makes and clears the slots' pods, each once its certificate is issued, and notes on each claim the member heard in it.
 func pods(slots []Slot, replica bool, probe Probe) (Change, bool) {
 	for i, s := range slots {
 		if s.Due && (s.Disk != "" || s.Pod.Exists) {
@@ -462,6 +453,9 @@ func pods(slots []Slot, replica bool, probe Probe) (Change, bool) {
 		if s.Pod.Exists && (s.Pod.Kept || s.Pod.Ended && !s.Pod.Deleting || s.replaceable()) {
 			return DeletePod{Slot: i, Replica: replica}, true
 		}
+		if s.Disk != "" && !s.Pod.Exists && s.Issuing != "" {
+			return Wait{Why: fmt.Sprintf("the certificate of %s is not issued yet: %s", SlotWord(i, replica), s.Issuing)}, true
+		}
 		if s.Disk != "" && !s.Pod.Exists {
 			return CreatePod{Slot: i, Disk: s.Disk, Replica: replica}, true
 		}
@@ -474,7 +468,7 @@ func pods(slots []Slot, replica bool, probe Probe) (Change, bool) {
 	return nil, false
 }
 
-// replicaInstall keeps a replica install's read replicas: its Services, the endpoint's names in its region, its own authority, its replicas' certificate asked for through the store, the Secret it is handed and the replicas at the count asked for, each change with no yes, since a read replica holds nothing the cluster needs.
+// replicaInstall keeps a replica install's read replicas: its Services, the endpoint's names in its region, its replicas' certificate from cert-manager, the application's Secret and the replicas at the count asked for, each change with no yes, since a read replica holds nothing the cluster needs.
 func replicaInstall(k Knowledge) Change {
 	if !k.Shared.ReplicasService || !k.Shared.ReadersService {
 		return CreateShared{}
@@ -486,18 +480,15 @@ func replicaInstall(k Knowledge) Change {
 		return Wait{Why: "the endpoint's names in this namespace point at another cluster's"}
 	}
 	switch {
-	case k.Shared.Authority == Missing:
-		return MakeAuthority{}
-	case !k.Shared.ReplicaAsked:
-		return AskReplicaCertificate{}
-	case k.Shared.ReplicaAnswered:
-		return KeepReplicaCertificate{}
-	case !k.Shared.ReplicaHeld:
-		return Wait{Why: "the read replicas' certificate is asked for through the store; the home cluster's controller signs it and puts it back"}
-	case k.Shared.App == Missing && !k.Shared.Brought:
-		return Wait{Why: "the application's Secret is not in this namespace; copy the home endpoint's here, or name its password in app.passwordSecret"}
-	case k.Shared.App != Made:
-		return MakeApp{}
+	case k.Shared.ReplicaDue:
+		return IssueReplicaCertificate{}
+	case k.Shared.ReplicaIssuing != "":
+		return Wait{Why: "the read replicas' certificate is not issued yet: " + k.Shared.ReplicaIssuing}
+	}
+	if k.Shared.App != Made {
+		if change, ok := app(k); ok {
+			return change
+		}
 	}
 	if change, ok := pods(k.ReplicaSlots[:], true, k.Probe); ok {
 		return change

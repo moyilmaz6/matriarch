@@ -1,0 +1,184 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: postgreses.matriarch.moyilmaz.com
+spec:
+  group: matriarch.moyilmaz.com
+  scope: Namespaced
+  names:
+    kind: Postgres
+    plural: postgreses
+    singular: postgres
+    shortNames: [pg]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Instances
+          type: integer
+          jsonPath: .spec.instances
+        - name: Status
+          type: string
+          jsonPath: .status.answer
+        - name: Settled
+          type: boolean
+          jsonPath: .status.settled
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [backup, password, issuer]
+              x-kubernetes-validations:
+                - rule: self.backup.store == oldSelf.backup.store
+                  message: backup.store cannot change once set
+                - rule: self.issuer == oldSelf.issuer
+                  message: issuer cannot change once set
+                - rule: >-
+                    !has(oldSelf.restore) || !has(oldSelf.restore.from) ||
+                    (has(self.restore) && has(self.restore.from) && self.restore.from == oldSelf.restore.from) ||
+                    (has(self.recover) && has(self.recover.lost) && size(self.recover.lost) > 0 &&
+                    !(has(oldSelf.recover) && has(oldSelf.recover.lost) && self.recover.lost == oldSelf.recover.lost))
+                  message: restore.from cannot change once set, except together with a new recover.lost
+                - rule: >-
+                    !has(oldSelf.restore) || !has(oldSelf.restore.until) ||
+                    (has(self.restore) && has(self.restore.until) && self.restore.until == oldSelf.restore.until) ||
+                    (has(self.recover) && has(self.recover.lost) && size(self.recover.lost) > 0 &&
+                    !(has(oldSelf.recover) && has(oldSelf.recover.lost) && self.recover.lost == oldSelf.recover.lost))
+                  message: restore.until cannot change once set, except together with a new recover.lost
+              properties:
+                image:
+                  type: string
+                instances:
+                  type: integer
+                  enum: [1, 3, 5]
+                storage:
+                  type: string
+                storageClass:
+                  type: string
+                cpu:
+                  type: string
+                memory:
+                  type: string
+                settings:
+                  type: object
+                  additionalProperties:
+                    type: string
+                extensions:
+                  type: array
+                  items:
+                    type: string
+                password:
+                  type: string
+                issuer:
+                  type: object
+                  required: [name]
+                  properties:
+                    name:
+                      type: string
+                      maxLength: 253
+                    kind:
+                      type: string
+                      enum: [Issuer, ClusterIssuer]
+                      default: Issuer
+                backup:
+                  type: object
+                  required: [store, key]
+                  properties:
+                    store:
+                      type: string
+                      maxLength: 2048
+                    credentials:
+                      type: string
+                    key:
+                      type: string
+                    authority:
+                      type: string
+                    copyEvery:
+                      type: string
+                    keep:
+                      type: string
+                    hold:
+                      type: string
+                reads:
+                  type: object
+                  properties:
+                    maxLag:
+                      type: string
+                timing:
+                  type: object
+                  properties:
+                    primaryLost:
+                      type: string
+                    replaceAfter:
+                      type: string
+                    rebuildEvery:
+                      type: string
+                spreadOver:
+                  type: string
+                  enum: [topology.kubernetes.io/zone, topology.kubernetes.io/region, kubernetes.io/hostname]
+                endpoint:
+                  type: string
+                restore:
+                  type: object
+                  properties:
+                    from:
+                      type: array
+                      maxItems: 64
+                      items:
+                        type: string
+                        maxLength: 2048
+                    until:
+                      type: string
+                      maxLength: 64
+                recover:
+                  type: object
+                  properties:
+                    lost:
+                      type: array
+                      maxItems: 64
+                      items:
+                        type: string
+                        maxLength: 253
+                    by:
+                      type: string
+                replica:
+                  type: object
+                  properties:
+                    endpoint:
+                      type: string
+                    writeName:
+                      type: string
+                    instances:
+                      type: integer
+                      minimum: 0
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                answer:
+                  type: string
+                doing:
+                  type: string
+                why:
+                  type: string
+                question:
+                  type: string
+                refusal:
+                  type: string
+                settled:
+                  type: boolean
+                config:
+                  type: string
+                at:
+                  type: string

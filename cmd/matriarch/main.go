@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -20,11 +21,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/moyilmaz6/matriarch/config"
-	"github.com/moyilmaz6/matriarch/install"
+	"github.com/moyilmaz6/matriarch/endpoint"
 	"github.com/moyilmaz6/matriarch/internal/agent"
 	"github.com/moyilmaz6/matriarch/internal/authority"
 	"github.com/moyilmaz6/matriarch/internal/cable"
@@ -48,8 +50,11 @@ import (
 	_ "golang.org/x/crypto/x509roots/fallback"
 )
 
+// version is set when the binary is built: -ldflags "-X main.version=...".
+var version = "dev"
+
 var (
-	errUsage = errors.New("usage: matriarch agent|controller|install|issue|take|fetch-log|copy|probe|prove|count [flags]")
+	errUsage = errors.New("usage: matriarch operator|version|agent|take|fetch-log|copy|probe|prove|count [flags]")
 	// errNotInArchive exits 1: Postgres takes it as the end of what the archive holds.
 	errNotInArchive = errors.New("not in the archive")
 	// errAbortRecovery exits 126, which Postgres treats as fatal: a promoting restore stops rather than end on a short history.
@@ -81,14 +86,13 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		return errUsage
 	}
 	switch args[0] {
+	case controller.CommandOperator:
+		return runOperator(ctx, log, args[1:])
+	case controller.CommandVersion:
+		_, err := fmt.Println(version)
+		return err
 	case controller.CommandAgent:
 		return runAgent(ctx, log, args[1:])
-	case controller.CommandController:
-		return runController(ctx, log, args[1:])
-	case controller.CommandInstall:
-		return runInstall(args[1:])
-	case controller.CommandIssue:
-		return runIssue(args[1:])
 	case controller.CommandTake:
 		return runTake(ctx, log, args[1:])
 	case controller.CommandFetchLog:
@@ -110,7 +114,7 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 	configPath := flags.String(controller.FlagConfig, controller.ConfigFile, "the cluster's desired state")
 	data := flags.String(controller.FlagData, controller.DataDir, "the data disk")
 	tlsDir := flags.String(controller.FlagTLS, controller.TLSDir, "this member's certificate directory")
-	replicaCertificate := flags.String(controller.FlagReplicaCertificate, controller.ReplicaCertificateDir, "a read replica's Postgres certificate directory: its install's replica key and the certificate the home cluster gave for it")
+	replicaCertificate := flags.String(controller.FlagReplicaCertificate, controller.ReplicaCertificateDir, "a read replica's Postgres certificate directory: its install's read replicas' certificate")
 	passwordFile := flags.String(controller.FlagPassword, controller.PasswordFile, "the file that holds the application's password")
 	credentialsDir := flags.String(controller.FlagCredentials, controller.CredentialsDir, "the directory of the archive's credentials")
 	archiveKey := flags.String(controller.FlagArchiveKey, controller.ArchiveKeyFile, "the key file that seals all the store holds")
@@ -197,7 +201,8 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 			return cluster.Folder(fromFile(cfg, *configPath)().Archive.Store, id), nil
 		},
 	}, log)
-	cab := newCable(fromFile(cfg, *configPath), *credentialsDir, sealed, pgdata, self, pg,
+	creds := fileCredentials(*credentialsDir)
+	cab := newCable(fromFile(cfg, *configPath), creds, sealed, pgdata, self, pg,
 		func(ctx context.Context) (cluster.ClusterID, error) { return folder(ctx) },
 		func(ctx context.Context, id cluster.ClusterID) (cluster.Identity, error) {
 			return places.Identity(ctx, id)
@@ -210,7 +215,7 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 	if one {
 		running = func() cluster.ClusterID { return s.Running() }
 	}
-	places = newPlace(fromFile(cfg, *configPath), *credentialsDir, sealed, cab, running, major, log)
+	places = newPlace(fromFile(cfg, *configPath), creds, sealed, cab, running, major, log)
 	// A member's own folder is its disk's log's cluster, or the claimed one while its disk is built from that cluster; a disk whose log names none reads the founding claim.
 	folder = func(ctx context.Context) (cluster.ClusterID, error) {
 		own, err := pg.ReadLog(ctx)
@@ -354,8 +359,9 @@ func runFetchLog(ctx context.Context, log *slog.Logger, args []string) error {
 		}
 		if err == nil {
 			var folder func(context.Context) (cluster.ClusterID, error)
-			cab := newCable(fromFile(cfg, *configPath), *credentialsDir, sealed, "", "", nil, func(ctx context.Context) (cluster.ClusterID, error) { return folder(ctx) }, nil, nil, log)
-			folder = newPlace(fromFile(cfg, *configPath), *credentialsDir, sealed, cab, nil, 0, log).Folder
+			creds := fileCredentials(*credentialsDir)
+			cab := newCable(fromFile(cfg, *configPath), creds, sealed, "", "", nil, func(ctx context.Context) (cluster.ClusterID, error) { return folder(ctx) }, nil, nil, log)
+			folder = newPlace(fromFile(cfg, *configPath), creds, sealed, cab, nil, 0, log).Folder
 			err = cab.FetchLog(ctx, *place, flags.Arg(0), flags.Arg(1), *segment, cluster.Term(*own), *strict, cfg.Replicas())
 		}
 	}
@@ -386,14 +392,14 @@ func fromFile(cfg rendered.Config, configPath string) func() rendered.Config {
 }
 
 // newPlace reads the places and the founding mark from the config at each use; running is the cluster that runs, nil where the place is read only at a founding or with an empty disk; major is the Postgres major a founding claims with, zero where none claims.
-func newPlace(read func() rendered.Config, credentialsDir string, sealed sealing, listing place.Listing, running func() cluster.ClusterID, major int, log *slog.Logger) *place.Place {
+func newPlace(read func() rendered.Config, creds func() s3.Credentials, sealed sealing, listing place.Listing, running func() cluster.ClusterID, major int, log *slog.Logger) *place.Place {
 	return place.New(place.Config{
 		Places: func() place.Places {
 			now := read()
 			return place.Places{Store: now.Archive.Store, RestoreFrom: now.Archive.RestoreFrom, Mark: rendered.FoundingMark(now)}
 		},
 		Running:     running,
-		Credentials: func() s3.Credentials { return readCredentials(credentialsDir) },
+		Credentials: creds,
 		Keys:        sealed.keys,
 		Roots:       sealed.roots,
 		Major:       major,
@@ -401,7 +407,7 @@ func newPlace(read func() rendered.Config, credentialsDir string, sealed sealing
 }
 
 // newCable reads the store from the config at each use, and its own folder from folder; data is empty and pg, identity and founded are nil where no writer runs.
-func newCable(read func() rendered.Config, credentialsDir string, sealed sealing, data string, self cluster.MemberID, pg *postgres.Postgres, folder func(context.Context) (cluster.ClusterID, error), identity func(context.Context, cluster.ClusterID) (cluster.Identity, error), founded func(context.Context, cluster.ClusterID) (cluster.Founded, error), log *slog.Logger) *cable.Cable {
+func newCable(read func() rendered.Config, creds func() s3.Credentials, sealed sealing, data string, self cluster.MemberID, pg *postgres.Postgres, folder func(context.Context) (cluster.ClusterID, error), identity func(context.Context, cluster.ClusterID) (cluster.Identity, error), founded func(context.Context, cluster.ClusterID) (cluster.Founded, error), log *slog.Logger) *cable.Cable {
 	var tools cable.Postgres
 	if pg != nil {
 		tools = pg
@@ -411,7 +417,7 @@ func newCable(read func() rendered.Config, credentialsDir string, sealed sealing
 		Store:       func() string { return read().Archive.Store },
 		Folder:      folder,
 		Data:        data,
-		Credentials: func() s3.Credentials { return readCredentials(credentialsDir) },
+		Credentials: creds,
 		Keys:        sealed.keys,
 		Roots:       sealed.roots,
 		Self:        self, Identity: identity, Founded: founded,
@@ -419,10 +425,10 @@ func newCable(read func() rendered.Config, credentialsDir string, sealed sealing
 	}, tools, log)
 }
 
-// sealing is the key file, read at each use, and the store's own authority, nil for the roots the binary carries; path and authority are the files they came from.
+// sealing is the keys and the store's own authority, both read at each use, nil roots for the ones the binary carries; path and authority are the files they came from, empty where they come from Secrets.
 type sealing struct {
 	keys      func() (seal.Keys, error)
-	roots     *x509.CertPool
+	roots     func() *x509.CertPool
 	path      string
 	authority string
 }
@@ -440,10 +446,11 @@ func readKeys(path, authority string) (sealing, error) {
 	if err != nil {
 		return sealing{}, fmt.Errorf("read the store's authority: %w", err)
 	}
-	s.roots = x509.NewCertPool()
-	if !s.roots.AppendCertsFromPEM(pem) {
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
 		return sealing{}, fmt.Errorf("the store's authority %s holds no certificate", authority)
 	}
+	s.roots = func() *x509.CertPool { return roots }
 	return s, nil
 }
 
@@ -465,13 +472,19 @@ func restoreCommand(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
-// readCredentials reads the Secret's files as they are now; a missing file is an empty value, which makes an anonymous request.
-func readCredentials(dir string) s3.Credentials {
-	read := func(name string) string {
-		data, _ := os.ReadFile(filepath.Join(dir, name))
-		return strings.TrimRight(string(data), "\r\n")
+// fileCredentials reads the Secret's files at each use, as they are then; a missing file is an empty value, which makes an anonymous request.
+func fileCredentials(dir string) func() s3.Credentials {
+	return func() s3.Credentials {
+		return credentialsOf(func(name string) []byte {
+			data, _ := os.ReadFile(filepath.Join(dir, name))
+			return data
+		})
 	}
-	return s3.Credentials{AccessKey: read("AWS_ACCESS_KEY_ID"), SecretKey: read("AWS_SECRET_ACCESS_KEY"), SessionToken: read("AWS_SESSION_TOKEN")}
+}
+
+func credentialsOf(read func(name string) []byte) s3.Credentials {
+	value := func(name string) string { return strings.TrimRight(string(read(name)), "\r\n") }
+	return s3.Credentials{AccessKey: value("AWS_ACCESS_KEY_ID"), SecretKey: value("AWS_SECRET_ACCESS_KEY"), SessionToken: value("AWS_SESSION_TOKEN")}
 }
 
 // intent reads what the config asks a founding to do: day one, a restore, going back in time when restoreUntil is set, a recovery after a bad day with the members declared gone, a follower of the cluster that serves, or a move from the folder it restores from.
@@ -542,133 +555,97 @@ func (r replicaFile) Wanted(ctx context.Context) (replica.Wanted, error) {
 	return replica.Wanted{Endpoint: cfg.Replica.Endpoint, Store: cfg.Archive.Store, MaxLag: cfg.Reads.MaxLag.Duration}, err
 }
 
-func (d desiredFile) Config(ctx context.Context) ([]byte, error) { return readConfig(d.path) }
-
-func runController(ctx context.Context, log *slog.Logger, args []string) error {
-	flags := flag.NewFlagSet(controller.CommandController, flag.ContinueOnError)
-	configPath := flags.String(controller.FlagConfig, controller.ConfigFile, "the cluster's desired state")
-	credentialsDir := flags.String(controller.FlagCredentials, controller.CredentialsDir, "the directory of the archive's credentials")
-	archiveKey := flags.String(controller.FlagArchiveKey, controller.ArchiveKeyFile, "the key file that seals all the store holds")
-	storeAuthority := flags.String(controller.FlagStoreAuthority, "", "the store's own certificate authority; empty is the roots the binary carries")
-	if err := flags.Parse(args); err != nil {
-		return fmt.Errorf("%w: %w", errUsage, err)
-	}
-	data, err := readConfig(*configPath)
-	if err != nil {
-		return err
-	}
-	cfg, err := config.Parse(data)
-	if err != nil {
-		return err
-	}
-	if err := errors.Join(controller.ValidateHanded(cfg), cfg.ValidateKubernetes()); err != nil {
-		return err
-	}
-	log = log.With("cluster", cfg.Name)
-	sealed, err := readKeys(*archiveKey, *storeAuthority)
-	if err != nil {
-		return err
+// runOperator keeps every Postgres object of the namespaces, every namespace when none is named: operator -image IMAGE [-namespaces a,b] [-listen :9090].
+func runOperator(ctx context.Context, log *slog.Logger, args []string) error {
+	flags := flag.NewFlagSet(controller.CommandOperator, flag.ContinueOnError)
+	image := flags.String(controller.FlagImage, "", "the Matriarch image every database's pods copy the binary from")
+	namespaces := flags.String(controller.FlagNamespaces, "", "the namespaces whose Postgres objects are kept, separated by commas; empty is every namespace")
+	listen := flags.String(controller.FlagListen, ":"+strconv.Itoa(endpoint.MetricsPort), "where the metrics and the status are served")
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || *image == "" {
+		return fmt.Errorf("%w: operator -image IMAGE [-namespaces a,b] [-listen :9090]", errUsage)
 	}
 	client, err := kube.InCluster()
 	if err != nil {
 		return err
 	}
-	keeper := new(authority.Keeper)
-	connect := func(read func() rendered.Config, running func() cluster.ClusterID) (controller.Members, controller.Place, controller.Cable, error) {
-		network, err := members(read(), keeper.TLS(), log)
+	scopes := strings.FieldsFunc(*namespaces, func(r rune) bool { return r == ',' })
+	log.Info("the operator starts", "version", version, "image", *image, "namespaces", scopes)
+	return controller.NewManager(client, *image, scopes, *listen, reach, log).Run(ctx)
+}
+
+// reach is how the controller of one database reaches each of its clusters: its members with the database's own certificate, and its store with the credentials, keys and authority of the database's Secrets, read through the API.
+func reach(secrets *controller.Secrets, keeper *authority.Keeper, log *slog.Logger) controller.Connect {
+	return func(read func() rendered.Config, running func() cluster.ClusterID) (controller.Members, controller.Place, controller.Cable, error) {
+		sealed, err := secretSealing(secrets, read)
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		cfg := read()
+		cfg.Members = controller.ServiceName(cfg.Members, cfg.Kubernetes.Namespace)
+		network, err := members(cfg, keeper.TLS(), log)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		creds := func() s3.Credentials {
+			data, _ := secrets.Read(read().Archive.Credentials)
+			return credentialsOf(func(name string) []byte { return data[name] })
+		}
 		var places *place.Place
-		cab := newCable(read, *credentialsDir, sealed, "", "", nil, func(ctx context.Context) (cluster.ClusterID, error) { return places.Folder(ctx) }, nil, nil, log)
-		places = newPlace(read, *credentialsDir, sealed, cab, running, 0, log)
+		cab := newCable(read, creds, sealed, "", "", nil, func(ctx context.Context) (cluster.ClusterID, error) { return places.Folder(ctx) }, nil, nil, log)
+		places = newPlace(read, creds, sealed, cab, running, 0, log)
 		return network, places, cab, nil
 	}
-	c := controller.New(cfg, desiredFile{path: *configPath}, client, connect, keeper, log)
-	return together(ctx, c.Run, c.Serve)
 }
 
-// runInstall prints the plain Kubernetes objects that hand the config over: install -config FILE.
-func runInstall(args []string) error {
-	flags := flag.NewFlagSet(controller.CommandInstall, flag.ContinueOnError)
-	configPath := flags.String(controller.FlagConfig, "", "the cluster's desired state")
-	if err := flags.Parse(args); err != nil || *configPath == "" {
-		return fmt.Errorf("%w: install -config FILE", errUsage)
-	}
-	data, err := readConfig(*configPath)
-	if err != nil {
-		return err
-	}
-	out, err := install.Render(data)
-	if err != nil {
-		return err
-	}
-	_, err = os.Stdout.Write(out)
-	return err
-}
-
-// runIssue gives a holder a certificate without Kubernetes, from the authority in -authority, made there when absent: issue -authority DIR -name NAME [-dns A,B] [-serves-only] -out DIR.
-func runIssue(args []string) error {
-	flags := flag.NewFlagSet("issue", flag.ContinueOnError)
-	authorityDir := flags.String("authority", "", "the authority's directory, made when it is missing")
-	name := flags.String("name", "", "the holder's name")
-	dns := flags.String("dns", "", "the holder's DNS names, separated by commas")
-	servesOnly := flags.Bool("serves-only", false, "a certificate that may only serve, never connect")
-	out := flags.String("out", "", "where the holder's files go")
-	if err := flags.Parse(args); err != nil {
-		return fmt.Errorf("%w: %w", errUsage, err)
-	}
-	if *authorityDir == "" || *name == "" || *out == "" {
-		return fmt.Errorf("%w: issue -authority DIR -name NAME [-dns A,B] [-serves-only] -out DIR", errUsage)
-	}
-	now := time.Now()
-	ca, err := loadOrMakeAuthority(*authorityDir, now)
-	if err != nil {
-		return err
-	}
-	holder := authority.Holder{Name: *name, ServesOnly: *servesOnly}
-	if *dns != "" {
-		holder.DNS = strings.Split(*dns, ",")
-	}
-	issued, err := ca.Issue(holder, now)
-	if err != nil {
-		return err
-	}
-	return authority.WriteDir(*out, issued)
-}
-
-func loadOrMakeAuthority(dir string, now time.Time) (authority.Authority, error) {
-	certPath, keyPath := filepath.Join(dir, authority.AuthorityFile), filepath.Join(dir, authority.AuthorityKey)
-	certPEM, err := os.ReadFile(certPath)
-	if err == nil {
-		keyPEM, err := os.ReadFile(keyPath)
+// secretSealing reads the keys from the key Secret the config names at each use, and refuses without them; so is the store's authority, from the Secret the config names when it names one, the last good one kept while the Secret holds none.
+func secretSealing(secrets *controller.Secrets, read func() rendered.Config) (sealing, error) {
+	keys := func() (seal.Keys, error) {
+		data, err := secrets.Read(read().Archive.Key)
 		if err != nil {
-			return authority.Authority{}, err
+			return seal.Keys{}, err
 		}
-		return authority.Load(certPEM, keyPEM)
+		return seal.ParseKeys(data[controller.KeyArchiveKey])
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return authority.Authority{}, err
+	if _, err := keys(); err != nil {
+		return sealing{}, fmt.Errorf("without a key Matriarch does not start: %w", err)
 	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return authority.Authority{}, err
+	var mu sync.Mutex
+	var seen []byte
+	var pool *x509.CertPool
+	authorityNow := func() (*x509.CertPool, error) {
+		name := read().Archive.Authority
+		if name == "" {
+			return nil, nil
+		}
+		data, err := secrets.Read(name)
+		if err != nil {
+			return nil, fmt.Errorf("read the store's authority: %w", err)
+		}
+		pem := data[controller.KeyStoreAuthority]
+		mu.Lock()
+		defer mu.Unlock()
+		if pool != nil && bytes.Equal(pem, seen) {
+			return pool, nil
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("the store's authority secret %s holds no certificate in %s", name, controller.KeyStoreAuthority)
+		}
+		seen, pool = bytes.Clone(pem), roots
+		return pool, nil
 	}
-	ca, err := authority.New(filepath.Base(abs), now)
-	if err != nil {
-		return authority.Authority{}, err
+	if _, err := authorityNow(); err != nil {
+		return sealing{}, err
 	}
-	certPEM, keyPEM, err := ca.PEM()
-	if err != nil {
-		return authority.Authority{}, err
+	roots := func() *x509.CertPool {
+		if roots, err := authorityNow(); err == nil || read().Archive.Authority == "" {
+			return roots
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return pool
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return authority.Authority{}, err
-	}
-	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
-		return authority.Authority{}, err
-	}
-	return ca, os.WriteFile(keyPath, keyPEM, 0o600)
+	return sealing{keys: keys, roots: roots}, nil
 }
 
 // runCopy copies this binary into a pod that runs another image: copy -to PATH.
@@ -734,7 +711,7 @@ func runProve(ctx context.Context, log *slog.Logger, args []string) error {
 	pgdata := filepath.Join(*data, "pgdata")
 	pg := postgres.New(postgres.Config{Bin: bin, Share: share, Data: pgdata, Socket: *data}, log)
 	folder := func(context.Context) (cluster.ClusterID, error) { return id, nil }
-	proven, err := newCable(fromFile(cfg, *configPath), *credentialsDir, sealed, pgdata, "", pg, folder, nil, nil, log).Fill(ctx, cluster.Fill{})
+	proven, err := newCable(fromFile(cfg, *configPath), fileCredentials(*credentialsDir), sealed, pgdata, "", pg, folder, nil, nil, log).Fill(ctx, cluster.Fill{})
 	if err != nil {
 		return fmt.Errorf("prove the store's newest copy: %w", err)
 	}
@@ -808,8 +785,9 @@ func count(ctx context.Context, log *slog.Logger, configPath, data, credentialsD
 		return cluster.GivenUp{}, err
 	}
 	own := func(context.Context) (cluster.ClusterID, error) { return id, nil }
-	cab := newCable(fromFile(cfg, configPath), credentialsDir, sealed, "", "", nil, own, nil, nil, log)
-	stopped, err := newPlace(fromFile(cfg, configPath), credentialsDir, sealed, cab, nil, 0, log).Stopped(ctx, id)
+	creds := fileCredentials(credentialsDir)
+	cab := newCable(fromFile(cfg, configPath), creds, sealed, "", "", nil, own, nil, nil, log)
+	stopped, err := newPlace(fromFile(cfg, configPath), creds, sealed, cab, nil, 0, log).Stopped(ctx, id)
 	switch {
 	case err != nil:
 		return cluster.GivenUp{}, err

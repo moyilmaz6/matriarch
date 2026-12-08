@@ -151,17 +151,6 @@ type Stopped struct {
 
 func (s Stopped) Empty() bool { return s.Cluster == "" }
 
-// CertificateRequest is a replica install's ask for its read replicas' certificate, kept in the store: Key is the public half of the key its controller made, PEM.
-type CertificateRequest struct {
-	Key []byte
-}
-
-// CertificateAnswer is the home controller's answer to it, kept beside it: the certificate for that key and the authority that signed it, PEM.
-type CertificateAnswer struct {
-	Cert      []byte
-	Authority []byte
-}
-
 // Folder is the place of cluster id's folder inside store: <store>/<id>, with the store's query kept.
 func Folder(store string, id ClusterID) string {
 	base, query, queried := strings.Cut(store, "?")

@@ -8,14 +8,13 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/moyilmaz6/matriarch/api/v1alpha1"
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/endpoint"
 	"github.com/moyilmaz6/matriarch/internal/authority"
@@ -40,16 +39,30 @@ type Controller struct {
 	runs    map[string]*Cluster
 	// store reads the founding claims and markers of every cluster of the config.
 	store Place
+	// owner is the Postgres object the config is rendered from; reported takes the report after every round.
+	owner    kube.ObjectRef
+	reported func(context.Context, report.Report)
 
 	mu      sync.Mutex
 	serving *Cluster
+	// refusal is why the desired state of the last round cannot be run, and refused the fingerprint of that state; empty when it can.
+	refusal, refused string
 }
 
 // Connect reaches one cluster of the config: its members, and its place and cable, which read the cluster's config of the round at each use and the cluster its members run.
 type Connect func(cfg func() rendered.Config, running func() cluster.ClusterID) (Members, Place, Cable, error)
 
-func New(cfg config.Config, desired Desired, kube Kubernetes, connect Connect, keeper *authority.Keeper, log *slog.Logger) *Controller {
-	return &Controller{cfg: cfg, now: cfg, desired: desired, kube: labeled{Kubernetes: kube, config: cfg.Name}, connect: connect, keeper: keeper, log: log.With("component", "controller"), runs: map[string]*Cluster{}}
+// New is the controller of one database: owner is its Postgres object, and keeper holds the controller's own certificate for that database alone.
+func New(cfg config.Config, desired Desired, k Kubernetes, connect Connect, keeper *authority.Keeper, owner kube.ObjectRef, log *slog.Logger) *Controller {
+	return &Controller{cfg: cfg, now: cfg, desired: desired, kube: newLabeled(k, cfg.Name, owner), connect: connect, keeper: keeper, owner: owner, log: log.With("component", "controller"), runs: map[string]*Cluster{}}
+}
+
+// ValidateHanded is what a config handed over needs on top of Validate.
+func ValidateHanded(cfg config.Config) error {
+	if cfg.New && len(cfg.Archive.RestoreFrom) > 0 && cfg.Endpoint != "" && cfg.Endpoint != cfg.Name {
+		return fmt.Errorf("%w: a restore founds a new endpoint, its own name: it cannot serve the endpoint %s", config.ErrInvalid, cfg.Endpoint)
+	}
+	return nil
 }
 
 // part is a cluster's part in the config's changes, decided each round: whether it serves the endpoint; the Postgres major its claim records, zero while it has none and for a replica install; the image of the older major its founder upgrades from; the config whose image the next cluster would run; the folder the cluster built from it is founded from, which the store keeps; why the change the config asks for is held; the change under way; and for the way back, the count of the commits it gave up; config is the fingerprint of the config handed over the round was decided from; settles is whether the round asks nothing of the config's clusters but this one serving as rendered.
@@ -127,15 +140,29 @@ type steps struct {
 	remove map[int]removal
 }
 
-// Run converges Kubernetes on the desired state, one change a round in each cluster of the config.
+// Run converges Kubernetes on the desired state, one change a round in each cluster of the config, and hands each round's report to reported.
 func (c *Controller) Run(ctx context.Context) error {
 	if c.desired == nil || rendered.TimersOf(c.now.Timing).Round <= 0 {
 		return errors.New("the controller needs the desired state and a round")
 	}
+	adopted := false
 	for {
 		start := time.Now()
-		if err := c.round(ctx); err != nil && ctx.Err() == nil {
+		var err error
+		if !adopted {
+			adoptCtx, cancel := context.WithTimeout(ctx, rendered.TimersOf(c.now.Timing).PlaceWait)
+			err = c.adopt(adoptCtx)
+			cancel()
+			adopted = err == nil
+		}
+		if adopted {
+			err = c.round(ctx)
+		}
+		if err != nil && ctx.Err() == nil {
 			c.logOnce("round", err.Error(), func() { c.log.Warn("round ended", "err", err) })
+		}
+		if c.reported != nil && ctx.Err() == nil {
+			c.reported(ctx, c.Current(time.Now()))
 		}
 		select {
 		case <-ctx.Done():
@@ -143,6 +170,33 @@ func (c *Controller) Run(ctx context.Context) error {
 		case <-time.After(time.Until(start.Add(rendered.TimersOf(c.now.Timing).Round))):
 		}
 	}
+}
+
+// adopt makes the Postgres object the owner of every object of the config that names an earlier Postgres object of its name, deleted and made again, so Kubernetes does not delete them with the earlier one; it runs before the first round.
+func (c *Controller) adopt(ctx context.Context) error {
+	if c.owner.UID == "" {
+		return nil
+	}
+	owner := ownerReference(c.owner, true)
+	for _, r := range kube.Made {
+		metas, err := c.kube.ListMeta(ctx, r, kube.Labels{LabelConfig: c.cfg.Name})
+		if r == kube.Certificates && errors.Is(err, kube.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("list %s: %w", r, err)
+		}
+		for _, m := range metas {
+			if !slices.ContainsFunc(m.OwnerReferences, func(ref kube.OwnerReference) bool { return stale(ref, owner) }) {
+				continue
+			}
+			if err := c.kube.SetOwners(ctx, r, m, owners(m.OwnerReferences, owner)); err != nil && !errors.Is(err, kube.ErrNotFound) {
+				return fmt.Errorf("take over %s %s: %w", r, m.Name, err)
+			}
+			c.log.Info("took over an object of an earlier Postgres object of this name", "kind", r.String(), "name", m.Name)
+		}
+	}
+	return nil
 }
 
 func (c *Controller) logOnce(topic, text string, log func()) {
@@ -163,13 +217,33 @@ func (c *Controller) round(ctx context.Context) error {
 		u, err = config.Parse(data)
 	}
 	if err == nil {
-		err = ValidateHanded(u)
+		err = errors.Join(ValidateHanded(u), u.ValidateKubernetes())
 	}
+	fingerprint := config.Fingerprint(data)
 	if err != nil {
+		c.refuse(ctx, fingerprint, err)
 		return fmt.Errorf("read the desired state: %w", err)
 	}
+	observeCtx, cancelObserve := context.WithTimeout(ctx, rendered.TimersOf(c.now.Timing).PlaceWait)
+	clusters, err := c.observe(observeCtx)
+	cancelObserve()
+	if err != nil {
+		return err
+	}
+	if err := immutable(u, c.cfg.Name, clusters); err != nil {
+		c.refuse(ctx, fingerprint, err)
+		return fmt.Errorf("read the desired state: %w", err)
+	}
+	c.refuse(ctx, "", nil)
 	c.now = u
-	fingerprint := config.Fingerprint(data)
+	certCtx, cancelCert := context.WithTimeout(ctx, rendered.TimersOf(c.now.Timing).PlaceWait)
+	err = c.keepCertificate(certCtx)
+	cancelCert()
+	if err != nil && ctx.Err() == nil {
+		c.logOnce("certificate", err.Error(), func() { c.log.Warn("the controller's own certificate is not kept yet", "err", err) })
+	} else if err == nil {
+		delete(c.logged, "certificate")
+	}
 	if c.store == nil {
 		_, store, _, err := c.connect(func() rendered.Config { return rendered.Config{Config: c.now} }, func() cluster.ClusterID { return "" })
 		if err != nil {
@@ -179,10 +253,6 @@ func (c *Controller) round(ctx context.Context) error {
 	}
 	readCtx, cancel := context.WithTimeout(ctx, rendered.TimersOf(c.now.Timing).PlaceWait)
 	defer cancel()
-	clusters, err := c.observe(readCtx)
-	if err != nil {
-		return err
-	}
 	_, folders, err := c.store.Folders(readCtx)
 	if err != nil {
 		return fmt.Errorf("read the stopped folders: %w", err)
@@ -234,6 +304,36 @@ func (c *Controller) round(ctx context.Context) error {
 		if err != nil {
 			c.logOnce("remove "+clusters[n].name, err.Error(), func() { c.log.Warn("the cluster is not removed yet", "cluster", clusters[n].name, "err", err) })
 		}
+	}
+	return nil
+}
+
+// immutable is why u cannot run over the clusters of the config named name as their ConfigMaps last rendered them: the store and the issuer never change, and the first cluster's founding lines, under which it was founded, change only to declare a new recovery; a founding mark changed any other way would found a cluster again.
+func immutable(u config.Config, name string, clusters map[int]objects) error {
+	var errs []error
+	say := func(err error) {
+		if !slices.ContainsFunc(errs, func(e error) bool { return e.Error() == err.Error() }) {
+			errs = append(errs, err)
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(clusters)) {
+		r := clusters[n].rendered()
+		if r.Name == "" {
+			continue
+		}
+		if r.Archive.Store != u.Archive.Store {
+			say(fmt.Errorf("archive.store cannot change: the database's store is %s", r.Archive.Store))
+		}
+		if r.Certificates.Issuer != u.Certificates.Issuer {
+			say(fmt.Errorf("certificates.issuer cannot change: the database's certificates come from %s %s", r.Certificates.Issuer.Kind, r.Certificates.Issuer.Name))
+		}
+		declares := len(u.Recover.Lost) > 0 && !sameSet(u.Recover.Lost, r.Recover.Lost)
+		if n == 1 && u.Name == name && !u.Replicas() && !r.Change.Built && !declares && rendered.FoundingMark(r) != foundingMark(u, 1) {
+			say(errors.New("archive.restoreFrom, archive.restoreUntil and recover are the lines the running cluster was founded under: they stay as they are, and change only to declare a new recovery in recover.lost"))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%w: %w", config.ErrInvalid, err)
 	}
 	return nil
 }
@@ -877,8 +977,8 @@ func (c *Controller) cluster(cfg rendered.Config) (*Cluster, error) {
 	if run := c.run(cfg.Name); run != nil {
 		return run, nil
 	}
-	run := newCluster(cfg, nil, c.kube, nil, nil, c.keeper, &c.probes, c.log)
-	run.named = c.cfg.Name
+	run := newCluster(cfg, nil, c.kube, nil, nil, &c.probes, c.log)
+	run.owner = c.owner
 	members, places, cab, err := c.connect(run.config, run.Running)
 	if err != nil {
 		return nil, fmt.Errorf("reach the cluster %s: %w", cfg.Name, err)
@@ -888,7 +988,7 @@ func (c *Controller) cluster(cfg rendered.Config) (*Cluster, error) {
 	return run, nil
 }
 
-// remove takes one cluster of the config away, a step a round: its pods, the controller's own aside; once none is left, the "stopped here" marker of its folder where it has one without it, at what the store holds; then its claims; then its Services, Secrets and budget; and its ConfigMap last, which ends it.
+// remove takes one cluster of the config away, a step a round: its pods; once none is left, the "stopped here" marker of its folder where it has one without it, at what the store holds; then its claims; then its Services, Certificates, Secrets and budget; and its ConfigMap last, which ends it.
 func (c *Controller) remove(ctx context.Context, o objects, r removal) error {
 	name, why := o.name, r.why
 	ours := kube.Labels{LabelCluster: name, LabelManagedBy: ManagedBy}
@@ -896,7 +996,6 @@ func (c *Controller) remove(ctx context.Context, o objects, r removal) error {
 	if err != nil {
 		return fmt.Errorf("list pods: %w", err)
 	}
-	pods = slices.DeleteFunc(pods, func(pod kube.Pod) bool { return pod.Meta.Labels[LabelComponent] == ComponentController })
 	if len(pods) > 0 {
 		for _, pod := range pods {
 			if pod.Meta.DeletionTimestamp == "" {
@@ -936,6 +1035,9 @@ func (c *Controller) remove(ctx context.Context, o objects, r removal) error {
 		if err := c.kube.DeleteService(ctx, s.Meta.Name); err != nil {
 			return fmt.Errorf("delete service %s: %w", s.Meta.Name, err)
 		}
+	}
+	if err := c.deleteCertificates(ctx, name); err != nil {
+		return err
 	}
 	secrets, err := c.kube.ListSecrets(ctx, ours)
 	if err != nil {
@@ -994,45 +1096,44 @@ func (c *Controller) say(ctx context.Context, name string, event report.Event) {
 	}
 }
 
-// Serve exposes the serving cluster's report: its status on endpoint.PathStatus and its metrics on endpoint.PathMetrics, over plain HTTP on endpoint.MetricsPort, until ctx ends.
-func (c *Controller) Serve(ctx context.Context) error {
-	mux := http.NewServeMux()
-	mux.HandleFunc(endpoint.PathStatus, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		now := time.Now()
-		if err := report.WriteStatus(w, c.current(now), now); err != nil {
-			c.log.Warn("status is not written", "err", err)
-		}
-	})
-	mux.HandleFunc(endpoint.PathMetrics, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		now := time.Now()
-		if err := report.WriteMetrics(w, c.current(now), now); err != nil {
-			c.log.Warn("metrics are not written", "err", err)
-		}
-	})
-	server := &http.Server{Addr: net.JoinHostPort("", strconv.Itoa(endpoint.MetricsPort)), Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		server.Shutdown(shutdown)
-	}()
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		return err
+// refuse keeps why the desired state of the round, of fingerprint, cannot be run, and says it once; a nil err clears it.
+func (c *Controller) refuse(ctx context.Context, fingerprint string, err error) {
+	why := ""
+	if err != nil {
+		why = err.Error()
 	}
-	return nil
+	c.mu.Lock()
+	said := c.refusal
+	c.refusal, c.refused = why, fingerprint
+	c.mu.Unlock()
+	if why != "" && why != said {
+		tell(ctx, c.kube, c.owner, report.Event{Warning: true, Reason: ReasonSpecRefused, Message: refusal(why)}, c.log)
+	}
 }
 
-// current is the serving cluster's latest report as it stands now; before its first round, an empty one that is no longer believed.
-func (c *Controller) current(now time.Time) report.Report {
+// Current is the serving cluster's latest report as it stands now, or the refusal of a desired state that cannot be run; before its first round, an empty one that is no longer believed.
+func (c *Controller) Current(now time.Time) report.Report {
 	c.mu.Lock()
-	run := c.serving
+	run, why, fingerprint := c.serving, c.refusal, c.refused
 	c.mu.Unlock()
-	if run == nil {
+	switch {
+	case why != "":
+		return refused(now, fingerprint, why)
+	case run == nil:
 		return report.Stale(report.Report{}, now, 0)
 	}
 	return run.current(now)
+}
+
+// ReasonSpecRefused is the event of a spec that cannot be run.
+const ReasonSpecRefused = "SpecRefused"
+
+// refusal says why a spec cannot be run, in the spec's own field names.
+func refusal(why string) string { return "The spec cannot be run: " + v1alpha1.SpecRefusal(why) + "." }
+
+// refused is the report of a desired state of fingerprint that cannot be run, and why.
+func refused(now time.Time, fingerprint, why string) report.Report {
+	return report.Make(report.Round{At: now, Config: fingerprint, Refusal: refusal(why)})
 }
 
 // settles is whether the round asks nothing of the config's clusters but the serving one, running the config's image and instances as rendered, with no change under way, held or asked.

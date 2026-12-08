@@ -2,20 +2,14 @@ package authority
 
 import (
 	"bytes"
-	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"os"
 	"path/filepath"
-	"slices"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,89 +17,30 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Certificates last long and are renewed early, so they do not run out while Kubernetes is down.
-const (
-	AuthorityLifetime = 20 * 365 * 24 * time.Hour
-	Lifetime          = 2 * 365 * 24 * time.Hour
-	RenewAfter        = Lifetime / 4
-)
-
-// Authority is one cluster's certificate authority, made at its founding.
-type Authority struct {
-	cert *x509.Certificate
-	key  crypto.Signer
-}
-
-// New makes a new authority for the named cluster.
-func New(cluster string, now time.Time) (Authority, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return Authority{}, fmt.Errorf("authority key: %w", err)
-	}
-	serial, err := newSerial()
-	if err != nil {
-		return Authority{}, err
-	}
-	template := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: cluster},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(AuthorityLifetime),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-		MaxPathLen:            0,
-		MaxPathLenZero:        true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
-	if err != nil {
-		return Authority{}, fmt.Errorf("authority certificate: %w", err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		return Authority{}, err
-	}
-	return Authority{cert: cert, key: key}, nil
-}
-
-// Load reads an authority back from its PEM certificate and key.
-func Load(certPEM, keyPEM []byte) (Authority, error) {
-	cert, err := parseCertificate(certPEM)
-	if err != nil {
-		return Authority{}, err
-	}
-	block, _ := pem.Decode(keyPEM)
-	if block == nil {
-		return Authority{}, errors.New("authority key: no PEM block")
-	}
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return Authority{}, fmt.Errorf("authority key: %w", err)
-	}
-	key, ok := parsed.(crypto.Signer)
-	if !ok {
-		return Authority{}, errors.New("authority key cannot sign")
-	}
-	return Authority{cert: cert, key: key}, nil
-}
-
-func (a Authority) PEM() (certPEM, keyPEM []byte, err error) {
-	der, err := x509.MarshalPKCS8PrivateKey(a.key)
-	if err != nil {
-		return nil, nil, fmt.Errorf("authority key: %w", err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.cert.Raw}),
-		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
-}
-
-// Holder is what a certificate names: Name is its subject's common name, DNS the names it may serve under; a certificate that ServesOnly cannot connect.
+// Holder is what a certificate names: Name is its subject's common name, DNS the names it may serve under, Namespace and Endpoint the database it belongs to, as its subject's organization and organizational unit; a certificate that ServesOnly cannot connect.
 type Holder struct {
 	Name       string
 	DNS        []string
+	Namespace  string
+	Endpoint   string
 	ServesOnly bool
 }
 
-// Issued is a holder's certificate and key, and the authority's certificate, all PEM.
+// Identity is the database a certificate belongs to: its subject's one organization, the namespace, and its one organizational unit, the endpoint.
+type Identity struct {
+	Namespace, Endpoint string
+}
+
+// IdentityOf reads the database a certificate belongs to; a certificate that names none, or more than one, belongs to none.
+func IdentityOf(c *x509.Certificate) (Identity, error) {
+	o, ou := c.Subject.Organization, c.Subject.OrganizationalUnit
+	if len(o) != 1 || len(ou) != 1 || o[0] == "" || ou[0] == "" {
+		return Identity{}, fmt.Errorf("certificate %q names no one database: it needs one organization, the namespace, and one organizational unit, the endpoint", c.Subject.CommonName)
+	}
+	return Identity{Namespace: o[0], Endpoint: ou[0]}, nil
+}
+
+// Issued is a holder's certificate and key, and the certificate of the authority that issued it, all PEM: a holder's Secret as cert-manager keeps it.
 type Issued struct {
 	Cert      []byte
 	Key       []byte
@@ -117,157 +52,11 @@ func (i Issued) Equal(o Issued) bool {
 	return bytes.Equal(i.Cert, o.Cert) && bytes.Equal(i.Key, o.Key) && bytes.Equal(i.Authority, o.Authority)
 }
 
-// Issue makes a new key for the holder and signs it.
-func (a Authority) Issue(h Holder, now time.Time) (Issued, error) {
-	keyPEM, err := NewKey()
-	if err != nil {
-		return Issued{}, err
-	}
-	cert, err := a.Sign(h, PublicKey(keyPEM), now)
-	if err != nil {
-		return Issued{}, err
-	}
-	return Issued{Cert: cert, Key: keyPEM, Authority: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.cert.Raw})}, nil
-}
-
-// Sign signs the holder's public key: a certificate usable both to serve and to connect, unless the holder ServesOnly.
-func (a Authority) Sign(h Holder, public crypto.PublicKey, now time.Time) ([]byte, error) {
-	serial, err := newSerial()
-	if err != nil {
-		return nil, err
-	}
-	template := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: h.Name},
-		DNSNames:              h.DNS,
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(Lifetime),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           uses(h),
-		BasicConstraintsValid: true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, a.cert, public, a.key)
-	if err != nil {
-		return nil, fmt.Errorf("holder certificate: %w", err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
-}
-
-func uses(h Holder) []x509.ExtKeyUsage {
-	if h.ServesOnly {
-		return []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
-	}
-	return []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
-}
-
-// Due reports whether a certificate should be renewed: it is not this authority's, not for the public key, not the holder's or not whole, or has less than Lifetime - RenewAfter left.
-func (a Authority) Due(certPEM []byte, public crypto.PublicKey, h Holder, now time.Time) bool {
-	return due(a.cert, certPEM, public, h, now)
-}
-
-// DueBy is Due against the authority's certificate alone, for one who holds no authority's key.
-func DueBy(authorityPEM, certPEM []byte, public crypto.PublicKey, h Holder, now time.Time) bool {
-	ca, err := parseCertificate(authorityPEM)
-	return err != nil || due(ca, certPEM, public, h, now)
-}
-
-func due(ca *x509.Certificate, certPEM []byte, public crypto.PublicKey, h Holder, now time.Time) bool {
-	cert, err := parseCertificate(certPEM)
-	if err != nil || cert.CheckSignatureFrom(ca) != nil || !pairs(cert, public) {
-		return true
-	}
-	if cert.Subject.CommonName != h.Name || !sameNames(cert.DNSNames, h.DNS) || !slices.Equal(cert.ExtKeyUsage, uses(h)) {
-		return true
-	}
-	return cert.NotAfter.Sub(now) < Lifetime-RenewAfter
-}
-
-func pairs(cert *x509.Certificate, public crypto.PublicKey) bool {
-	key, ok := public.(interface{ Equal(crypto.PublicKey) bool })
-	return ok && key.Equal(cert.PublicKey)
-}
-
-// NewKey makes a holder's key, PEM.
-func NewKey() ([]byte, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("holder key: %w", err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return nil, fmt.Errorf("holder key: %w", err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
-}
-
-// PublicKey is the public half of a PEM private key; nil when it holds none.
-func PublicKey(keyPEM []byte) crypto.PublicKey {
-	block, _ := pem.Decode(keyPEM)
-	if block == nil {
-		return nil
-	}
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return nil
-	}
-	key, ok := parsed.(crypto.Signer)
-	if !ok {
-		return nil
-	}
-	return key.Public()
-}
-
-// PublicPEM writes a public key as PEM.
-func PublicPEM(public crypto.PublicKey) ([]byte, error) {
-	der, err := x509.MarshalPKIXPublicKey(public)
-	if err != nil {
-		return nil, fmt.Errorf("public key: %w", err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), nil
-}
-
-// ParsePublic reads a PEM public key; nil when it holds none.
-func ParsePublic(publicPEM []byte) crypto.PublicKey {
-	block, _ := pem.Decode(publicPEM)
-	if block == nil {
-		return nil
-	}
-	public, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return nil
-	}
-	return public
-}
-
-func sameNames(a, b []string) bool {
-	a, b = slices.Clone(a), slices.Clone(b)
-	slices.Sort(a)
-	slices.Sort(b)
-	return slices.Equal(slices.Compact(a), slices.Compact(b))
-}
-
-func parseCertificate(certPEM []byte) (*x509.Certificate, error) {
-	block, _ := pem.Decode(certPEM)
-	if block == nil {
-		return nil, errors.New("certificate: no PEM block")
-	}
-	return x509.ParseCertificate(block.Bytes)
-}
-
-func newSerial() (*big.Int, error) {
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, fmt.Errorf("serial: %w", err)
-	}
-	return serial, nil
-}
-
 // File names in a holder's directory, the keys of its Secret; AuthorityFile is also the application's Secret's key, so a mounted Secret is a holder's directory.
 const (
 	CertFile      = "tls.crt"
 	KeyFile       = "tls.key"
 	AuthorityFile = endpoint.KeyAuthorityCert
-	AuthorityKey  = "ca.key"
 )
 
 // Keeper is a holder's current certificate; its TLS config requires a client certificate and checks the peer's chain against the current authority, never a host name.
@@ -277,6 +66,7 @@ type Keeper struct {
 	kept    bool
 	pair    tls.Certificate
 	roots   *x509.CertPool
+	own     Identity
 	dir     string
 	checked time.Time
 }
@@ -293,11 +83,15 @@ func (k *Keeper) keep(i Issued) error {
 	if err != nil {
 		return fmt.Errorf("keep certificate: %w", err)
 	}
+	own, err := IdentityOf(pair.Leaf)
+	if err != nil {
+		return fmt.Errorf("keep certificate: %w", err)
+	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(i.Authority) {
 		return errors.New("keep certificate: no authority certificate")
 	}
-	k.issued, k.pair, k.roots, k.kept = i, pair, roots, true
+	k.issued, k.pair, k.roots, k.own, k.kept = i, pair, roots, own, true
 	return nil
 }
 
@@ -349,7 +143,7 @@ func (k *Keeper) verify(peer []*x509.Certificate, use x509.ExtKeyUsage) error {
 	}
 	k.refresh()
 	k.mu.Lock()
-	roots := k.roots
+	roots, own := k.roots, k.own
 	k.mu.Unlock()
 	if roots == nil {
 		return errors.New("no authority kept yet")
@@ -369,7 +163,36 @@ func (k *Keeper) verify(peer []*x509.Certificate, use x509.ExtKeyUsage) error {
 	if peer[0].Subject.CommonName == cluster.ReplicaCertificate {
 		return errors.New("a read replica's certificate only serves its region's clients")
 	}
+	theirs, err := IdentityOf(peer[0])
+	if err != nil {
+		return err
+	}
+	if theirs != own {
+		return fmt.Errorf("the peer's certificate is of endpoint %s in namespace %s, not of this one, %s in %s", theirs.Endpoint, theirs.Namespace, own.Endpoint, own.Namespace)
+	}
 	return nil
+}
+
+// MemberNames is a regular expression for the subject, as Postgres reads it in RFC 2253, of every member of the database the certificate belongs to: the certificate's own subject with any slot's name in place of its common name.
+func MemberNames(c *x509.Certificate) (string, error) {
+	if _, err := IdentityOf(c); err != nil {
+		return "", err
+	}
+	subject, cn := c.Subject.String(), "CN="+c.Subject.CommonName
+	i := strings.Index(subject, cn)
+	if c.Subject.CommonName == "" || i < 0 || strings.Count(subject, cn) != 1 {
+		return "", fmt.Errorf("certificate subject %q names no one common name", subject)
+	}
+	return "^" + regexp.QuoteMeta(subject[:i]) + "CN=slot-[0-9]+" + regexp.QuoteMeta(subject[i+len(cn):]) + "$", nil
+}
+
+// Leaf is the holder's certificate in a holder's directory as read.
+func (i Issued) Leaf() (*x509.Certificate, error) {
+	pair, err := tls.X509KeyPair(i.Cert, i.Key)
+	if err != nil {
+		return nil, err
+	}
+	return pair.Leaf, nil
 }
 
 // FromDir is the Keeper of a holder whose files sit in dir; it reads them again at most once a second and keeps the last good pair when a read fails.
@@ -415,21 +238,4 @@ func ReadDir(dir string) (Issued, error) {
 		*into = data
 	}
 	return i, nil
-}
-
-// WriteDir writes an issued certificate as a holder's directory, the way its Secret is mounted.
-func WriteDir(dir string, i Issued) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	for _, f := range []struct {
-		name string
-		data []byte
-		mode os.FileMode
-	}{{CertFile, i.Cert, 0o644}, {KeyFile, i.Key, 0o600}, {AuthorityFile, i.Authority, 0o644}} {
-		if err := os.WriteFile(filepath.Join(dir, f.name), f.data, f.mode); err != nil {
-			return err
-		}
-	}
-	return nil
 }

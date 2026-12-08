@@ -36,17 +36,18 @@ var (
 type Config struct {
 	Name string `json:"name"`
 	// Endpoint names the endpoint the cluster serves; empty means its own name.
-	Endpoint   string     `json:"endpoint"`
-	New        bool       `json:"new"`
-	Instances  int        `json:"instances"`
-	Recover    Recover    `json:"recover"`
-	Postgres   Postgres   `json:"postgres"`
-	Archive    Archive    `json:"archive"`
-	Reads      Reads      `json:"reads"`
-	Replica    Replica    `json:"replica"`
-	Timing     Timing     `json:"timing"`
-	App        App        `json:"app"`
-	Kubernetes Kubernetes `json:"kubernetes"`
+	Endpoint     string       `json:"endpoint"`
+	New          bool         `json:"new"`
+	Instances    int          `json:"instances"`
+	Recover      Recover      `json:"recover"`
+	Postgres     Postgres     `json:"postgres"`
+	Archive      Archive      `json:"archive"`
+	Reads        Reads        `json:"reads"`
+	Replica      Replica      `json:"replica"`
+	Timing       Timing       `json:"timing"`
+	App          App          `json:"app"`
+	Certificates Certificates `json:"certificates"`
+	Kubernetes   Kubernetes   `json:"kubernetes"`
 }
 
 // Recover declares the members a human states are gone after a majority of disks is lost, and who says so; it asks for a recovery founding.
@@ -83,12 +84,28 @@ const (
 	MaxRebuildEvery = 90 * 24 * time.Hour
 )
 
-// App: PasswordSecret names a Secret of the application's own whose key "password" is brought instead of one Matriarch makes.
+// App: PasswordSecret names the Secret whose key "password" is the admin password.
 type App struct {
 	PasswordSecret string `json:"passwordSecret"`
 }
 
-// Kubernetes is where the controller places the cluster; only install and the controller need it.
+// Certificates: Issuer is the cert-manager issuer every certificate of the cluster comes from.
+type Certificates struct {
+	Issuer Issuer `json:"issuer"`
+}
+
+// Issuer names a cert-manager issuer; Kind is IssuerKind or ClusterIssuerKind.
+type Issuer struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
+
+const (
+	IssuerKind        = "Issuer"
+	ClusterIssuerKind = "ClusterIssuer"
+)
+
+// Kubernetes is where the controller places the cluster; only the controller needs it.
 type Kubernetes struct {
 	Namespace string `json:"namespace"`
 	Image     string `json:"image"`
@@ -230,9 +247,10 @@ func Default() Config {
 			Keep:      Duration{7 * 24 * time.Hour},
 			Hold:      Size{3 << 30},
 		},
-		Reads:      Reads{MaxLag: Duration{10 * time.Second}},
-		Timing:     Timing{PrimaryLost: Duration{4 * time.Second}, ReplaceAfter: Duration{30 * time.Minute}, RebuildEvery: Duration{7 * 24 * time.Hour}},
-		Kubernetes: Kubernetes{SpreadOver: "topology.kubernetes.io/zone"},
+		Reads:        Reads{MaxLag: Duration{10 * time.Second}},
+		Timing:       Timing{PrimaryLost: Duration{4 * time.Second}, ReplaceAfter: Duration{30 * time.Minute}, RebuildEvery: Duration{7 * 24 * time.Hour}},
+		Certificates: Certificates{Issuer: Issuer{Kind: IssuerKind}},
+		Kubernetes:   Kubernetes{SpreadOver: "topology.kubernetes.io/zone"},
 	}
 }
 
@@ -277,6 +295,15 @@ func (c Config) Validate() error {
 	}
 	if c.Archive.Key == "" {
 		errs = append(errs, errors.New("archive.key names the Secret that holds the key file; without a key Matriarch does not start"))
+	}
+	if c.App.PasswordSecret == "" {
+		errs = append(errs, errors.New("app.passwordSecret names the Secret that holds the admin password; Matriarch makes none"))
+	}
+	if c.Certificates.Issuer.Name == "" {
+		errs = append(errs, errors.New("certificates.issuer.name names the cert-manager issuer the certificates come from; Matriarch makes none"))
+	}
+	if k := c.Certificates.Issuer.Kind; k != IssuerKind && k != ClusterIssuerKind {
+		errs = append(errs, fmt.Errorf("certificates.issuer.kind is %s or %s, not %q", IssuerKind, ClusterIssuerKind, k))
 	}
 	for _, from := range c.Archive.RestoreFrom {
 		if !folderShape(from) {
@@ -373,7 +400,7 @@ func (c Config) validateReplica() []error {
 // SpreadLabels are the node labels the members may spread over.
 var SpreadLabels = []string{"topology.kubernetes.io/zone", "topology.kubernetes.io/region", "kubernetes.io/hostname"}
 
-// ValidateKubernetes is what install and the controller need on top of Validate: kubernetes.namespace, kubernetes.image and kubernetes.spreadOver.
+// ValidateKubernetes is what the controller needs on top of Validate: kubernetes.namespace, kubernetes.image and kubernetes.spreadOver.
 func (c Config) ValidateKubernetes() error {
 	var errs []error
 	if c.Kubernetes.Namespace == "" {

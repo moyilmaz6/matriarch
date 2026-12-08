@@ -72,7 +72,7 @@ func leave(k *housekeeping.Knowledge, slots ...int) {
 func disk(slot int) string { return "disk-" + string(rune('0'+slot)) }
 
 func whole(want int) housekeeping.Knowledge {
-	return housekeeping.Knowledge{Members: want, Endpoint: housekeeping.EndpointHere, Shared: housekeeping.Shared{MembersService: true, WritersService: true, ReadersService: true, Budget: true, Authority: housekeeping.Made, App: housekeeping.Made, ReplicaCertificates: true}}
+	return housekeeping.Knowledge{Members: want, Endpoint: housekeeping.EndpointHere, Shared: housekeeping.Shared{MembersService: true, WritersService: true, ReadersService: true, Budget: true, App: housekeeping.Made, Authority: true}}
 }
 
 func erase(id cluster.MemberID, slot int) housekeeping.Take {
@@ -148,9 +148,9 @@ func TestNeverMoreDisksThanOneAboveDesired(t *testing.T) {
 // Why: a Stale Secret may be remade only while no slot has a disk; a Missing or Behind one is always remade.
 func TestStaleSecretsOnlyBeforeADisk(t *testing.T) {
 	abc := members("a", "b", "c")
-	build := func(disks bool, authority, app housekeeping.Secret) housekeeping.Knowledge {
+	build := func(disks bool, app housekeeping.Secret) housekeeping.Knowledge {
 		k := whole(3)
-		k.Shared.Authority, k.Shared.App = authority, app
+		k.Shared.App = app
 		if disks {
 			seat(&k, 0, answer("a", abc, cluster.Primary))
 		}
@@ -160,23 +160,17 @@ func TestStaleSecretsOnlyBeforeADisk(t *testing.T) {
 		k    housekeeping.Knowledge
 		want housekeeping.Change
 	}{
-		"stale authority, no disk":    {build(false, housekeeping.Stale, housekeeping.Made), housekeeping.MakeAuthority{}},
-		"stale application, no disk":  {build(false, housekeeping.Made, housekeeping.Stale), housekeeping.MakeApp{}},
-		"missing authority, a disk":   {build(true, housekeeping.Missing, housekeeping.Made), housekeeping.MakeAuthority{}},
-		"missing application, a disk": {build(true, housekeeping.Made, housekeeping.Missing), housekeeping.MakeApp{}},
-		"behind application, a disk":  {build(true, housekeeping.Made, housekeeping.Behind), housekeeping.MakeApp{}},
-		"stale authority, a disk":     {build(true, housekeeping.Stale, housekeeping.Made), nil},
-		"stale application, a disk":   {build(true, housekeeping.Made, housekeeping.Stale), nil},
+		"stale application, no disk":  {build(false, housekeeping.Stale), housekeeping.MakeApp{}},
+		"missing application, a disk": {build(true, housekeeping.Missing), housekeeping.MakeApp{}},
+		"behind application, a disk":  {build(true, housekeeping.Behind), housekeeping.MakeApp{}},
+		"stale application, a disk":   {build(true, housekeeping.Stale), nil},
 	} {
 		got := housekeeping.Decide(tc.k)
 		if tc.want != nil && got != tc.want {
 			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
 		}
-		switch got.(type) {
-		case housekeeping.MakeAuthority, housekeeping.MakeApp:
-			if tc.want == nil {
-				t.Errorf("%s: got %+v, want neither Secret made again", name, got)
-			}
+		if _, made := got.(housekeeping.MakeApp); made && tc.want == nil {
+			t.Errorf("%s: got %+v, want the Secret not made again", name, got)
 		}
 	}
 }
@@ -520,14 +514,14 @@ func TestOldSurvivorsSetAsideOnceWhole(t *testing.T) {
 	}
 }
 
-// Why: a recovery gets a new authority and password, also when the members founded without the controller; a refused declaration or a retirement never does.
+// Why: a recovery gets its application Secret made again, also when the members founded without the controller; a refused declaration or a retirement never does.
 func TestStaleSecretsAtARecovery(t *testing.T) {
 	abc := members("a", "b", "c")
 	build := func(r housekeeping.Recovery, secret housekeeping.Secret, cluster2 bool) housekeeping.Knowledge {
 		k := whole(3)
 		k.Declared = []cluster.MemberID{"b", "c"}
 		k.Recovery = r
-		k.Shared.Authority, k.Shared.App = secret, secret
+		k.Shared.App = secret
 		seat(&k, 0, answer("a", abc, cluster.Standby))
 		if cluster2 {
 			k.Slots[0].Standing.Status.Cluster = "c2"
@@ -546,15 +540,10 @@ func TestStaleSecretsAtARecovery(t *testing.T) {
 		"retirement, day-one mark": {build(housekeeping.Recovery{Claimed: true, Founded: true, Cluster: "c1"}, housekeeping.Made, false), false},
 	} {
 		got := housekeeping.Decide(tc.k)
-		_, made := got.(housekeeping.MakeAuthority)
+		_, made := got.(housekeeping.MakeApp)
 		if made != tc.make {
-			t.Errorf("%s: got %+v, want the authority made again %v", name, got, tc.make)
+			t.Errorf("%s: got %+v, want the application's Secret made again %v", name, got, tc.make)
 		}
-	}
-	k := build(housekeeping.Recovery{Goes: true}, housekeeping.Made, false)
-	k.Shared.App = housekeeping.Stale
-	if got := housekeeping.Decide(k); got != (housekeeping.MakeApp{}) {
-		t.Fatalf("the application's Secret at a recovery: got %+v", got)
 	}
 }
 
@@ -752,30 +741,30 @@ func TestTheEndpointIsPointedOnlyByTheClusterThatServes(t *testing.T) {
 		name            string
 		endpoint        housekeeping.Endpoint
 		follows, serves bool
-		authority, app  housekeeping.Secret
+		app             housekeeping.Secret
 		want            housekeeping.Change
 	}{
-		{"nowhere, the Secrets missing", housekeeping.EndpointNowhere, false, false, m, m, housekeeping.PointEndpoint{}},
-		{"nowhere, the Secrets made", housekeeping.EndpointNowhere, false, false, h, h, housekeeping.PointEndpoint{}},
-		{"here, the authority missing", housekeeping.EndpointHere, false, true, m, m, housekeeping.MakeAuthority{}},
-		{"here, the application behind", housekeeping.EndpointHere, false, true, h, housekeeping.Behind, housekeeping.MakeApp{}},
-		{"here, the Secrets made", housekeeping.EndpointHere, false, true, h, h, nil},
-		{"elsewhere, the Secrets missing", e, false, false, m, m, nil},
-		{"elsewhere, a new founding", e, false, false, housekeeping.Stale, housekeeping.Stale, nil},
-		{"elsewhere, serving", e, false, true, h, h, housekeeping.PointEndpoint{}},
-		{"elsewhere, serving after following", e, true, true, h, h, housekeeping.PointEndpoint{}},
-		{"elsewhere, following", e, true, false, m, m, nil},
-		{"nowhere, following", housekeeping.EndpointNowhere, true, false, m, m, housekeeping.Wait{Why: "the endpoint points at no cluster; the cluster it follows points it"}},
+		{"nowhere, the Secret missing", housekeeping.EndpointNowhere, false, false, m, housekeeping.PointEndpoint{}},
+		{"nowhere, the Secret made", housekeeping.EndpointNowhere, false, false, h, housekeeping.PointEndpoint{}},
+		{"here, the application missing", housekeeping.EndpointHere, false, true, m, housekeeping.MakeApp{}},
+		{"here, the application behind", housekeeping.EndpointHere, false, true, housekeeping.Behind, housekeeping.MakeApp{}},
+		{"here, the Secret made", housekeeping.EndpointHere, false, true, h, nil},
+		{"elsewhere, the Secret missing", e, false, false, m, nil},
+		{"elsewhere, a new founding", e, false, false, housekeeping.Stale, nil},
+		{"elsewhere, serving", e, false, true, h, housekeeping.PointEndpoint{}},
+		{"elsewhere, serving after following", e, true, true, h, housekeeping.PointEndpoint{}},
+		{"elsewhere, following", e, true, false, m, nil},
+		{"nowhere, following", housekeeping.EndpointNowhere, true, false, m, housekeeping.Wait{Why: "the endpoint points at no cluster; the cluster it follows points it"}},
 	} {
 		k := whole(3)
-		k.Endpoint, k.Follows, k.Serves, k.Shared.Authority, k.Shared.App = c.endpoint, c.follows, c.serves, c.authority, c.app
+		k.Endpoint, k.Follows, k.Serves, k.Shared.App = c.endpoint, c.follows, c.serves, c.app
 		got := housekeeping.Decide(k)
 		if c.want != nil && got != c.want {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
 		}
 		if c.want == nil {
 			switch got.(type) {
-			case housekeeping.PointEndpoint, housekeeping.MakeAuthority, housekeeping.MakeApp:
+			case housekeeping.PointEndpoint, housekeeping.MakeApp:
 				t.Errorf("%s: got %+v, want nothing of the endpoint's", c.name, got)
 			}
 		}
@@ -880,7 +869,7 @@ func replicaAnswer(id cluster.MemberID) *cluster.StatusAnswer {
 // Why: a replica disk is erased with no yes, so the erase must follow only a lost replica or a shrink, and a shrink must spread what is left.
 func TestAReplicaDiskIsErasedOnlyWhenLostOrBeyondTheCount(t *testing.T) {
 	setting := func(domains ...string) housekeeping.Knowledge {
-		k := housekeeping.Knowledge{Endpoint: housekeeping.EndpointHere, Shared: housekeeping.Shared{ReplicasService: true, ReadersService: true, Authority: housekeeping.Made, App: housekeeping.Made, ReplicaAsked: true, ReplicaHeld: true}}
+		k := housekeeping.Knowledge{Endpoint: housekeeping.EndpointHere, Shared: housekeeping.Shared{ReplicasService: true, ReadersService: true, App: housekeeping.Made, Authority: true}}
 		k.Replicas = len(domains)
 		for i, domain := range domains {
 			seatReplica(&k, i, replicaAnswer(cluster.MemberID("r"+strconv.Itoa(i))), domain)

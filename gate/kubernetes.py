@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """The Kubernetes gate: Matriarch on a local Kubernetes (k3d: one server, three agents, each agent its own zone).
 
-Everything is encrypted: the controller makes the authority, the application's Secret and each slot's certificate; the client pod mounts the
-application's Secret at /etc/matriarch/app and connects with its `uri` as admin, to the database it creates, gate.
+Everything is encrypted: cert-manager (a CA issuer made here, one per gate namespace) signs each slot's certificate, the user's password Secret is the
+admin password, and the operator makes the application's Secret; the client pod mounts the application's Secret at /etc/matriarch/app and connects
+with its `uri` as admin, to the database it creates, gate.
 
-Day one by the product: `matriarch install` hands the config over, the controller makes disks and pods, three members found the cluster.
+Day one by the product: the gate builds the image from the Dockerfile, installs cert-manager and the Helm chart (one operator Deployment) with that
+image, and applies a `Postgres` object; the operator makes disks and pods, three members found the cluster. The operator's /status/<namespace>/<name>
+is read through the API server's service proxy, its events are on the Postgres object.
   dayone   three members, one primary, a confirmed write through the endpoint's one write name
   standby  a standby's pod deleted and recreated in its slot on its disk; its postmaster killed
-  ended    a standby's pod ended in phase Failed through its active deadline; the controller deletes it, said in a DeletePod event, and the pod returns on its disk
+  ended    a standby's pod ended in phase Failed through its active deadline; the operator deletes it, said in a DeletePod event, and the pod returns on its disk
   primary  the primary's pod deleted; a new primary voted in
   wipe     a standby's disk emptied on its node; the member returns with a new identity, is admitted, the old one leaves the membership
   resize   3 to 5 members and back by changing the config
-  renew    the primary's certificate Secret loses tls.crt; the controller issues it again and the primary serves the new one without a restart
+  renew    the primary's certificate Secret loses tls.crt; cert-manager issues it again and the primary serves the new one without a restart
   hung     a standby in a lower slot than the primary frozen; the application's string still connects at once, as the doors forward to the primary
   outage   the control plane stopped, the primary's container killed, a new primary voted in while the client writes, the control plane started again
   silent   a standby's agent and postmaster frozen from its node; replaced only after timing.replaceAfter, admitted before the old one is removed; seated, then erased once it answers as removed
-  badday   two disks wiped: the controller's answer asks which members are gone; a declaration in the config founds a new cluster, with a new authority and password and a loss report
+  badday   two disks wiped: the operator's answer asks which members are gone; a declaration in the Postgres object founds a new cluster, with the same issuer and password and a loss report
   roll     the image changed under a writing client: one standby first, the primary hands over to it, then one member at a time; a broken postgres image that cannot start, then set back; a standby's agent killed from its node
   upgrade  founded on postgres:18, then postgres.image set to gate.IMAGE alone: an extension no image holds stops the upgrade before the build
            claims, with nothing stopped and no claim, slot or freeze left, the report naming it, its database and the image; the image set back removes
@@ -23,7 +26,7 @@ Day one by the product: `matriarch install` hands the config over, the controlle
            first cluster's primary lost breaks the following, that build is removed and another built by itself, refused before it claims while a large
            object exists; its apply held by a lock on its primary refuses its switch as not live, asked again once it applies; it takes the endpoint, db
            stops at the switch and its pods and disks are removed; the endpoint's names and Secrets stay the same objects; the builds' names are read, not fixed
-  moves    founded on postgres:18: instances 3 to 1, the controller's pod deleted in the middle; postgres.image set to gate.IMAGE on the one instance;
+  moves    founded on postgres:18: instances 3 to 1, the operator's pod deleted in the middle; postgres.image set to gate.IMAGE on the one instance;
            set back to postgres:18, the way back a move back from the older folder, the report naming the commits it gave up and when the first was
            made; then 1 to 3, every new disk built ahead and the new cluster serving before its first copy, with no loss. Each new cluster is built
            ahead from an old folder and claims, naming the old one, before that folder holds its "stopped here" marker; the old one stops at that
@@ -32,9 +35,9 @@ Day one by the product: `matriarch install` hands the config over, the controlle
   trial    a version that cannot lead: one standby is replaced and the handover to it does not hold; the rollout stops and asks for a human; set back, the trial pod is replaced
   exits    a standby's PG_VERSION overwritten with another major and its Postgres stopped, so it exits at every start: the member is replaced alone, no question is asked, its old disk is erased, the answer is healthy again
   rebuild  timing.rebuildEvery of 30 s: one standby is replaced while the client writes, the age of the last proven restore drops, the cluster is whole again; then the config is set back
-  replica  a replica install in a second namespace, acting as the second region, with the application Secret, credentials and key copied in, no certificate, and an authority of its own: its controller asks for the replicas' certificate in the store and the home controller gives it back there; two read replicas, each on its own disk in its own zone, replay the home log from the store, the primary has no connection from them and they are never in the commit rule; that region's read name reaches only them, verified against the home authority, and its write name points at the home write name and reaches the home primary; its controller's /status is healthy with their lag; the namespace deleted and the home cluster is untouched
+  replica  a replica install in a second namespace, acting as the second region, with the application Secret, credentials, key, password and the home CA copied in, no certificate: cert-manager signs the replicas' certificate from the same root as the home cluster's; two read replicas, each on its own disk in its own zone, replay the home log from the store, the primary has no connection from them and they are never in the commit rule; that region's read name reaches only them, verified against the home authority, and its write name points at the home write name and reaches the home primary; its /status is healthy with their lag; the namespace deleted and the home cluster is untouched
   rotate   a new key line on top of the key Secret, copies paced and kept 20 s: the markers are sealed again under it, /status names the old key once nothing needs it, none once its line goes, and an emptied disk is filled with the new key alone
-Each scenario ends with: no confirmed write is lost. The controller's /status is read in dayone and says healthy, with a healthy event.
+Each scenario ends with: no confirmed write is lost. The operator's /status is read in dayone and says healthy, with a healthy event.
 
 Nine runs from the repository root; --keep leaves the k3d cluster and its kubeconfig for debugging:
   python3 -B gate/kubernetes.py [--keep] dayone standby ended primary wipe resize renew hung outage
@@ -47,7 +50,7 @@ Nine runs from the repository root; --keep leaves the k3d cluster and its kubeco
   python3 -B gate/kubernetes.py [--keep] dayone moves               (founds on postgres:18; builds four clusters)
   python3 -B gate/kubernetes.py [--keep] dayone rotate              (archive.copyEvery and archive.keep are 20s)
 With no names it runs the first.
-Images the machine already has go into the nodes: the Postgres image (gate.IMAGE), with upgrade or moves the old one (postgres:18) too, and the S3 server's; matriarch:gate is built here as an OCI archive by build.py.
+Images the machine already has go into the nodes: the Postgres image (gate.IMAGE), with upgrade or moves the old one (postgres:18) too, and the S3 server's; matriarch:gate is built here by `docker buildx build --load` from the Dockerfile. The cert-manager chart (a pinned version) and its images come from the network; helm is needed on the PATH.
 """
 
 import base64
@@ -61,6 +64,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import secrets
 import tempfile
 import threading
 import time
@@ -69,8 +73,6 @@ import urllib.parse
 import common
 import gate as g
 
-sys.path.insert(0, g.REPO)
-import build  # noqa: E402
 from gate import Stopwatch, info, say, wait_until
 
 CLUSTER = f"mtrgate-{g.RUN}"
@@ -93,6 +95,15 @@ CREDENTIALS = "s3-credentials"
 KEY_SECRET = "archive-key"
 S3_PORT = 7070
 METRICS_PORT = 9090
+OPERATOR_NS = "matriarch-system"
+RELEASE = "matriarch"
+CERT_MANAGER_VERSION = "v1.21.3"
+CERT_MANAGER_CHART = "oci://quay.io/jetstack/charts/cert-manager"
+PASSWORD_SECRET = "gate-password"
+PASSWORD = secrets.token_urlsafe(18)
+ISSUER = "gate-ca"
+CA_SECRET = "gate-ca"
+SELF_SIGNED = "gate-selfsigned"
 CLIENT = "client"
 DATA = "/var/lib/matriarch"
 PGDATA = DATA + "/pgdata"
@@ -113,7 +124,7 @@ READERS_SERVICE = f"{NAME}-readers"
 
 work = ""
 kubeconfig = ""
-host_binary = ""
+operator_image = ""
 config = {}
 api_down = False
 run_b = False
@@ -253,7 +264,7 @@ ACTING = ("removing ", "erasing ", "retiring ", "cutting off ", "setting aside "
 
 
 def housekeeping_idle(name):
-    """The controller's last report names no replacement or removal in progress and no seated disk of a removed member; a controller that does not answer blocks nothing."""
+    """The operator's last report names no replacement or removal in progress and no seated disk of a removed member; an operator that does not answer blocks nothing."""
     doc = report_doc(report(name))
     return not doc or not (str(doc.get("doing", "")).startswith(ACTING) or doc.get("seated"))
 
@@ -358,9 +369,9 @@ def slot_of(pod):
     return int(pod.rsplit("-", 1)[1])
 
 
-def secret(name):
+def secret(name, ns=NS):
     """A Secret's keys decoded; None when it is not there."""
-    p = kubectl("get", "secret", name, "-o", "json", check=False)
+    p = kubectl("get", "secret", name, "-o", "json", check=False, ns=ns)
     if p.returncode != 0:
         return None
     return {k: base64.b64decode(v).decode() for k, v in (json.loads(p.stdout).get("data") or {}).items()}
@@ -412,14 +423,10 @@ def check_read_name(what, pods, timeout=60, also=()):
 
 
 def build_and_save(into):
-    """The static binary for the nodes, the host's own for install, Matriarch's image as an OCI archive, and the machine's images as one archive."""
-    image = os.path.join(into, "image")
-    os.makedirs(image)
-    g.build_binaries(image)
-    g.run(["go", "build", "-o", host_binary, "./cmd/matriarch"], timeout=120)
-    build.archive({g.ARCH: os.path.join(image, "matriarch")}, IMAGE, os.path.join(into, "matriarch.tar"))
-    g.docker("save", "-o", os.path.join(into, "images.tar"), *IMAGES, timeout=180)
-    say(f"built {IMAGE} and saved {len(IMAGES)} images")
+    """Matriarch's image built from the Dockerfile, and it with the machine's images saved as one archive."""
+    g.docker("buildx", "build", "--load", "--provenance=false", "-t", IMAGE, ".", timeout=900)
+    g.docker("save", "-o", os.path.join(into, "images.tar"), IMAGE, *IMAGES, timeout=300)
+    say(f"built {IMAGE} and saved {len(IMAGES) + 1} images")
 
 
 def create_cluster():
@@ -491,7 +498,7 @@ def s3_request(port, method, key):
 
 
 def set_key(lines):
-    """The key Secret holds lines as its key file, written in place as whoever derives the key would; the members and the controller read it at each use."""
+    """The key Secret holds lines as its key file, written in place as whoever derives the key would; the members and the operator read it at each use."""
     with open(os.path.join(work, "archive.key"), "w") as f:
         f.write(lines + "\n")
     os.chmod(os.path.join(work, "archive.key"), 0o600)
@@ -550,18 +557,88 @@ def folder_doc(name, suffix=""):
     return store_doc(suffix, f"{folder(suffix)}/{name}")
 
 
-def install(cfg, file, ns=NS):
-    """`matriarch install` on the host binary, applied: the config, the controller and its permissions."""
-    path = os.path.join(work, file)
-    with open(path, "w") as f:
-        json.dump(cfg, f)
-    out = g.run([host_binary, "install", "-config", path], timeout=20)
-    kubectl("apply", "-f", "-", input=out.stdout, timeout=60, ns=ns)
+def spec_of(cfg):
+    """The Postgres spec of a config written as the config JSON is: the fields move, the password Secret and the issuer are the gate's."""
+    pg, ar = cfg.get("postgres", {}), cfg.get("archive", {})
+    spec = {"password": PASSWORD_SECRET, "issuer": {"name": ISSUER, "kind": "Issuer"},
+            "backup": {"store": ar["store"], "key": ar["key"], **{k: ar[k] for k in ("credentials", "authority", "copyEvery", "keep", "hold") if k in ar}}}
+    spec.update({k: cfg[k] for k in ("instances", "endpoint", "replica", "recover", "reads", "timing") if k in cfg})
+    spec.update({k: pg[k] for k in ("image", "storage", "storageClass", "cpu", "memory", "settings", "extensions") if k in pg})
+    if "restoreFrom" in ar or "restoreUntil" in ar:
+        spec["restore"] = {k: ar[v] for k, v in (("from", "restoreFrom"), ("until", "restoreUntil")) if v in ar}
+    return spec
+
+
+def install(cfg, ns=NS):
+    """The config applied as a Postgres object: the operator makes the rest."""
+    apply({"apiVersion": "matriarch.moyilmaz.com/v1alpha1", "kind": "Postgres", "metadata": {"name": cfg["name"], "namespace": ns}, "spec": spec_of(cfg)}, ns=ns)
 
 
 def hand_over(members):
     config["instances"] = members
-    install(config, "matriarch.json")
+    install(config)
+
+
+def helm(*args, timeout=240):
+    return g.run(["helm", "--kubeconfig", kubeconfig, *args], timeout=timeout)
+
+
+def start_cert_manager():
+    """cert-manager from its chart, and the self-signed ClusterIssuer every namespace's CA comes from."""
+    helm("install", "cert-manager", CERT_MANAGER_CHART, "--version", CERT_MANAGER_VERSION, "-n", "cert-manager", "--create-namespace",
+         "--set", "crds.enabled=true", "--wait", "--timeout", "300s", timeout=330)
+    apply_when_accepted({"apiVersion": "cert-manager.io/v1", "kind": "ClusterIssuer", "metadata": {"name": SELF_SIGNED}, "spec": {"selfSigned": {}}}, ns=NS)
+    say(f"cert-manager {CERT_MANAGER_VERSION} runs; the ClusterIssuer {SELF_SIGNED} is made")
+
+
+def apply_when_accepted(*objects, ns):
+    """Objects of cert-manager, applied until its webhook accepts them."""
+    last = []
+
+    def tried():
+        p = kubectl("apply", "-f", "-", input=json.dumps({"apiVersion": "v1", "kind": "List", "items": list(objects)}), check=False, ns=ns, timeout=60)
+        last[:] = [p.stderr.strip()]
+        return p.returncode == 0
+    if not wait_until("cert-manager accepts the objects", tried, 120):
+        raise RuntimeError(f"cert-manager did not accept the objects: {last[0][-300:]}")
+
+
+def make_issuer(ns, root_from=None):
+    """The CA Issuer of a gate namespace: a CA Certificate of its own, or, with root_from, that namespace's CA copied in, so both trust one root."""
+    if root_from:
+        copy_secret(CA_SECRET, CA_SECRET, False, ns=ns)
+    else:
+        apply_when_accepted({"apiVersion": "cert-manager.io/v1", "kind": "Certificate", "metadata": {"name": CA_SECRET}, "spec": {
+            "isCA": True, "commonName": f"gate-ca-{ns}", "secretName": CA_SECRET, "duration": "87600h",
+            "privateKey": {"algorithm": "ECDSA", "size": 256}, "issuerRef": {"name": SELF_SIGNED, "kind": "ClusterIssuer", "group": "cert-manager.io"}}}, ns=ns)
+        if not wait_until(f"the CA Secret of {ns}", lambda: (secret(CA_SECRET, ns) or {}).get("tls.crt"), 90):
+            raise RuntimeError(f"cert-manager made no CA in {ns}")
+    apply_when_accepted({"apiVersion": "cert-manager.io/v1", "kind": "Issuer", "metadata": {"name": ISSUER}, "spec": {"ca": {"secretName": CA_SECRET}}}, ns=ns)
+    kubectl("wait", "--for=condition=Ready", f"issuer/{ISSUER}", "--timeout=60s", timeout=70, ns=ns)
+
+
+def set_password(ns):
+    """The Secret of the admin password, which the user holds: the gate's, the same in every namespace."""
+    kubectl("create", "secret", "generic", PASSWORD_SECRET, f"--from-literal=password={PASSWORD}", ns=ns)
+
+
+def start_operator():
+    """The chart installed with the gate's image: one operator Deployment, and the CRD."""
+    global operator_image
+    repository, _, tag = IMAGE.rpartition(":")
+    helm("install", RELEASE, os.path.join(g.REPO, "charts", "matriarch"), "-n", OPERATOR_NS, "--create-namespace",
+         "--set", f"image.repository={repository}", "--set", f"image.tag={tag}", "--set", "image.pullPolicy=IfNotPresent", "--wait", "--timeout", "180s", timeout=200)
+    operator_image = IMAGE
+    say(f"the operator runs {IMAGE} in {OPERATOR_NS}")
+
+
+def set_operator_image(image):
+    """The operator's -image changed through the chart's values: every database's pods are rolled to it."""
+    global operator_image
+    repository, _, tag = image.rpartition(":")
+    helm("upgrade", RELEASE, os.path.join(g.REPO, "charts", "matriarch"), "-n", OPERATOR_NS, "--reuse-values",
+         "--set", f"image.repository={repository}", "--set", f"image.tag={tag}", "--wait", "--timeout", "180s", timeout=200)
+    operator_image = image
 
 
 def start_client():
@@ -579,15 +656,15 @@ def start_client():
 
 
 def day_one():
-    """The config and `matriarch install`: the controller makes three disks and three pods, which found the cluster through S3."""
+    """The Postgres object: the operator makes three disks and three pods, which found the cluster through S3."""
     watch = Stopwatch()
-    config.update({"name": NAME, "new": True, "instances": 3,
+    config.update({"name": NAME, "instances": 3,
                    "postgres": {**POSTGRES, **({"image": OLD_IMAGE} if run_upgrade else {})}, "archive": {"store": store_url(), "credentials": CREDENTIALS, "key": KEY_SECRET, **(ROTATE_ARCHIVE if run_rotate else {})},
-                   "timing": {"primaryLost": "2s", **({"replaceAfter": f"{REPLACE_AFTER}s"} if run_b else {})}, "kubernetes": {"namespace": NS, "image": IMAGE}})
+                   "timing": {"primaryLost": "2s", **({"replaceAfter": f"{REPLACE_AFTER}s"} if run_b else {})}})
     hand_over(3)
     start_client()
     primary = wait_until("one primary, followed by the other two", lambda: settled(3), 120)
-    g.check("dayone: the controller makes three members; exactly one primary appears and the other two follow it", primary is not None,
+    g.check("dayone: the operator makes three members; exactly one primary appears and the other two follow it", primary is not None,
             f"{primary}, term {term_of(primary)}, after {watch}" if primary else "")
     if not primary:
         return False
@@ -612,18 +689,16 @@ def day_one():
     return True
 
 
-def controller_pod(name=NAME, ns=NS):
-    p = kubectl("get", "pods", "-l", f"matriarch.io/cluster={name},matriarch.io/component=controller", "-o", "jsonpath={.items[0].metadata.name}", check=False, ns=ns)
+def operator_pod():
+    p = kubectl("get", "pods", "-l", f"app.kubernetes.io/name={RELEASE}", "-o", "jsonpath={.items[0].metadata.name}", check=False, ns=OPERATOR_NS)
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
 def report(name=NAME, path="status", ns=NS):
-    """The controller's /status, or its /metrics, through the API server's pod proxy, by port number; empty when it does not answer."""
+    """The operator's /status of a database, or its /metrics, through the API server's service proxy, by port number; empty when it does not answer."""
+    where = f"status/{ns}/{name}" if path == "status" else path
     try:
-        pod = controller_pod(name, ns)
-        if not pod:
-            return ""
-        p = kubectl("get", "--raw", f"/api/v1/namespaces/{ns}/pods/{pod}:{METRICS_PORT}/proxy/{path}", check=False, timeout=20)
+        p = kubectl("get", "--raw", f"/api/v1/namespaces/{OPERATOR_NS}/services/{RELEASE}:{METRICS_PORT}/proxy/{where}", check=False, timeout=20, namespaced=False)
     except subprocess.TimeoutExpired:
         return ""
     return p.stdout if p.returncode == 0 else ""
@@ -643,18 +718,18 @@ def answer_of(text):
     return report_doc(text).get("answer", "")
 
 
-def events(name=NAME):
-    """The events on the config's ConfigMap as (reason, message)."""
-    p = kubectl("get", "events", "--field-selector", f"involvedObject.name={name}-config", "-o", "json", check=False)
+def events(name=NAME, ns=NS):
+    """The events on the Postgres object as (reason, message)."""
+    p = kubectl("get", "events", "--field-selector", f"involvedObject.name={name},involvedObject.kind=Postgres", "-o", "json", check=False, ns=ns)
     return [(e.get("reason", ""), e.get("message", "")) for e in json.loads(p.stdout)["items"]] if p.returncode == 0 else []
 
 
 def check_healthy(label, said_before=0):
     """said_before is how many healthy events were there already, so an old one does not pass for a new one."""
-    text = wait_until("the controller says healthy", lambda: (t := report()) and answer_of(t) == "healthy" and t, 120)
-    g.check(f"{label}: /status, read through the API server's pod proxy, answers healthy", bool(text), f"saw '{answer_of(report()) or 'no answer'}': {report()[:300]}")
+    text = wait_until("the operator says healthy", lambda: (t := report()) and answer_of(t) == "healthy" and t, 120)
+    g.check(f"{label}: /status, read through the API server's service proxy, answers healthy", bool(text), f"saw '{answer_of(report()) or 'no answer'}': {report()[:300]}")
     said = wait_until("a healthy event", lambda: [r for r, _ in events()].count("Healthy") > said_before, 60)
-    g.check(f"{label}: a new healthy event is on the config's ConfigMap", bool(said), f"{said_before} before, events {sorted(r for r, _ in events())}")
+    g.check(f"{label}: a new healthy event is on the Postgres object", bool(said), f"{said_before} before, events {sorted(r for r, _ in events())}")
 
 
 def zone_counts():
@@ -675,18 +750,20 @@ def check_spread(label):
 
 
 def check_secrets():
-    app, authority = secret(APP_SECRET) or {}, secret(f"{NAME}-authority") or {}
+    app, root = secret(APP_SECRET) or {}, secret(CA_SECRET) or {}
     keys = {"uri", "read-uri", "username", "dbname", "password", "ca.crt"}
     uri, read_uri = expected_uris(app.get("password", ""))
-    g.check("dayone: the application's Secret has uri, read-uri, username, dbname, password and ca.crt, and the two strings are the ones the plan gives",
-            keys <= set(app) and app.get("username") == common.ADMIN and app.get("dbname") == "postgres" and app.get("uri") == uri and app.get("read-uri") == read_uri,
+    g.check("dayone: the application's Secret has uri, read-uri, username, dbname, password and ca.crt, and the two strings are the ones the plan gives; the password is the user's",
+            keys <= set(app) and app.get("username") == common.ADMIN and app.get("dbname") == "postgres" and app.get("uri") == uri and app.get("read-uri") == read_uri
+            and app.get("password") == PASSWORD,
             f"keys {sorted(app)}; uri {'equal' if app.get('uri') == uri else 'got ' + app.get('uri', '') + ' expected ' + uri}; "
             f"read-uri {'equal' if app.get('read-uri') == read_uri else 'got ' + app.get('read-uri', '') + ' expected ' + read_uri}")
     holders = {n: secret(f"{NAME}-cert-slot-{slot_of(n)}") or {} for n in live_names()}
-    g.check("dayone: the authority, and a certificate Secret for each of the three slots, exist and carry the authority's ca.crt",
-            "ca.key" in authority and app.get("ca.crt") == authority.get("ca.crt")
-            and all({"tls.crt", "tls.key", "ca.crt"} <= set(h) and h["ca.crt"] == authority.get("ca.crt") for h in holders.values()),
-            f"authority keys {sorted(authority)}; holders {', '.join(f'{n} {sorted(h)}' for n, h in holders.items())}")
+    authority = (root.get("ca.crt") or root.get("tls.crt", "")).strip()
+    g.check("dayone: cert-manager made a certificate Secret for each of the three slots, and each carries the issuer's ca.crt, which is the application's ca.crt",
+            bool(authority) and app.get("ca.crt", "").strip() == authority
+            and all({"tls.crt", "tls.key", "ca.crt"} <= set(h) and h["ca.crt"].strip() == authority for h in holders.values()),
+            f"issuer keys {sorted(root)}; holders {', '.join(f'{n} {sorted(h)}' for n, h in holders.items())}")
 
 
 def check_endpoint(primary):
@@ -698,7 +775,7 @@ def check_endpoint(primary):
     g.check("dayone: the write name and the read name are each a Service of type ExternalName pointing at the cluster's own name",
             all(s.get("spec", {}).get("type") == "ExternalName" and s["spec"].get("externalName") == wanted[n] for n, s in got.items()),
             "; ".join(f"{n} -> {s.get('spec', {}).get('type')} {s.get('spec', {}).get('externalName')}" for n, s in got.items()))
-    objects = [("service", n) for n in wanted] + [("secret", APP_SECRET), ("secret", f"{NAME}-authority")]
+    objects = [("service", n) for n in wanted] + [("secret", APP_SECRET)]
     labels = {}
     for kind, name in objects:
         p = kubectl("get", kind, name, "-o", "jsonpath={.metadata.labels}", check=False)
@@ -812,22 +889,22 @@ def reaped(victim):
 
 
 def clearings():
-    """How often the controller has deleted a pod with no yes, from its events, which outlive a restart of the controller."""
+    """How often the operator has deleted a pod with no yes, from its events, which outlive a restart of the operator."""
     return event_count("DeletePod")
 
 
 def scenario_ended():
-    """A pod past its active deadline ends in phase Failed under restartPolicy Always: the controller clears it and the pod comes back on its disk."""
+    """A pod past its active deadline ends in phase Failed under restartPolicy Always: the operator clears it and the pod comes back on its disk."""
     primary, victim = a_standby()
     before, ident = pod_info(victim), identity(victim)
     seen = clearings()
     kubectl("patch", "pod", victim, "--type=merge", "-p", '{"spec":{"activeDeadlineSeconds":1}}')
     say(f"gave {victim} an active deadline of one second")
-    cleared = wait_until("the controller clears the ended pod", lambda: clearings() > seen, 30)
+    cleared = wait_until("the operator clears the ended pod", lambda: clearings() > seen, 30)
     failed = bool(cleared)
     after = recreated(victim, before["uid"], 90) if failed else None
     again = wait_until("the member's identity", lambda: identity(victim), 60) if after else None
-    g.check("ended: a pod that ended in phase Failed is cleared by the controller and recreated in its slot, on the same disk, with the same member identity",
+    g.check("ended: a pod that ended in phase Failed is cleared by the operator and recreated in its slot, on the same disk, with the same member identity",
             bool(failed) and bool(after) and after["claim"] == before["claim"] and again == ident, f"claim {before['claim']}, identity {ident}")
     g.check("ended: the member follows the primary again, and no disk was added", bool(wait_until("it follows", lambda: settled(3), 60)) and len(claims()) == 3)
     hold_confirmed("ended", 3)
@@ -960,15 +1037,17 @@ def senders(pod):
 
 
 def scenario_renew():
-    """The primary's certificate Secret loses tls.crt: the controller issues it again, the kubelet refreshes the files, Postgres reloads; nothing restarts."""
-    primary = settled(3)
+    """The primary's certificate Secret is deleted: cert-manager issues it again, the kubelet refreshes the files, Postgres reloads; nothing restarts."""
+    primary = wait_until("one primary, followed by the others", lambda: settled(3), 60)
+    if not g.check("renew: one primary, followed by the others, before the certificate is taken away", bool(primary), f"members {live_names()}"):
+        return
     host, holder = slot_name(slot_of(primary)), f"{NAME}-cert-slot-{slot_of(primary)}"
     pod, pid, walsenders, serial = pod_info(primary), postmaster(primary), senders(primary), served_serial(host)
     if not g.check("renew: the primary's name serves a certificate that verifies against the authority and its own name", bool(serial), f"{host}, serial '{serial}'"):
         return
-    kubectl("patch", "secret", holder, "--type=json", "-p", '[{"op":"remove","path":"/data/tls.crt"}]')
+    kubectl("delete", "secret", holder)
     started = time.time()
-    say(f"removed tls.crt from {holder}; {primary} served serial {serial}")
+    say(f"deleted {holder}; {primary} served serial {serial}")
     changed = wait_until("the served certificate changes", lambda: (s := served_serial(host)) and s != serial and s, 90)
     took = time.time() - started
     held = secret(holder) or {}
@@ -1136,7 +1215,7 @@ def scenario_silent():
         time.sleep(10)
         g.check("silent: the old claim keeps its slot and no further disk is made", claim_slot(before["claim"]) == str(slot) and len(claims()) == 4,
                 f"claim {before['claim']} in slot {claim_slot(before['claim'])} of {slot}, claims {claims()}")
-        text = wait_until("the controller says healthy", lambda: (t := report()) and answer_of(t) == "healthy" and t, 90)
+        text = wait_until("the operator says healthy", lambda: (t := report()) and answer_of(t) == "healthy" and t, 90)
         listed = bool(text) and any(old in entry for entry in report_doc(text).get("seated") or [])
         g.check("silent: /status answers healthy and lists the silent member's slot as seated", bool(text) and listed, (text or report())[:400])
     finally:
@@ -1163,7 +1242,7 @@ def scenario_badday():
     primary = settled(3)
     victims = [pod_info(n) for n in live_names() if n != primary]
     lost = {v["name"]: identity(v["name"]) for v in victims}
-    old_app, old_authority = secret(APP_SECRET) or {}, secret(f"{NAME}-authority") or {}
+    old_app = secret(APP_SECRET) or {}
     old_cluster = (folder_doc("identity.json") or {}).get("Cluster")
     emptied_ok = all([empty_disk(v) for v in victims])
     if not g.check("badday: both disks' folders are on their nodes and the old cluster's identity is in its folder of the store", emptied_ok and bool(old_cluster),
@@ -1180,31 +1259,31 @@ def scenario_badday():
     def asked():
         text = report()
         return text if answer_of(text) == "needs you" and set(lost.values()) <= confirmed_gone(text) else None
-    text = wait_until("the controller asks which members are gone", asked, 90)
+    text = wait_until("the operator asks which members are gone", asked, 90)
     g.check("badday: the answer is needs you and its question names both wiped members as confirmed gone",
             bool(text), f"after {time.monotonic() - emptied:.0f}s; {(text or report())[:500]}")
     if not text:
         return
     question, old_folder = report_doc(text).get("question", ""), f"{store_url()}/{old_cluster}"
-    g.check("badday: the question ends with the lines to paste: both wiped members in recover.lost, and the old cluster's folder in archive.restoreFrom",
-            '"recover": {"lost": [' in question and all(f'"{i}"' in question for i in lost.values()) and f'"archive": {{"restoreFrom": ["{old_folder}"]}}' in question,
+    g.check("badday: the question ends with the lines to paste into the spec: both wiped members in recover.lost, and the old cluster's folder in restore.from",
+            "recover: {lost: [" in question and all(f'"{i}"' in question for i in lost.values()) and f'restore: {{from: ["{old_folder}"]}}' in question,
             question[-400:])
 
-    config.update({"new": False, "recover": {"lost": list(lost.values()), "by": "gate"}})
+    config.update({"recover": {"lost": list(lost.values()), "by": "gate"}})
     config["archive"] = {**config["archive"], "restoreFrom": [old_folder]}
     declared, healthy_before = time.time(), [r for r, _ in events()].count("Healthy")
     hand_over(3)
     say("declared the two members lost, restoring from the old cluster's folder in the same store")
-    healed = wait_until("a new cluster of three, and the controller says healthy", lambda: settled(3) and (t := report()) and answer_of(t) == "healthy" and t, 180)
+    healed = wait_until("a new cluster of three, and the operator says healthy", lambda: settled(3) and (t := report()) and answer_of(t) == "healthy" and t, 180)
     g.check("badday: after the declaration one primary is followed by two members and the answer is healthy again", bool(healed), (report() or "no answer")[:400])
-    new_app, new_authority = secret(APP_SECRET) or {}, secret(f"{NAME}-authority") or {}
-    g.check("badday: the application has a new password and the cluster a new authority",
-            bool(new_app.get("password")) and new_app.get("password") != old_app.get("password") and bool(new_authority.get("ca.crt")) and new_authority.get("ca.crt") != old_authority.get("ca.crt"),
-            f"password changed {new_app.get('password') != old_app.get('password')}, authority changed {new_authority.get('ca.crt') != old_authority.get('ca.crt')}")
+    new_app = secret(APP_SECRET) or {}
+    g.check("badday: the application keeps the user's password and the issuer's authority",
+            bool(new_app.get("password")) and new_app.get("password") == old_app.get("password") == PASSWORD and bool(new_app.get("ca.crt")) and new_app.get("ca.crt") == old_app.get("ca.crt"),
+            f"password changed {new_app.get('password') != old_app.get('password')}, authority changed {new_app.get('ca.crt') != old_app.get('ca.crt')}")
     g.check("badday: writes resume", bool(writes_resume("badday", declared, 90)))
     uri, _ = expected_uris(old_app.get("password", ""))
     p = in_client(["sh", "-c", f"timeout 10 psql {g.quote(uri)} -XAtq -c 'SELECT 1'"], 10)
-    g.check("badday: the old password is refused", p.returncode != 0 and "password authentication failed" in p.stderr, f"rc {p.returncode}, '{common.first_line(p.stderr)}'")
+    g.check("badday: the same password still connects", p.returncode == 0, f"rc {p.returncode}, '{common.first_line(p.stderr)}'")
     identity_doc = folder_doc("identity.json") or {}
     old_stopped = store_doc("", f"{old_cluster}/stopped.json") or {}
     g.check("badday: the live folder of the same store holds a new identity that comes from the old cluster, and the old folder is still there, stopped here",
@@ -1215,7 +1294,7 @@ def scenario_badday():
     g.check("badday: loss.json is in the new folder and names the old cluster and both declared members",
             loss.get("old") == old_cluster and {d.get("Member") for d in loss.get("declared") or []} == set(lost.values()), json.dumps(loss)[:400])
     said = wait_until("a loss event", lambda: "Loss" in [r for r, _ in events()], 60)
-    g.check("badday: a loss event is on the config's ConfigMap", bool(said), f"events {sorted({r for r, _ in events()})}")
+    g.check("badday: a loss event is on the Postgres object", bool(said), f"events {sorted({r for r, _ in events()})}")
     check_healthy("badday", healthy_before)
     hold_confirmed("badday", 3)
 
@@ -1253,7 +1332,7 @@ def sample_pods(names, uids, stop, seen):
 
 
 def event_count(reason):
-    p = kubectl("get", "events", "--field-selector", f"involvedObject.name={NAME}-config", "-o", "json", check=False)
+    p = kubectl("get", "events", "--field-selector", f"involvedObject.name={NAME},involvedObject.kind=Postgres", "-o", "json", check=False)
     return sum(e.get("count", 1) for e in json.loads(p.stdout)["items"] if e.get("reason") == reason) if p.returncode == 0 else 0
 
 
@@ -1287,7 +1366,8 @@ def handovers_asked():
 
 def roll_image():
     archive = os.path.join(work, "image2.tar")
-    build.archive({g.ARCH: os.path.join(work, "image", "matriarch")}, IMAGE2, archive)
+    g.docker("tag", IMAGE, IMAGE2)
+    g.docker("save", "-o", archive, IMAGE2, timeout=120)
     import_images(archive)
     primary = wait_until("one primary, followed by the others, after the import", lambda: settled(3), 60)
     before = pods_now()
@@ -1300,10 +1380,9 @@ def roll_image():
     stop = threading.Event()
     sampler = threading.Thread(target=sample_pods, args=(names, uids, stop, seen))
     sampler.start()
-    config["kubernetes"] = {**config["kubernetes"], "image": IMAGE2}
     asked_before = handovers_asked()
-    hand_over(3)
-    say(f"kubernetes.image is {IMAGE2}")
+    set_operator_image(IMAGE2)
+    say(f"the operator's image is {IMAGE2}")
 
     def first_leads():
         pod = (pods_now() or {}).get(first)
@@ -1376,7 +1455,7 @@ def roll_broken(good):
     check_healthy("roll, set back", healthy)
     gone = wait_until("no probe pod is left", lambda: probe_pods() == [], 60)
     g.check("roll: set back, the probe pod of the broken image is deleted", bool(gone), f"{probe_pods()}")
-    g.check("roll: every pod is in the config's shape and kept its UID", shapes() == good and all((pods_now() or {}).get(n, {}).get("metadata", {}).get("uid") == u for n, u in before.items()),
+    g.check("roll: every pod is in the object's shape and kept its UID", shapes() == good and all((pods_now() or {}).get(n, {}).get("metadata", {}).get("uid") == u for n, u in before.items()),
             f"{good} then {shapes()}")
 
 
@@ -1445,7 +1524,7 @@ def build_mute():
     src, image = os.path.join(work, "mute-src"), os.path.join(work, "mute-image")
     os.makedirs(src)
     os.makedirs(image)
-    for name in ("go.mod", "go.sum", "cmd", "internal"):
+    for name in ("go.mod", "go.sum", "cmd", "internal", "api", "config", "endpoint", "status"):
         path = os.path.join(g.REPO, name)
         if os.path.isdir(path):
             shutil.copytree(path, os.path.join(src, name))
@@ -1459,8 +1538,11 @@ def build_mute():
     with open(loop, "w") as f:
         f.write(text.replace(anchor, anchor + "\n\treturn nil"))
     g.run(["go", "build", "-C", src, "-o", os.path.join(image, "matriarch"), "./cmd/matriarch"], timeout=120, env=dict(os.environ, GOOS="linux", GOARCH=g.ARCH, CGO_ENABLED="0"))
+    with open(os.path.join(image, "Dockerfile"), "w") as f:
+        f.write("FROM scratch\nCOPY matriarch /matriarch\nUSER 65532:65532\nENTRYPOINT [\"/matriarch\"]\n")
+    g.docker("buildx", "build", "--load", "--provenance=false", "-t", IMAGE_MUTE, image, timeout=120)
     archive = os.path.join(work, "image-mute.tar")
-    build.archive({g.ARCH: os.path.join(image, "matriarch")}, IMAGE_MUTE, archive)
+    g.docker("save", "-o", archive, IMAGE_MUTE, timeout=120)
     import_images(archive)
     say(f"built {IMAGE_MUTE}, whose campaign does nothing, and loaded it into the nodes")
 
@@ -1472,11 +1554,10 @@ def scenario_trial():
     before = pods_now()
     names = sorted(before)
     uids = {n: before[n]["metadata"]["uid"] for n in names}
-    old_shapes, old_image = shapes(), config["kubernetes"]["image"]
+    old_shapes, old_image = shapes(), operator_image
     first = min((n for n in names if n != primary), key=slot_of)
-    config["kubernetes"] = {**config["kubernetes"], "image": IMAGE_MUTE}
-    hand_over(3)
-    say(f"kubernetes.image is {IMAGE_MUTE}")
+    set_operator_image(IMAGE_MUTE)
+    say(f"the operator's image is {IMAGE_MUTE}")
     asked = wait_until(f"{first}'s pod is replaced", lambda: (p := (pods_now() or {}).get(first)) and p["metadata"]["uid"] != uids[first] and time.time(), 200)
     g.check("trial: the lowest standby's pod is replaced", bool(asked), first)
     if not asked:
@@ -1495,13 +1576,12 @@ def scenario_trial():
             f"{sorted(n for n in others if n not in now or now[n]['metadata']['uid'] != uids[n])} changed")
     info("trial: writes not possible around the handover that did not hold", f"{longest_gap(asked - 2):.1f}s, the longest wait between two confirmed writes from the handover on")
     trial_uid, rolled, healthy = now[first]["metadata"]["uid"], rolled_events(), [r for r, _ in events()].count("Healthy")
-    config["kubernetes"] = {**config["kubernetes"], "image": old_image}
-    hand_over(3)
-    say(f"kubernetes.image is {old_image} again")
+    set_operator_image(old_image)
+    say(f"the operator's image is {old_image} again")
     back = recreated(first, trial_uid, 150)
     g.check("trial: set back, the trial pod is replaced on the cluster's yes", bool(back) and rolled_events() > rolled, f"stops said {rolled} then {rolled_events()}")
     check_healthy("trial, set back", healthy)
-    g.check("trial: every pod is in the config's shape", shapes() == old_shapes, f"{old_shapes} then {shapes()}")
+    g.check("trial: every pod is in the object's shape", shapes() == old_shapes, f"{old_shapes} then {shapes()}")
     hold_confirmed("trial", 3)
 
 
@@ -1610,26 +1690,26 @@ def scenario_replica():
     kubectl("create", "namespace", REPLICA_NS, namespaced=False)
     copy_secret(CREDENTIALS, CREDENTIALS, False)
     copy_secret(KEY_SECRET, KEY_SECRET, False)
-    copy_secret(APP_SECRET, APP_SECRET, True)
-    say(f"copied the credentials, the key and the application's Secret into {REPLICA_NS}; no certificate")
+    set_password(REPLICA_NS)
+    make_issuer(REPLICA_NS, root_from=NS)
+    say(f"copied the credentials and the key into {REPLICA_NS}, with the password and the home CA; the region's controller writes the application's Secret")
     replica = {"name": REPLICA_NAME, "postgres": dict(POSTGRES),
                "archive": {"store": store_url(), "credentials": CREDENTIALS, "key": KEY_SECRET},
                "replica": {"endpoint": NAME, "writeName": f"{WRITE_SERVICE}.{NS}.svc.cluster.local", "instances": 2},
-               "timing": {"primaryLost": "2s"}, "kubernetes": {"namespace": REPLICA_NS, "image": IMAGE}}
-    install(replica, "replica.json", ns=REPLICA_NS)
+               "timing": {"primaryLost": "2s"}}
+    install(replica, ns=REPLICA_NS)
     apply({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": REGION_CLIENT}, "spec": {
         "automountServiceAccountToken": False, "enableServiceLinks": False, "terminationGracePeriodSeconds": 1,
         "containers": [{"name": REGION_CLIENT, "image": g.IMAGE, "imagePullPolicy": "IfNotPresent", "command": ["sleep", "infinity"],
                         "volumeMounts": [{"name": "app", "mountPath": g.APP_DIR, "readOnly": True}]}],
         "volumes": [{"name": "app", "secret": {"secretName": APP_SECRET, "defaultMode": 0o440}}]}}, ns=REPLICA_NS)
 
-    asked = wait_until("the replica install asks for its certificate in the store", lambda: store_doc("", f"certificates/{NAME}/{REPLICA_NAME}/request.json"), 90)
-    given = wait_until("the home controller gives it back beside the request", lambda: store_doc("", f"certificates/{NAME}/{REPLICA_NAME}/certificate.json"), 90)
-    held = lambda: (json.loads(p.stdout).get("data") or {}) if (p := kubectl("get", "secret", REPLICA_KEY, "-o", "json", check=False, ns=REPLICA_NS)).returncode == 0 else {}
-    kept = wait_until(f"{REPLICA_KEY} holds the certificate given", lambda: given and held().get("tls.crt") == given.get("Cert") and held(), 60)
-    g.check(f"replica: the replica install's request.json and the home controller's certificate.json appear in the store, and {REPLICA_KEY} holds the replicas' key and that certificate; no certificate was copied",
-            bool(asked and asked.get("Key") and kept) and {"tls.key", "tls.crt", "ca.crt"} <= set(kept or {}) and secret(f"{NAME}-replica-certificate") is None,
-            f"request {bool(asked)}, answer {bool(given)}, secret keys {sorted(kept or held())}")
+    held = lambda: secret(REPLICA_KEY, REPLICA_NS) or {}
+    kept = wait_until(f"{REPLICA_KEY} holds the certificate cert-manager made", lambda: {"tls.key", "tls.crt", "ca.crt"} <= set(held()) and held(), 120)
+    home_authority = (secret(APP_SECRET) or {}).get("ca.crt", "").strip()
+    g.check(f"replica: {REPLICA_KEY} holds the replicas' key and a certificate cert-manager made from the same root as the home cluster's; no certificate was copied",
+            bool(kept) and bool(home_authority) and kept["ca.crt"].strip() == home_authority and secret(f"{NAME}-replica-certificate", REPLICA_NS) is None,
+            f"secret keys {sorted(kept or held())}")
 
     ready = wait_until("both replica pods are ready", lambda: replicas_ready(2), 240)
     names = sorted(p["metadata"]["name"] for p in ready or [])
@@ -1744,13 +1824,15 @@ def scenario_single():
     kubectl("create", "namespace", ONE_NS, namespaced=False)
     copy_secret(CREDENTIALS, CREDENTIALS, False, ns=ONE_NS)
     copy_secret(KEY_SECRET, KEY_SECRET, False, ns=ONE_NS)
-    one = {"name": ONE_NAME, "new": True, "instances": 1, "postgres": dict(POSTGRES),
+    set_password(ONE_NS)
+    make_issuer(ONE_NS)
+    one = {"name": ONE_NAME, "instances": 1, "postgres": dict(POSTGRES),
            "archive": {"store": store_url("-one"), "credentials": CREDENTIALS, "key": KEY_SECRET},
-           "timing": {"primaryLost": "2s", "rebuildEvery": "30s"}, "kubernetes": {"namespace": ONE_NS, "image": IMAGE}}
-    install(one, "one.json", ns=ONE_NS)
+           "timing": {"primaryLost": "2s", "rebuildEvery": "30s"}}
+    install(one, ns=ONE_NS)
     start = len(g.results)
     served = wait_until("the one instance serves with the store as its synchronous standby", one_serves, 180)
-    g.check("single: the controller makes one disk and one pod; the instance founds the cluster and its commit rule names the store", bool(served),
+    g.check("single: the operator makes one disk and one pod; the instance founds the cluster and its commit rule names the store", bool(served),
             f"pods {one_objects('pods', 'member')}, claims {one_objects('pvc', 'member')}")
     if not served:
         one_lines()
@@ -1777,7 +1859,7 @@ def scenario_single():
     time.sleep(10)
     pods, claims_now = one_objects("pods", "member"), one_objects("pvc", "member")
     waiting = "restored from the store once Kubernetes reports its old pod and disk gone" in report(ONE_NAME, ns=ONE_NS)
-    g.check("single: while the old pod and claim exist the controller makes no new disk and no new pod, and the report says it waits",
+    g.check("single: while the old pod and claim exist the operator makes no new disk and no new pod, and the report says it waits",
             pods == old_pod and [c[1] for c in claims_now] == [old_claim[0][1]] and waiting, f"pods {pods}, claims {claims_now}, waiting said {waiting}")
     lost_at = time.monotonic()
     kubectl("delete", "pod", ONE_POD, "--grace-period=2", "--wait=false", ns=ONE_NS)
@@ -1829,7 +1911,7 @@ def said(reason, *words):
 
 
 def removed(name, *words):
-    """True once the cluster's pods and disks are gone and the controller said it removed it, which it says a round after its disks go."""
+    """True once the cluster's pods and disks are gone and the operator said it removed it, which it says a round after its disks go."""
     return not member_pods(name) and not claims(name=name) and bool(said("RemoveCluster", f"Removed the cluster {name}:", *words))
 
 
@@ -1873,7 +1955,7 @@ def release_apply(primary):
 
 
 def built_besides(serving, but=()):
-    """The cluster of the config the controller builds besides serving, by its ConfigMap, other than those in but; None while there is none."""
+    """The cluster of the config the operator builds besides serving, by its ConfigMap, other than those in but; None while there is none."""
     p = kubectl("get", "configmaps", "-l", f"matriarch.io/config={NAME}", "-o", "json", check=False)
     items = json.loads(p.stdout)["items"] if p.returncode == 0 else []
     names = sorted({i["metadata"]["labels"].get("matriarch.io/cluster", "") for i in items} - {serving, *but})
@@ -1898,11 +1980,11 @@ def scenario_upgrade():
     pods = {p["metadata"]["name"]: p["metadata"]["uid"] for p in member_pods()}
     endpoint = endpoint_objects()
     config["postgres"]["image"] = g.IMAGE
-    install(config, "matriarch.json")
+    install(config)
     say(f"upgrade: postgres.image is {g.IMAGE}; {NAME} runs {OLD_IMAGE}")
     refused_build = wait_until("a cluster is built", lambda: built_besides(NAME), 120)
     building = refused_build and wait_until(f"{refused_build} is built", lambda: said("BuildCluster", f"cluster {refused_build} "), 60)
-    g.check(f"upgrade: the controller builds {refused_build} from {NAME}, said in a BuildCluster event", bool(building), f"{said('BuildCluster')}")
+    g.check(f"upgrade: the operator builds {refused_build} from {NAME}, said in a BuildCluster event", bool(building), f"{said('BuildCluster')}")
     if not refused_build:
         return
 
@@ -1916,21 +1998,21 @@ def scenario_upgrade():
     g.check(f"upgrade: the refused build leaves nothing behind: no claim in the store from {NAME}'s folder, no slot and no freeze on {NAME}",
             not claimed and slots == "0" and freezes == "0", f"claims {claimed}, logical slots {slots}, freezes {freezes}")
     config["postgres"]["image"] = OLD_IMAGE
-    install(config, "matriarch.json")
+    install(config)
     say(f"upgrade: postgres.image is {OLD_IMAGE} again")
     gone = wait_until(f"{refused_build} is removed", lambda: removed(refused_build, "no longer asks"), 180)
     dropped = gone and pod_sql(primary, f"DROP EXTENSION {EXTENSION}", db=common.DB) is not None
-    g.check(f"upgrade: with postgres.image set back the controller removes {refused_build}, said in a RemoveCluster event, and {EXTENSION} is dropped",
+    g.check(f"upgrade: with postgres.image set back the operator removes {refused_build}, said in a RemoveCluster event, and {EXTENSION} is dropped",
             bool(dropped), f"{said('RemoveCluster')}")
     if not dropped:
         return
     switching = hold_switch()
     config["postgres"]["image"] = g.IMAGE
-    install(config, "matriarch.json")
+    install(config)
     say(f"upgrade: postgres.image is {g.IMAGE} again")
     built = wait_until("a cluster is built again", lambda: built_besides(NAME), 120)
     building = built and wait_until(f"{built} is built", lambda: said("BuildCluster", f"cluster {built} "), 60)
-    g.check(f"upgrade: with the extension fixed the controller builds {built} from {NAME} again, said in a BuildCluster event", bool(building), f"{said('BuildCluster')}")
+    g.check(f"upgrade: with the extension fixed the operator builds {built} from {NAME} again, said in a BuildCluster event", bool(building), f"{said('BuildCluster')}")
     if not built:
         return
     up = wait_until(f"{built} is settled", lambda: settled(3, built), 300)
@@ -1945,11 +2027,11 @@ def scenario_upgrade():
     kubectl("delete", "pod", primary, "--grace-period=2", "--wait=false")
     say(f"upgrade: deleted {primary}, the primary of {NAME}, term {term}")
     broken = wait_until(f"{built} is removed", lambda: said("RemoveCluster", f"cluster {built}:", "broken"), 150)
-    g.check(f"upgrade: {NAME}'s primary lost breaks {built}'s following; the controller removes {built}, said in a RemoveCluster event", bool(broken), f"{said('RemoveCluster')}")
+    g.check(f"upgrade: {NAME}'s primary lost breaks {built}'s following; the operator removes {built}, said in a RemoveCluster event", bool(broken), f"{said('RemoveCluster')}")
     again = wait_until("a cluster is built by itself", lambda: built_besides(NAME, but=(built,)), 300)
     building = again and wait_until(f"{again} is built", lambda: said("BuildCluster", f"cluster {again} "), 60)
     gone = wait_until(f"{built}'s pods and disks are gone", lambda: removed(built), 120)
-    g.check(f"upgrade: the controller builds {again} by itself once {built} is gone, said in a BuildCluster event", bool(building) and bool(gone), f"{said('BuildCluster')}")
+    g.check(f"upgrade: the operator builds {again} by itself once {built} is gone, said in a BuildCluster event", bool(building) and bool(gone), f"{said('BuildCluster')}")
     if not again:
         return
     refusal = wait_until(f"{again} is refused while a large object exists", lambda: refused(again, "large objects: 1"), 240)
@@ -2006,21 +2088,21 @@ def serving_members(name, count):
     return found[0] if len(found) == 1 else None
 
 
-def restart_controller(label):
-    """The controller's pod deleted; true once the new one answers on /status."""
-    pod = controller_pod()
-    kubectl("delete", "pod", pod, "--grace-period=2", "--wait=false")
-    say(f"{label}: deleted the controller's pod {pod}")
-    return bool(wait_until("the controller answers again", lambda: (controller_pod() not in ("", pod) and report()) or None, 120))
+def restart_operator(label):
+    """The operator's pod deleted; true once the new one answers on /status."""
+    pod = operator_pod()
+    kubectl("delete", "pod", pod, "--grace-period=2", "--wait=false", ns=OPERATOR_NS)
+    say(f"{label}: deleted the operator's pod {pod}")
+    return bool(wait_until("the operator answers again", lambda: (operator_pod() not in ("", pod) and report()) or None, 120))
 
 
 def moved(label, before, old, after, count, why, restart=False, given_up=frozenset()):
-    """The config's change moves the endpoint from before, whose folder is old, to after: after is built ahead from old and claims, naming old as the folder it takes over, before old holds its "stopped here" marker; before stops at that marker, which names the last record after replays through, and is removed; every confirmed write but those given_up is on after. With 3, every member is built ahead before the claim and after serves before its first copy exists. After's primary and its claim, or None. With restart, the controller restarts once after is built."""
+    """The config's change moves the endpoint from before, whose folder is old, to after: after is built ahead from old and claims, naming old as the folder it takes over, before old holds its "stopped here" marker; before stops at that marker, which names the last record after replays through, and is removed; every confirmed write but those given_up is on after. With 3, every member is built ahead before the claim and after serves before its first copy exists. After's primary and its claim, or None. With restart, the operator restarts once after is built."""
     since = time.time()
     building = wait_until(f"{after} is built", lambda: said("BuildCluster", f"cluster {after} "), 180)
-    g.check(f"{label}: the controller builds {after} from {before}, said in a BuildCluster event: {why}", bool(building), f"{said('BuildCluster')}")
+    g.check(f"{label}: the operator builds {after} from {before}, said in a BuildCluster event: {why}", bool(building), f"{said('BuildCluster')}")
     if restart:
-        g.check(f"{label}: the controller restarted in the middle of the move answers again, knowing {after} from Kubernetes and the store alone", restart_controller(label))
+        g.check(f"{label}: the operator restarted in the middle of the move answers again, knowing {after} from Kubernetes and the store alone", restart_operator(label))
     claim = wait_until(f"{after}'s claim takes {before}'s folder over", lambda: next((c for c in store_claims() if c.get("TakesOver") == old), None), 600)
     early = bool(claim) and store_doc("", f"{old}/stopped.json") is None
     g.check(f"{label}: {after} claims once built ahead, naming {before}'s folder as the one it takes over, before that folder holds its \"stopped here\" marker", early, json.dumps(claim)[:300] if claim else "no claim")
@@ -2060,7 +2142,7 @@ def went_back(label, before, old, after, kept):
     """postgres.image set back to the older major: after moves back from the folder before was upgraded from, taking before's folder, old, over; before stops and is removed, and every write kept, confirmed before before took over, is on after. A GivenUp event names the commits the way back gave up, counted by a short pod of before's image, as many as the confirmed writes after does not hold and at most the writes of unknown outcome among them more, since a write whose answer the stop cut off may have committed, and when the first was made. After's primary and the confirmed writes given up, or None."""
     since = time.time()
     building = wait_until(f"{after} is built", lambda: said("BuildCluster", f"cluster {after} ", "older than"), 180)
-    g.check(f"{label}: the controller builds {after} back from the folder {before} was upgraded from, said in a BuildCluster event", bool(building), f"{said('BuildCluster')}")
+    g.check(f"{label}: the operator builds {after} back from the folder {before} was upgraded from, said in a BuildCluster event", bool(building), f"{said('BuildCluster')}")
     claim = wait_until(f"{after}'s claim takes {before}'s folder over", lambda: next((c for c in store_claims() if c.get("TakesOver") == old), None), 600)
     g.check(f"{label}: the way back is a move back: {after}'s claim is founded from another folder than {before}'s and takes {before}'s over",
             bool(claim) and claim.get("FromCluster") not in ("", old), json.dumps(claim)[:300] if claim else "no claim")
@@ -2092,17 +2174,17 @@ def went_back(label, before, old, after, kept):
 
 
 def scenario_moves():
-    """Every change that involves one instance, by the config alone, on a cluster founded on postgres:18: 3 to 1, the controller restarted in the middle; a major upgrade of the one instance to gate.IMAGE, converted by pg_upgrade on its own disk; the way back to postgres:18, a move back; 1 to 3. Each new cluster is built ahead from an old folder, claims naming the folder it takes over, and takes over at that folder's "stopped here" marker; the endpoint's names and Secrets stay the same objects."""
+    """Every change that involves one instance, by the config alone, on a cluster founded on postgres:18: 3 to 1, the operator restarted in the middle; a major upgrade of the one instance to gate.IMAGE, converted by pg_upgrade on its own disk; the way back to postgres:18, a move back; 1 to 3. Each new cluster is built ahead from an old folder, claims naming the folder it takes over, and takes over at that folder's "stopped here" marker; the endpoint's names and Secrets stay the same objects."""
     endpoint = endpoint_objects()
     old = folder()
     config["instances"] = 1
-    install(config, "matriarch.json")
+    install(config)
     say("moves: instances is 1")
     if not (done := moved("moves: 3 to 1", cluster_name(1), old, cluster_name(2), 1, "instances is 1", restart=True)):
         return
     kept, old = set(confirmed()), (done[1] or {}).get("Cluster", "")
     config["postgres"]["image"] = g.IMAGE
-    install(config, "matriarch.json")
+    install(config)
     say(f"moves: postgres.image is {g.IMAGE}; the instance runs {OLD_IMAGE}")
     done = moved("moves: a major upgrade on one instance", cluster_name(2), old, cluster_name(3), 1, "postgres.image is Postgres 19")
     major = done and pod_sql(done[0], "SHOW server_version_num")
@@ -2110,14 +2192,14 @@ def scenario_moves():
     if not done:
         return
     config["postgres"]["image"] = OLD_IMAGE
-    install(config, "matriarch.json")
+    install(config)
     say(f"moves: postgres.image is {OLD_IMAGE} again; the instance runs {g.IMAGE}")
     back = went_back("moves: the way back", cluster_name(3), (done[1] or {}).get("Cluster", ""), cluster_name(4), kept)
     if not back:
         return
     old = folder()
     config["instances"] = 3
-    install(config, "matriarch.json")
+    install(config)
     say("moves: instances is 3")
     moved("moves: 1 to 3", cluster_name(4), old, cluster_name(5), 3, "instances is 3", given_up=back[1])
     after = endpoint_objects()
@@ -2190,13 +2272,14 @@ def dump():
         subprocess.run(["docker", "start", SERVER], capture_output=True)
         wait_until("the API answers", lambda: kubectl("get", "nodes", "--request-timeout=5s", namespaced=False, check=False, timeout=15).returncode == 0, 40, quiet=True)
         api_down = False
-    for args in (["get", "pods,pvc", "-o", "wide"], ["get", "services"], ["get", "secrets"], ["get", "events", "--sort-by=.lastTimestamp"], ["logs", f"deploy/{NAME}-controller", "--tail=40"]):
+    for args in (["get", "pods,pvc", "-o", "wide"], ["get", "services"], ["get", "secrets"], ["get", "events", "--sort-by=.lastTimestamp"], ["get", "postgres,certificates", "-o", "wide"]):
         print(f"---- kubectl {' '.join(args)}", kubectl(*args, check=False, timeout=20).stdout[-4000:], sep="\n", flush=True)
+    print("---- the operator's log", kubectl("logs", f"deploy/{RELEASE}", "--tail=40", check=False, timeout=20, ns=OPERATOR_NS).stdout[-4000:], sep="\n", flush=True)
     try:
         said = report()[:1500]
     except Exception as e:
         said = f"unreadable: {e}"
-    print("---- the controller's answer", said, sep="\n", flush=True)
+    print("---- the operator's answer", said, sep="\n", flush=True)
     for pod, ns in [(p["metadata"]["name"], NS) for p in pods_of("member", of="config")] + [(p["metadata"]["name"], REPLICA_NS) for p in replica_pods()]:
         script = "; ".join(f"echo '-- {label}'; timeout 5 {program("psql")} -h {DATA} -U postgres -d postgres -XAtq -c {g.quote(sql)} 2>&1" for label, sql in g.STATE)
         print(f"---- {pod} member file", pod_exec(pod, ["cat", f"{DATA}/member"], ns=ns).stdout, sep="\n", flush=True)
@@ -2229,7 +2312,7 @@ def clean_up(keep):
 
 
 def main():
-    global work, kubeconfig, host_binary, run_b, BIN, run_rotate, run_upgrade
+    global work, kubeconfig, run_b, BIN, run_rotate, run_upgrade
     args = sys.argv[1:]
     keep = "--keep" in args
     chosen = [a for a in args if a != "--keep"] or RUN_A
@@ -2246,7 +2329,6 @@ def main():
     signal.signal(signal.SIGTERM, g.interrupted)
     work = tempfile.mkdtemp(prefix=f"mtr-gate-k8s-{g.RUN}-")
     kubeconfig = os.path.join(work, "kubeconfig")
-    host_binary = os.path.join(work, "matriarch-host")
     started = time.monotonic()
     failed = False
     timings = []
@@ -2262,8 +2344,11 @@ def main():
         if built.get("error"):
             raise built["error"]
         import_images(os.path.join(work, "images.tar"))
-        import_images(os.path.join(work, "matriarch.tar"))
         start_s3()
+        start_cert_manager()
+        set_password(NS)
+        make_issuer(NS)
+        start_operator()
         watch = Stopwatch()
         up = day_one()
         timings.append(("dayone", str(watch)))

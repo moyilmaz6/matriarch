@@ -21,12 +21,18 @@ type Meta struct {
 	Annotations       map[string]string `json:"annotations,omitempty"`
 	CreationTimestamp string            `json:"creationTimestamp,omitempty"`
 	DeletionTimestamp string            `json:"deletionTimestamp,omitempty"`
+	OwnerReferences   []OwnerReference  `json:"ownerReferences,omitempty"`
 }
 
-// List is how install prints its objects: one document any deploy tool applies.
-type List struct {
-	TypeMeta
-	Items []any `json:"items"`
+// OwnerReference lets Kubernetes delete an object once its owner is deleted.
+type OwnerReference struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	UID        string `json:"uid"`
+	Controller *bool  `json:"controller,omitempty"`
+	// BlockOwnerDeletion is kept as read, so a list of owners written back loses nothing.
+	BlockOwnerDeletion *bool `json:"blockOwnerDeletion,omitempty"`
 }
 
 type Pod struct {
@@ -273,65 +279,6 @@ type ConfigMap struct {
 	Data map[string]string `json:"data"`
 }
 
-type ServiceAccount struct {
-	TypeMeta
-	Meta Meta `json:"metadata"`
-}
-
-type Role struct {
-	TypeMeta
-	Meta  Meta   `json:"metadata"`
-	Rules []Rule `json:"rules"`
-}
-
-type Rule struct {
-	APIGroups []string `json:"apiGroups"`
-	Resources []string `json:"resources"`
-	Verbs     []string `json:"verbs"`
-}
-
-type RoleBinding struct {
-	TypeMeta
-	Meta     Meta      `json:"metadata"`
-	RoleRef  RoleRef   `json:"roleRef"`
-	Subjects []Subject `json:"subjects"`
-}
-
-type RoleRef struct {
-	APIGroup string `json:"apiGroup"`
-	Kind     string `json:"kind"`
-	Name     string `json:"name"`
-}
-
-type Subject struct {
-	Kind      string `json:"kind"`
-	Name      string `json:"name"`
-	Namespace string `json:"namespace,omitempty"`
-}
-
-// Deployment runs the controller, the one thing Kubernetes may replace by itself.
-type Deployment struct {
-	TypeMeta
-	Meta Meta           `json:"metadata"`
-	Spec DeploymentSpec `json:"spec"`
-}
-
-type DeploymentSpec struct {
-	Replicas int32         `json:"replicas"`
-	Selector LabelSelector `json:"selector"`
-	Strategy Strategy      `json:"strategy"`
-	Template PodTemplate   `json:"template"`
-}
-
-type Strategy struct {
-	Type string `json:"type"`
-}
-
-type PodTemplate struct {
-	Meta Meta    `json:"metadata"`
-	Spec PodSpec `json:"spec"`
-}
-
 type Event struct {
 	TypeMeta
 	Meta           Meta      `json:"metadata"`
@@ -353,4 +300,59 @@ type ObjectRef struct {
 	Name       string `json:"name"`
 	Namespace  string `json:"namespace,omitempty"`
 	UID        string `json:"uid,omitempty"`
+}
+
+// Certificate is cert-manager's: it keeps SecretName holding a key and a certificate from IssuerRef, with the issuer's ca.crt.
+type Certificate struct {
+	TypeMeta
+	Meta   Meta              `json:"metadata"`
+	Spec   CertificateSpec   `json:"spec"`
+	Status CertificateStatus `json:"status,omitzero"`
+}
+
+type CertificateSpec struct {
+	SecretName     string                 `json:"secretName"`
+	SecretTemplate *SecretTemplate        `json:"secretTemplate,omitempty"`
+	IssuerRef      IssuerRef              `json:"issuerRef"`
+	CommonName     string                 `json:"commonName,omitempty"`
+	Subject        *CertificateSubject    `json:"subject,omitempty"`
+	DNSNames       []string               `json:"dnsNames,omitempty"`
+	Usages         []string               `json:"usages,omitempty"`
+	Duration       string                 `json:"duration,omitempty"`
+	RenewBefore    string                 `json:"renewBefore,omitempty"`
+	PrivateKey     *CertificatePrivateKey `json:"privateKey,omitempty"`
+}
+
+type CertificateSubject struct {
+	Organizations       []string `json:"organizations,omitempty"`
+	OrganizationalUnits []string `json:"organizationalUnits,omitempty"`
+}
+
+// SecretTemplate is the labels and annotations cert-manager puts on the Secret it keeps.
+type SecretTemplate struct {
+	Labels      Labels            `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
+
+type IssuerRef struct {
+	Name  string `json:"name"`
+	Kind  string `json:"kind,omitempty"`
+	Group string `json:"group,omitempty"`
+}
+
+type CertificatePrivateKey struct {
+	Algorithm      string `json:"algorithm,omitempty"`
+	Size           int    `json:"size,omitempty"`
+	RotationPolicy string `json:"rotationPolicy,omitempty"`
+}
+
+type CertificateStatus struct {
+	Conditions []CertificateCondition `json:"conditions,omitempty"`
+}
+
+type CertificateCondition struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
 }

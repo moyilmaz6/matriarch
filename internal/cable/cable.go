@@ -20,7 +20,7 @@ type Config struct {
 	Data        string
 	Credentials func() s3.Credentials
 	Keys        func() (seal.Keys, error)
-	Roots       *x509.CertPool
+	Roots       func() *x509.CertPool
 	Self        cluster.MemberID
 	Identity    func(ctx context.Context, id cluster.ClusterID) (cluster.Identity, error)
 	Founded     func(ctx context.Context, id cluster.ClusterID) (cluster.Founded, error)
@@ -115,7 +115,7 @@ func (c *Cable) store(store string) (*seal.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return seal.New(s3.New(p, c.cfg.Credentials, c.cfg.Roots), c.cfg.Keys), nil
+	return seal.New(s3.New(p, c.cfg.Credentials, roots(c.cfg.Roots)), c.cfg.Keys), nil
 }
 
 // client is the client of a folder's place, <store>/<cluster id>: every key is inside the folder, and sealed by its name in the store.
@@ -166,3 +166,11 @@ func unopened(err error) bool {
 }
 
 func moment(t time.Time) cluster.Moment { return cluster.Moment(t.UnixMicro()) }
+
+// roots is the pool an https store is checked against now: nil, the binary's own, when none is given.
+func roots(of func() *x509.CertPool) *x509.CertPool {
+	if of == nil {
+		return nil
+	}
+	return of()
+}

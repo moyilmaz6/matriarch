@@ -9,7 +9,7 @@ import (
 
 // TestParse exists because the agents act on the controller's word from the rendered file, and the split moved it out of the public type.
 func TestParse(t *testing.T) {
-	data := []byte(`{"name":"db","archive":{"store":"http://s3.test/bucket","key":"k"},"members":"db-members","change":{"follows":"db-2"}}`)
+	data := []byte(`{"name":"db","archive":{"store":"http://s3.test/bucket","key":"k"},"app":{"passwordSecret":"p"},"certificates":{"issuer":{"name":"i"}},"members":"db-members","change":{"follows":"db-2"}}`)
 	r, err := Parse(data)
 	if err != nil {
 		t.Fatal(err)

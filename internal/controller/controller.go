@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/endpoint"
-	"github.com/moyilmaz6/matriarch/internal/authority"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/housekeeping"
@@ -39,7 +37,7 @@ type Members interface {
 	Ask(ctx context.Context, to []string, message cluster.Message) []cluster.Answer
 }
 
-// Kubernetes is every call the controller makes to its namespace; kube.Client satisfies it.
+// Kubernetes is every call the controller makes to its database's namespace; kube.Client satisfies it.
 type Kubernetes interface {
 	ListPods(ctx context.Context, selector kube.Labels) ([]kube.Pod, error)
 	CreatePod(ctx context.Context, pod kube.Pod) error
@@ -68,6 +66,12 @@ type Kubernetes interface {
 	CreateBudget(ctx context.Context, budget kube.PodDisruptionBudget) error
 	UpdateBudget(ctx context.Context, budget kube.PodDisruptionBudget) error
 	CreateEvent(ctx context.Context, event kube.Event) error
+	GetCertificate(ctx context.Context, name string) (kube.Certificate, error)
+	CreateCertificate(ctx context.Context, certificate kube.Certificate) error
+	UpdateCertificate(ctx context.Context, certificate kube.Certificate) error
+	DeleteCertificate(ctx context.Context, name string) error
+	ListMeta(ctx context.Context, r kube.Resource, selector kube.Labels) ([]kube.Meta, error)
+	SetOwners(ctx context.Context, r kube.Resource, read kube.Meta, owners []kube.OwnerReference) error
 }
 
 type Place interface {
@@ -90,12 +94,6 @@ type Place interface {
 	Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error)
 	// Claimed reads the founding claim under mark; zero while none is there.
 	Claimed(ctx context.Context, mark string) (cluster.Identity, error)
-	// CertificatesAsked is every replica install's request for its read replicas' certificate under the endpoint, by the install's name.
-	CertificatesAsked(ctx context.Context, endpoint string) (map[string]cluster.CertificateRequest, error)
-	// Certificate reads the answer to a replica install's request; zero while none is there.
-	Certificate(ctx context.Context, endpoint, install string) (cluster.CertificateAnswer, error)
-	AskCertificate(ctx context.Context, endpoint, install string, r cluster.CertificateRequest) error
-	GiveCertificate(ctx context.Context, endpoint, install string, a cluster.CertificateAnswer) error
 }
 
 type Cable interface {
@@ -104,6 +102,7 @@ type Cable interface {
 	DeleteFolders(ctx context.Context, stopped map[cluster.ClusterID]cluster.Moment) error
 	Reseal(ctx context.Context) error
 	OldKeys(ctx context.Context) (first string, old []string, err error)
+	Sealing() (first string, with []string, err error)
 }
 
 type badDay struct {
@@ -123,7 +122,7 @@ type exit struct {
 	why    string
 }
 
-// Desired is where the controller reads the config handed over every round, as its file holds it.
+// Desired is where the controller reads the config handed over every round: the Postgres object's spec, rendered.
 type Desired interface {
 	Config(ctx context.Context) ([]byte, error)
 }
@@ -136,7 +135,6 @@ type Cluster struct {
 	kube    Kubernetes
 	places  Place
 	cable   Cable
-	keeper  *authority.Keeper
 	log     *slog.Logger
 	logged  map[string]string
 	seen    seen
@@ -149,8 +147,8 @@ type Cluster struct {
 	// counted is how the way back's count of the commits it gave up stands, as the last round saw its pod; given is its answer, kept once read, for the folder it counted.
 	counted string
 	given   map[cluster.ClusterID]cluster.GivenUp
-	// named is the config's name: every event of the config's clusters is about its ConfigMap.
-	named string
+	// owner is the Postgres object: every event of the config's clusters is about it.
+	owner kube.ObjectRef
 }
 
 type disk struct {
@@ -160,23 +158,19 @@ type disk struct {
 
 // seen is what the round's observe read, kept for act.
 type seen struct {
-	cfg           rendered.Config
-	authority     authority.Authority
-	haveAuthority bool
-	ca            []byte
-	// endpointCA is the authority certificate the application verifies the endpoint against: the install's own, or for a replica install the home's, from the answer to its request kept in its replica key's Secret.
-	endpointCA                 []byte
-	authoritySecret, appSecret kube.Secret
-	// replicaKey is a replica install's Secret of its replica key and the certificate given for it; certificates the replica certificates' requests and answers as the round found them read.
-	replicaKey     kube.Secret
-	certificates   certificates
-	holders        [housekeeping.Slots]kube.Secret
-	replicaHolders [cluster.MaxReplicas]kube.Secret
-	pods           [housekeeping.Slots]kube.Pod
-	replicaPods    [cluster.MaxReplicas]kube.Pod
-	claims         [housekeeping.Slots]kube.Claim
-	replicaClaims  [cluster.MaxReplicas]kube.Claim
-	strays         map[string]kube.Claim
+	cfg rendered.Config
+	// endpointCA is the authority certificate the application verifies the endpoint against: a member's Secret's, in a replica install its read replicas' Secret's.
+	endpointCA []byte
+	appSecret  kube.Secret
+	// password is the admin password in the config's Secret, empty when it cannot be used.
+	password string
+	// holdings are the round's holders' Certificates and Secrets, by the Certificate's name.
+	holdings      map[string]holding
+	pods          [housekeeping.Slots]kube.Pod
+	replicaPods   [cluster.MaxReplicas]kube.Pod
+	claims        [housekeeping.Slots]kube.Claim
+	replicaClaims [cluster.MaxReplicas]kube.Claim
+	strays        map[string]kube.Claim
 	// disks is every member claim; slot is -1 for one kept outside every slot.
 	disks    []disk
 	cutOff   map[string]bool
@@ -230,18 +224,6 @@ type watch struct {
 	err         error
 	// scratchSeen is the last round that saw the scratch proof's pod or claim; a proof is due again only on a place read begun after it.
 	scratchSeen time.Time
-	// certReading is whether a reading of the replica certificates runs, certBegan when the last began, and certs and certErr what it found.
-	certReading bool
-	certBegan   time.Time
-	certs       certificates
-	certErr     error
-}
-
-// certificates is the replica certificates' requests and answers as the store was last read: at home every replica install's under the endpoint, in a replica install its own, by the install's name; ok is false until a reading succeeded.
-type certificates struct {
-	ok    bool
-	asked map[string]cluster.CertificateRequest
-	given map[string]cluster.CertificateAnswer
 }
 
 // asked is one round's answers, the Standing of every slot that has a pod, nil for a silent one, and how many rounds had begun to act before they were asked.
@@ -258,8 +240,8 @@ type placeRead struct {
 	withSources bool
 }
 
-func newCluster(cfg rendered.Config, members Members, kube Kubernetes, places Place, cable Cable, keeper *authority.Keeper, probes *probes, log *slog.Logger) *Cluster {
-	c := &Cluster{cfg: cfg, members: members, kube: kube, places: places, cable: cable, keeper: keeper, probes: probes, named: cfg.Name, log: log.With("component", "controller", "cluster", cfg.Name)}
+func newCluster(cfg rendered.Config, members Members, kube Kubernetes, places Place, cable Cable, probes *probes, log *slog.Logger) *Cluster {
+	c := &Cluster{cfg: cfg, members: members, kube: kube, places: places, cable: cable, probes: probes, log: log.With("component", "controller", "cluster", cfg.Name)}
 	c.now.Store(&cfg)
 	return c
 }
@@ -282,7 +264,6 @@ const roundDeadline = 4
 func (c *Cluster) round(ctx context.Context, desired rendered.Config) error {
 	c.now.Store(&desired)
 	defer c.readPlace(ctx)
-	defer c.readCertificates(ctx)
 	c.logDelete()
 	roundCtx, cancel := context.WithTimeout(ctx, roundDeadline*c.timers().Round)
 	defer cancel()
@@ -1158,7 +1139,7 @@ func (c *Cluster) readPlace(ctx context.Context) {
 	}()
 }
 
-// deleteFromStore is the one deletion in flight, off the round: what the cluster's own folder no longer needs, then every stopped folder whose keep has run out but its own and the one a cluster built from it is founded from. After it, while the key file holds more than one key, the markers and history files are sealed again under the first and the keys no object needs any more are read. A failure, a round that acted since the answers, or another live folder in the store, whose cluster's writes this controller never hears of, leaves no key free.
+// deleteFromStore is the one deletion in flight, off the round: what the cluster's own folder no longer needs, then every stopped folder whose keep has run out but its own and the one a cluster built from it is founded from. After it, while the key file holds more than one key and every standing agent answered that it seals with the first, the markers, history files, fences and first segments are sealed again under it and the keys no object needs any more are read. A failure, a round that acted since the answers, or another live folder in the store, whose cluster's writes this controller never hears of, leaves no key free.
 func (c *Cluster) deleteFromStore(ctx context.Context, own, keeps cluster.ClusterID) {
 	err := c.cable.Delete(ctx)
 	live, stopped, foldersErr := c.places.Folders(ctx)
@@ -1184,14 +1165,21 @@ func (c *Cluster) deleteFromStore(ctx context.Context, own, keeps cluster.Cluste
 }
 
 func (c *Cluster) reseal(ctx context.Context, answers *asked) ([]string, error) {
+	if answers == nil {
+		return nil, nil
+	}
+	first, _, err := c.cable.Sealing()
+	if err != nil {
+		return nil, err
+	}
+	if !allSealWith(first, answers.standing) {
+		return nil, nil
+	}
 	if err := c.places.Reseal(ctx); err != nil {
 		return nil, err
 	}
 	if err := c.cable.Reseal(ctx); err != nil {
 		return nil, err
-	}
-	if answers == nil {
-		return nil, nil
 	}
 	first, unused, err := c.cable.OldKeys(ctx)
 	if err != nil {
@@ -1202,12 +1190,17 @@ func (c *Cluster) reseal(ctx context.Context, answers *asked) ([]string, error) 
 
 // freeKeys are the unused keys of a listing taken after the answers that no agent may still seal with: every agent answered with the listing's first key, and none holds the key in a write in flight.
 func freeKeys(first string, unused []string, standing []*cluster.StatusAnswer) []string {
-	if slices.ContainsFunc(standing, func(a *cluster.StatusAnswer) bool { return a == nil || a.FirstKey != first }) {
+	if !allSealWith(first, standing) {
 		return nil
 	}
 	return slices.DeleteFunc(slices.Clone(unused), func(id string) bool {
 		return slices.ContainsFunc(standing, func(a *cluster.StatusAnswer) bool { return slices.Contains(a.SealingWith, id) })
 	})
+}
+
+// allSealWith is whether every standing agent answered, with first as its first key: each opens it.
+func allSealWith(first string, standing []*cluster.StatusAnswer) bool {
+	return !slices.ContainsFunc(standing, func(a *cluster.StatusAnswer) bool { return a == nil || a.FirstKey != first })
 }
 
 // standing is the answer of every slot that has a pod, nil for a silent one.
@@ -1251,7 +1244,7 @@ func (c *Cluster) getSecret(ctx context.Context, name string) (secret kube.Secre
 	return secret, true, nil
 }
 
-// foundingMark is the config's founding mark while it asks for a founding, else empty; the authority's and the application's Secrets carry it in AnnotationFounding. A cluster the controller builds from the one that serves keeps the endpoint's Secrets: it has none.
+// foundingMark is the config's founding mark while it asks for a founding, else empty; the application's Secret carries it in AnnotationFounding. A cluster the controller builds from the one that serves keeps the endpoint's Secrets: it has none.
 func (c *Cluster) foundingMark() string {
 	cfg := c.seen.cfg
 	if cfg.Change.Built || !cfg.New && len(cfg.Recover.Lost) == 0 {
@@ -1277,205 +1270,6 @@ func judge(found bool, secret kube.Secret, mark string) housekeeping.Secret {
 		return housekeeping.Stale
 	}
 	return housekeeping.Made
-}
-
-// observeSecrets reads the install's own authority, the replica certificates, the application's Secret and each holder's, and keeps the controller's own certificate in the keeper.
-func (c *Cluster) observeSecrets(ctx context.Context, k *housekeeping.Knowledge) error {
-	mark, name, endpointName := c.foundingMark(), c.cfg.Name, c.cfg.EndpointName()
-	if c.claimRuns() {
-		mark = ""
-	}
-	now := time.Now()
-	c.watch.mu.Lock()
-	certificates, certErr := c.watch.certs, c.watch.certErr
-	c.watch.mu.Unlock()
-	c.seen.certificates = certificates
-	if certErr != nil {
-		c.logOnce("certificates", certErr.Error(), func() { c.log.Warn("the replica certificates in the store are not read", "err", certErr) })
-	}
-	authorityName := OwnAuthority(c.cfg.Config)
-	secret, found, err := c.secret(ctx, k, authorityName)
-	if err != nil {
-		return err
-	}
-	c.seen.authoritySecret = secret
-	k.Shared.Authority = judge(found, secret, mark)
-	k.Shared.Brought = c.seen.cfg.App.PasswordSecret != ""
-	if found {
-		if c.seen.authority, err = authority.Load(secret.Data[endpoint.KeyAuthorityCert], secret.Data[KeyAuthorityKey]); err != nil {
-			return fmt.Errorf("the authority in secret %s cannot be loaded: %w", authorityName, err)
-		}
-		if c.seen.ca, _, err = c.seen.authority.PEM(); err != nil {
-			return fmt.Errorf("the authority in secret %s: %w", authorityName, err)
-		}
-		c.seen.haveAuthority = true
-		if !c.cfg.Replicas() {
-			c.seen.endpointCA = c.seen.ca
-		}
-	}
-	if c.cfg.Replicas() {
-		if err := c.observeReplicaKey(ctx, k, now); err != nil {
-			return err
-		}
-	}
-	secret, found, err = c.secret(ctx, k, endpoint.AppSecret(endpointName))
-	if err != nil {
-		return err
-	}
-	c.seen.appSecret = secret
-	k.Shared.App = judge(found, secret, mark)
-	if k.Shared.App == housekeeping.Made && c.seen.endpointCA != nil {
-		write, read := ConnectionStrings(c.seen.cfg.Config, string(secret.Data[endpoint.KeyPassword]))
-		behind := !bytes.Equal(secret.Data[endpoint.KeyAuthorityCert], c.seen.endpointCA) || string(secret.Data[endpoint.KeyURI]) != write || string(secret.Data[endpoint.KeyReadURI]) != read
-		if brought := c.seen.cfg.App.PasswordSecret; brought != "" && !behind {
-			other, found, err := c.getSecret(ctx, brought)
-			if err != nil {
-				return err
-			}
-			behind = found && !bytes.Equal(other.Data[endpoint.KeyPassword], secret.Data[endpoint.KeyPassword])
-		}
-		if behind {
-			k.Shared.App = housekeeping.Behind
-		}
-	}
-	if !c.seen.haveAuthority {
-		return nil
-	}
-	if !c.cfg.Replicas() {
-		k.Shared.ReplicaCertificates = len(c.unsigned(now)) == 0
-	}
-	for i := range k.Slots {
-		if k.Slots[i].Disk == "" && !k.Slots[i].Pod.Exists {
-			continue
-		}
-		secret, found, err := c.secret(ctx, k, HolderSecret(name, SlotHost(i)))
-		if err != nil {
-			return err
-		}
-		c.seen.holders[i] = secret
-		k.Slots[i].Due = c.due(found, secret, SlotHolder(c.cfg.Config, i), now)
-	}
-	for i := range k.ReplicaSlots {
-		if k.ReplicaSlots[i].Disk == "" && !k.ReplicaSlots[i].Pod.Exists {
-			continue
-		}
-		secret, found, err := c.secret(ctx, k, HolderSecret(name, ReplicaHost(i)))
-		if err != nil {
-			return err
-		}
-		c.seen.replicaHolders[i] = secret
-		k.ReplicaSlots[i].Due = c.due(found, secret, ReplicaHolder(c.cfg.Config, i), now)
-	}
-	return c.keepOwnCertificate(now)
-}
-
-// due is whether a holder's certificate must be issued: missing, nearly expired, for another holder or from another authority.
-func (c *Cluster) due(found bool, secret kube.Secret, holder authority.Holder, now time.Time) bool {
-	return !found || c.seen.authority.Due(secret.Data[KeyCert], authority.PublicKey(secret.Data[KeyKey]), holder, now) || !bytes.Equal(secret.Data[endpoint.KeyAuthorityCert], c.seen.ca)
-}
-
-// observeReplicaKey reads a replica install's Secret of its replica key against its request and the answer in the store as last read; with no reading, its request counts as made.
-func (c *Cluster) observeReplicaKey(ctx context.Context, k *housekeeping.Knowledge, now time.Time) error {
-	name := c.cfg.Name
-	secret, found, err := c.secret(ctx, k, ReplicaKeySecret(name))
-	if err != nil {
-		return err
-	}
-	c.seen.replicaKey = secret
-	read := c.seen.certificates
-	public := authority.PublicKey(secret.Data[KeyKey])
-	if public == nil {
-		return nil
-	}
-	asked, err := authority.PublicPEM(public)
-	if err != nil {
-		return err
-	}
-	answer := read.given[name]
-	k.Shared.ReplicaAsked = !read.ok || bytes.Equal(read.asked[name].Key, asked)
-	k.Shared.ReplicaAnswered = read.ok && !authority.DueBy(answer.Authority, answer.Cert, public, ReplicaCertificateHolder(c.cfg.EndpointName()), now) &&
-		(!bytes.Equal(answer.Cert, secret.Data[KeyCert]) || !bytes.Equal(answer.Authority, secret.Data[endpoint.KeyAuthorityCert]))
-	k.Shared.ReplicaHeld = found && len(secret.Data[KeyCert]) > 0 && len(secret.Data[endpoint.KeyAuthorityCert]) > 0
-	if k.Shared.ReplicaHeld {
-		c.seen.endpointCA = secret.Data[endpoint.KeyAuthorityCert]
-	}
-	return nil
-}
-
-// unsigned is every replica install whose request, as the store was last read, has no answer signed by the authority for the key it asked with and not due; a request whose key cannot be read is said once and left.
-func (c *Cluster) unsigned(now time.Time) []string {
-	holder := ReplicaCertificateHolder(c.cfg.EndpointName())
-	var due []string
-	for install, asked := range c.seen.certificates.asked {
-		public := authority.ParsePublic(asked.Key)
-		if public == nil {
-			c.logOnce("request "+install, "unreadable", func() {
-				c.log.Warn("a replica install's request for its certificate holds no public key and is not signed", "install", install)
-			})
-			continue
-		}
-		given := c.seen.certificates.given[install]
-		if c.seen.authority.Due(given.Cert, public, holder, now) || !bytes.Equal(given.Authority, c.seen.ca) {
-			due = append(due, install)
-		}
-	}
-	slices.Sort(due)
-	return due
-}
-
-// readCertificates reads the replica certificates' requests and answers off the round, one reading at a time and at most one a placeWait, by the cluster that serves: at home every replica install's under the endpoint, in a replica install its own.
-func (c *Cluster) readCertificates(ctx context.Context) {
-	w := &c.watch
-	w.mu.Lock()
-	if !c.part.serving || w.certReading || time.Since(w.certBegan) < c.timers().PlaceWait {
-		w.mu.Unlock()
-		return
-	}
-	w.certReading, w.certBegan = true, time.Now()
-	w.mu.Unlock()
-	endpoint, install, own, wait := c.cfg.EndpointName(), c.cfg.Name, c.cfg.Replicas(), c.timers().PlaceWait
-	go func() {
-		ctx, cancel := context.WithTimeout(ctx, wait)
-		defer cancel()
-		read := certificates{given: map[string]cluster.CertificateAnswer{}}
-		var err error
-		read.asked, err = c.places.CertificatesAsked(ctx, endpoint)
-		if own && err == nil {
-			mine, asked := read.asked[install]
-			read.asked = map[string]cluster.CertificateRequest{}
-			if asked {
-				read.asked[install] = mine
-			}
-		}
-		for name := range read.asked {
-			if err == nil {
-				read.given[name], err = c.places.Certificate(ctx, endpoint, name)
-			}
-		}
-		read.ok = err == nil
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		w.certReading, w.certErr = false, err
-		if err == nil {
-			w.certs = read
-		}
-	}()
-}
-
-// keepOwnCertificate issues the controller's certificate in memory, by the cluster that serves, when it has none or its own is due; it has no Secret.
-func (c *Cluster) keepOwnCertificate(now time.Time) error {
-	if c.keeper == nil || !c.part.serving {
-		return nil
-	}
-	holder := authority.Holder{Name: ControllerHolder}
-	if current, ok := c.keeper.Current(); ok && !c.seen.authority.Due(current.Cert, authority.PublicKey(current.Key), holder, now) {
-		return nil
-	}
-	issued, err := c.seen.authority.Issue(holder, now)
-	if err != nil {
-		return fmt.Errorf("issue the controller's certificate: %w", err)
-	}
-	return c.keeper.Keep(issued)
 }
 
 // observeEndpoint is Elsewhere as soon as one of the endpoint's names is not an alias of this cluster's own, else Here when none is missing; a replica install's write name that points at another name than the config's home write name counts as missing.
@@ -1549,16 +1343,10 @@ func (c *Cluster) act(ctx context.Context, k housekeeping.Knowledge, change hous
 		err = c.createShared(ctx)
 	case housekeeping.PointEndpoint:
 		err = c.pointEndpoint(ctx)
-	case housekeeping.MakeAuthority:
-		err = c.makeAuthority(ctx)
 	case housekeeping.MakeApp:
-		err = c.makeApp(ctx, k)
-	case housekeeping.SignReplicaCertificates:
-		err = c.signReplicaCertificates(ctx)
-	case housekeeping.AskReplicaCertificate:
-		err = c.askReplicaCertificate(ctx)
-	case housekeeping.KeepReplicaCertificate:
-		err = c.keepReplicaCertificate(ctx)
+		err = c.makeApp(ctx)
+	case housekeeping.IssueReplicaCertificate:
+		err = c.certify(ctx, ReplicaKeySecret(c.cfg.Name))
 	case housekeeping.Issue:
 		err = c.issue(ctx, change)
 	case housekeeping.SetLeaving:
@@ -1784,136 +1572,6 @@ func (c *Cluster) put(ctx context.Context, name string, labels kube.Labels, exis
 	}
 	secret.Meta.ResourceVersion = existing.Meta.ResourceVersion
 	return c.kube.UpdateSecret(ctx, secret)
-}
-
-func (c *Cluster) makeAuthority(ctx context.Context) error {
-	made, err := authority.New(c.cfg.EndpointName(), time.Now())
-	if err != nil {
-		return err
-	}
-	cert, key, err := made.PEM()
-	if err != nil {
-		return err
-	}
-	data := map[string][]byte{endpoint.KeyAuthorityCert: cert, KeyAuthorityKey: key}
-	labels := c.endpointLabels()
-	if c.cfg.Replicas() {
-		labels = c.clusterLabels()
-	}
-	return c.put(ctx, OwnAuthority(c.cfg.Config), labels, c.seen.authoritySecret, data, c.foundingMark())
-}
-
-// makeApp writes the application's Secret with the password it should hold: the brought one, else the one it has when only its certificate is behind, else a new one, which a replica install never makes.
-func (c *Cluster) makeApp(ctx context.Context, k housekeeping.Knowledge) error {
-	if c.seen.endpointCA == nil {
-		return errors.New("the application's secret waits for the authority")
-	}
-	password, err := c.appPassword(ctx, k)
-	if err != nil {
-		return err
-	}
-	write, read := ConnectionStrings(c.seen.cfg.Config, password)
-	data := map[string][]byte{
-		endpoint.KeyURI: []byte(write), endpoint.KeyReadURI: []byte(read),
-		endpoint.KeyUsername: []byte(cluster.AdminUser), endpoint.KeyDatabase: []byte(cluster.AdminDatabase), endpoint.KeyPassword: []byte(password),
-		endpoint.KeyAuthorityCert: c.seen.endpointCA,
-	}
-	return c.put(ctx, endpoint.AppSecret(c.cfg.EndpointName()), c.endpointLabels(), c.seen.appSecret, data, c.foundingMark())
-}
-
-func (c *Cluster) appPassword(ctx context.Context, k housekeeping.Knowledge) (string, error) {
-	if name := c.seen.cfg.App.PasswordSecret; name != "" {
-		brought, found, err := c.getSecret(ctx, name)
-		if err != nil {
-			return "", err
-		}
-		if !found || len(brought.Data[endpoint.KeyPassword]) == 0 {
-			return "", fmt.Errorf("the application's password secret %s has no %s", name, endpoint.KeyPassword)
-		}
-		return string(brought.Data[endpoint.KeyPassword]), nil
-	}
-	if own := c.seen.appSecret.Data[endpoint.KeyPassword]; k.Shared.App == housekeeping.Behind && len(own) > 0 {
-		return string(own), nil
-	}
-	if c.cfg.Replicas() {
-		return "", errors.New("a replica install makes no password: copy the home endpoint's application Secret here, or name its password in app.passwordSecret")
-	}
-	random := make([]byte, 32)
-	if _, err := rand.Read(random); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(random), nil
-}
-
-// signReplicaCertificates signs, for each replica install whose request has no answer as it should be, the key it asked with, and puts the answer beside the request.
-func (c *Cluster) signReplicaCertificates(ctx context.Context) error {
-	now, endpoint := time.Now(), c.cfg.EndpointName()
-	for _, install := range c.unsigned(now) {
-		cert, err := c.seen.authority.Sign(ReplicaCertificateHolder(endpoint), authority.ParsePublic(c.seen.certificates.asked[install].Key), now)
-		if err != nil {
-			return err
-		}
-		answer := cluster.CertificateAnswer{Cert: cert, Authority: c.seen.ca}
-		if err := c.places.GiveCertificate(ctx, endpoint, install, answer); err != nil {
-			return fmt.Errorf("give the read replicas' certificate of %s: %w", install, err)
-		}
-		c.watch.mu.Lock()
-		if c.watch.certs.given != nil {
-			c.watch.certs.given[install] = answer
-		}
-		c.watch.mu.Unlock()
-	}
-	return nil
-}
-
-// askReplicaCertificate makes the replica install's key once, into its Secret, and writes the request for its certificate, the key's public half, into the store.
-func (c *Cluster) askReplicaCertificate(ctx context.Context) error {
-	secret := c.seen.replicaKey
-	keyPEM := secret.Data[KeyKey]
-	if authority.PublicKey(keyPEM) == nil {
-		made, err := authority.NewKey()
-		if err != nil {
-			return err
-		}
-		if err := c.put(ctx, ReplicaKeySecret(c.cfg.Name), c.clusterLabels(), secret, map[string][]byte{KeyKey: made}, ""); err != nil {
-			return err
-		}
-		keyPEM = made
-	}
-	public, err := authority.PublicPEM(authority.PublicKey(keyPEM))
-	if err != nil {
-		return err
-	}
-	request := cluster.CertificateRequest{Key: public}
-	if err := c.places.AskCertificate(ctx, c.cfg.EndpointName(), c.cfg.Name, request); err != nil {
-		return fmt.Errorf("ask for the read replicas' certificate: %w", err)
-	}
-	c.watch.mu.Lock()
-	if c.watch.certs.asked != nil {
-		c.watch.certs.asked[c.cfg.Name] = request
-	}
-	c.watch.mu.Unlock()
-	return nil
-}
-
-// keepReplicaCertificate copies the store's answer into the replica install's Secret, beside its key, where the replicas read it.
-func (c *Cluster) keepReplicaCertificate(ctx context.Context) error {
-	secret, answer := c.seen.replicaKey, c.seen.certificates.given[c.cfg.Name]
-	data := map[string][]byte{KeyKey: secret.Data[KeyKey], KeyCert: answer.Cert, endpoint.KeyAuthorityCert: answer.Authority}
-	return c.put(ctx, ReplicaKeySecret(c.cfg.Name), c.clusterLabels(), secret, data, "")
-}
-
-func (c *Cluster) issue(ctx context.Context, change housekeeping.Issue) error {
-	holder, existing := SlotHolder(c.cfg.Config, change.Slot), c.seen.holders[change.Slot]
-	if change.Replica {
-		holder, existing = ReplicaHolder(c.cfg.Config, change.Slot), c.seen.replicaHolders[change.Slot]
-	}
-	issued, err := c.seen.authority.Issue(holder, time.Now())
-	if err != nil {
-		return err
-	}
-	data := map[string][]byte{KeyCert: issued.Cert, KeyKey: issued.Key, endpoint.KeyAuthorityCert: issued.Authority}
-	return c.put(ctx, HolderSecret(c.cfg.Name, holder.Name), c.clusterLabels(), existing, data, "")
 }
 
 // setLeaving labels the claim and then the pod, which may not exist; taking the mark off does the reverse, so a crash between leaves the claim's mark, which the next round settles.

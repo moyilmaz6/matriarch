@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/s3"
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
@@ -69,7 +70,7 @@ func (c *Cable) file(ctx context.Context, client *seal.Store, key string, plain 
 	return putOnce(ctx, pinned, key, plain, true)
 }
 
-// Reseal writes every history file and fence the store holds, in every folder, again under the key that seals now; while the key file holds one key it does nothing. Only the controller runs it.
+// Reseal writes every history file, fence, and piece and seal of a history's first segment the store holds, in every folder, again under the key that seals now, their content unchanged; while the key file holds one key it does nothing. Only the controller runs it.
 func (c *Cable) Reseal(ctx context.Context) error {
 	client, keys, err := c.rotating()
 	if err != nil || len(keys.IDs()) < 2 {
@@ -79,9 +80,22 @@ func (c *Cable) Reseal(ctx context.Context) error {
 	if err != nil {
 		return failed(fmt.Errorf("list %s: %w", c.cfg.Store(), err))
 	}
+	first := map[string]map[firstSegment]bool{}
 	for _, o := range objects {
-		_, _, history := historyOf(inFolder(o.Key))
-		if !history && !isFence(s3.Object{Key: inFolder(o.Key), Size: o.Size}) {
+		folder, name, _ := strings.Cut(o.Key, "/")
+		if fork, _, ok := historyOf(name); ok {
+			if first[folder] == nil {
+				first[folder] = map[firstSegment]bool{}
+			}
+			first[folder][firstSegment{fork.Number, segmentFile(fork.Number, segmentStart(fork.At), cluster.SegmentSize)}] = true
+		}
+	}
+	for _, o := range objects {
+		folder, name, _ := strings.Cut(o.Key, "/")
+		_, _, history := historyOf(name)
+		p, piece := pieceOf(name)
+		kept := piece && first[folder][firstSegment{p.Number, p.Segment}]
+		if !history && !kept && !isFence(s3.Object{Key: name, Size: o.Size}) {
 			continue
 		}
 		resealed, err := client.Reseal(ctx, o.Key)
