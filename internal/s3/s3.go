@@ -3,7 +3,6 @@ package s3
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -19,9 +18,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 )
 
-// A 404 is ErrNotFound, a 412 ErrExists, and a failed connection or a 409 or 5xx that persists ErrUnreachable; any other refusal carries its status and code.
+// A 404 is ErrNotFound, a 412 ErrExists, and a failed connection, a 409 or 5xx, or credentials that cannot be had, once it persists, ErrUnreachable; any other refusal carries its status and code.
 var (
 	ErrNotFound    = errors.New("no such object")
 	ErrExists      = errors.New("object already exists")
@@ -76,12 +78,6 @@ func (p Place) String() string {
 	return s
 }
 
-type Credentials struct {
-	AccessKey    string
-	SecretKey    string
-	SessionToken string
-}
-
 // Condition says whether a write may replace an object: IfAbsent sends If-None-Match: *, IfMatch sends If-Match with the object's ETag.
 type Condition struct{ ifNoneMatch, ifMatch string }
 
@@ -95,13 +91,13 @@ func IfMatch(etag string) Condition { return Condition{ifMatch: etag} }
 // Client signs every request with AWS Signature Version 4. Keys are relative to the place's prefix.
 type Client struct {
 	place    Place
-	creds    func() Credentials
+	creds    aws.CredentialsProvider
 	http     *http.Client
 	attempts int
 }
 
-// New takes creds as a function so a rotated credential is used by the next request; an https store is checked against roots, or against the roots the binary carries when roots is nil.
-func New(place Place, creds func() Credentials, roots *x509.CertPool) *Client {
+// New asks creds at each attempt, so a rotated credential is used by the next request; an https store is checked against roots, or against the roots the binary carries when roots is nil.
+func New(place Place, creds aws.CredentialsProvider, roots *x509.CertPool) *Client {
 	if place.Region == "" {
 		place.Region = defaultRegion
 	}
@@ -430,6 +426,14 @@ func (c *Client) do(ctx context.Context, method, path string, query map[string]s
 			case <-time.After(retryPause << (attempt - 1)):
 			}
 		}
+		creds, err := c.creds.Retrieve(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			last = fmt.Errorf("credentials: %w", err)
+			continue
+		}
 		req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
@@ -437,7 +441,9 @@ func (c *Client) do(ctx context.Context, method, path string, query map[string]s
 		for name, values := range header {
 			req.Header[name] = values
 		}
-		sign(req, c.creds(), c.place.Region, payloadHash, time.Now())
+		if err := sign(ctx, req, creds, c.place.Region, payloadHash, time.Now()); err != nil {
+			return nil, err
+		}
 		resp, err := c.http.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -480,12 +486,6 @@ func hashHex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func mac(key []byte, data string) []byte {
-	h := hmac.New(sha256.New, key)
-	h.Write([]byte(data))
-	return h.Sum(nil)
-}
-
 func encode(s string, path bool) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
@@ -509,32 +509,9 @@ func canonicalQuery(query map[string]string) string {
 	return strings.Join(pairs, "&")
 }
 
-func sign(req *http.Request, creds Credentials, region, payloadHash string, now time.Time) {
-	now = now.UTC()
-	day, stamp := now.Format("20060102"), now.Format("20060102T150405Z")
-	req.Header.Set("X-Amz-Date", stamp)
+var signer = v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true })
+
+func sign(ctx context.Context, req *http.Request, creds aws.Credentials, region, payloadHash string, now time.Time) error {
 	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	if creds.SessionToken != "" {
-		req.Header.Set("X-Amz-Security-Token", creds.SessionToken)
-	}
-	headers := map[string]string{"host": req.URL.Host}
-	for name, values := range req.Header {
-		headers[strings.ToLower(name)] = strings.TrimSpace(strings.Join(values, ","))
-	}
-	names := make([]string, 0, len(headers))
-	for name := range headers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	var canonicalHeaders strings.Builder
-	for _, name := range names {
-		canonicalHeaders.WriteString(name + ":" + headers[name] + "\n")
-	}
-	signed := strings.Join(names, ";")
-	canonical := strings.Join([]string{req.Method, req.URL.EscapedPath(), req.URL.RawQuery, canonicalHeaders.String(), signed, payloadHash}, "\n")
-	scope := day + "/" + region + "/s3/aws4_request"
-	toSign := "AWS4-HMAC-SHA256\n" + stamp + "\n" + scope + "\n" + hashHex([]byte(canonical))
-	key := mac(mac(mac(mac([]byte("AWS4"+creds.SecretKey), day), region), "s3"), "aws4_request")
-	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s,SignedHeaders=%s,Signature=%s",
-		creds.AccessKey, scope, signed, hex.EncodeToString(mac(key, toSign))))
+	return signer.SignHTTP(ctx, creds, req, payloadHash, "s3", region, now)
 }

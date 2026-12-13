@@ -82,7 +82,7 @@ func instancePod(cfg config.Config, slot int, claim string, leaving, replica boo
 		command = append(command, flag(FlagReplicaCertificate), ReplicaCertificateDir)
 	}
 	spec := kube.PodSpec{
-		Hostname: host, Subdomain: subdomain,
+		Hostname: host, Subdomain: subdomain, ServiceAccountName: cfg.Kubernetes.ServiceAccountName,
 		AutomountServiceAccountToken: &no, EnableServiceLinks: &no, ShareProcessNamespace: &yes,
 		RestartPolicy: "Always", TerminationGracePeriodSeconds: &grace,
 		SecurityContext: restricted(PostgresUID),
@@ -225,6 +225,7 @@ func scratchPod(cfg config.Config, folder string) kube.Pod {
 		TypeMeta: kube.TypeMeta{APIVersion: "v1", Kind: "Pod"},
 		Meta:     kube.Meta{Name: ScratchPodName(cfg.Name), Namespace: cfg.Kubernetes.Namespace, Labels: labels},
 		Spec: kube.PodSpec{
+			ServiceAccountName:           cfg.Kubernetes.ServiceAccountName,
 			AutomountServiceAccountToken: &no, EnableServiceLinks: &no,
 			RestartPolicy:   "OnFailure",
 			SecurityContext: restricted(PostgresUID),

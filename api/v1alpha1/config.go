@@ -29,7 +29,7 @@ func (p Postgres) Config(image string) ([]byte, error) {
 		Timing:       timingJSON{PrimaryLost: s.Timing.PrimaryLost, ReplaceAfter: s.Timing.ReplaceAfter, RebuildEvery: s.Timing.RebuildEvery},
 		App:          appJSON{PasswordSecret: s.Password},
 		Certificates: certificatesJSON{Issuer: issuerJSON{Name: s.Issuer.Name, Kind: kind}},
-		Kubernetes:   kubernetesJSON{Namespace: p.Metadata.Namespace, Image: image, SpreadOver: s.SpreadOver},
+		Kubernetes:   kubernetesJSON{Namespace: p.Metadata.Namespace, Image: image, SpreadOver: s.SpreadOver, ServiceAccountName: s.ServiceAccountName},
 	}
 	return json.Marshal(c)
 }
@@ -107,7 +107,8 @@ type issuerJSON struct {
 }
 
 type kubernetesJSON struct {
-	Namespace  string `json:"namespace,omitempty"`
-	Image      string `json:"image,omitempty"`
-	SpreadOver string `json:"spreadOver,omitempty"`
+	Namespace          string `json:"namespace,omitempty"`
+	Image              string `json:"image,omitempty"`
+	SpreadOver         string `json:"spreadOver,omitempty"`
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 }

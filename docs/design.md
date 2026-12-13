@@ -288,6 +288,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - Without a usable password the application's Secret waits and the status says why. Every other change goes on.
 - Certificates and stored passwords are access, not truth. Lost certificates are issued again and no data is affected. Whoever can change the cluster's secrets in Kubernetes can get in, and so can whoever gets a certificate from the issuer naming a database's namespace and endpoint.
 - Every secret reaches a member as a mounted file, read when it is used. A container's start depends only on what is already on its machine.
+- The store's credentials are a mounted Secret, or the pod's own identity, its serviceAccountName.
 
 ## What you touch
 

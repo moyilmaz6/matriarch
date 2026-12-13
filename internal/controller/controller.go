@@ -399,6 +399,7 @@ func countPod(cfg config.Config, ask *counting) kube.Pod {
 		TypeMeta: kube.TypeMeta{APIVersion: "v1", Kind: "Pod"},
 		Meta:     kube.Meta{Name: CountPodName(cfg.Name), Namespace: cfg.Kubernetes.Namespace, Labels: labels},
 		Spec: kube.PodSpec{
+			ServiceAccountName:           cfg.Kubernetes.ServiceAccountName,
 			AutomountServiceAccountToken: &no, EnableServiceLinks: &no,
 			RestartPolicy:   "OnFailure",
 			SecurityContext: restricted(PostgresUID),

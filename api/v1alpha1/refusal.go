@@ -38,6 +38,7 @@ var specFields = strings.NewReplacer(
 	"certificates.issuer", "issuer",
 	"kubernetes.namespace", "metadata.namespace",
 	"kubernetes.spreadOver", "spreadOver",
+	"kubernetes.serviceAccountName", "serviceAccountName",
 	"kubernetes.image", "the operator's -image",
 )
 

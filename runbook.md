@@ -57,6 +57,8 @@ kubectl -n shop create secret generic orders-key --from-file=key=both.key --dry-
 
 New data is encrypted with the new key. Once nothing needs the old key, `status` lists it under `oldKeys`, and you can remove its line.
 
+**S3 access without keys.** Leave `backup.credentials` out and set `serviceAccountName` to a ServiceAccount with EKS Pod Identity (or IRSA). Give the operator's ServiceAccount `matriarch` the same access to the store. Without either, the store is reported unreachable.
+
 ## Restoring
 
 To restore into a new database, create a new `Postgres` object with `restore.from` set to the folder to restore, and optionally `restore.until` for a point in time:

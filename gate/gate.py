@@ -389,7 +389,7 @@ class Cluster:
         self.controller = ""
         self.key = key
         self.config = {"name": self.name, "members": self.name, "new": True, "instances": members,
-                       "archive": {"store": self.place, "key": "gate-key", **(archive or {})},
+                       "archive": {"store": self.place, "key": "gate-key", "credentials": "gate-s3", **(archive or {})},
                        "app": {"passwordSecret": PASSWORD_SECRET}, "certificates": {"issuer": {"name": ISSUER}}}
         self.write_config()
 
@@ -2272,7 +2272,7 @@ def add_replica(cluster):
     """A read replica of the cluster's endpoint in an install of its own, as another region runs it: its own container and config, a certificate named replica-0 of the install's own authority, and its Postgres's certificate of the cluster's authority, which may only serve, as cert-manager gives it from the home issuer; the write name is never reached here."""
     install = PREFIX + "eu"
     endpoint = cluster.config.get("endpoint", cluster.name)
-    config = {"name": install, "members": install, "archive": {"store": cluster.place, "key": "gate-key"},
+    config = {"name": install, "members": install, "archive": {"store": cluster.place, "key": "gate-key", "credentials": "gate-s3"},
               "app": {"passwordSecret": PASSWORD_SECRET}, "certificates": {"issuer": {"name": ISSUER}},
               "replica": {"endpoint": endpoint, "writeName": f"{endpoint}.home", "instances": 1}}
     r = Member(cluster)

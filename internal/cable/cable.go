@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/s3"
 	"github.com/moyilmaz6/matriarch/internal/seal"
@@ -18,7 +20,7 @@ type Config struct {
 	Store       func() string
 	Folder      func(ctx context.Context) (cluster.ClusterID, error)
 	Data        string
-	Credentials func() s3.Credentials
+	Credentials aws.CredentialsProvider
 	Keys        func() (seal.Keys, error)
 	Roots       func() *x509.CertPool
 	Self        cluster.MemberID
