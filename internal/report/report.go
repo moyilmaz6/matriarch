@@ -79,11 +79,12 @@ type Report struct {
 	Lowered  []string
 }
 
-// Round is what one controller round saw, from which Make forms the report; Place is the configured place as read recently, zero when not. Replicas is a replica install's round, which keeps no archive.
+// Round is what one controller round saw, from which Make forms the report; Place is the configured place as read recently, zero when not. Replicas is a replica install's round, which keeps no archive. Standbys is how many instances report a lag: every member but the primary, or every read replica.
 type Round struct {
 	At                            time.Time
 	Whole                         bool
 	Replicas                      bool
+	Standbys                      int
 	Doing, Why, Question, Refusal string
 	Config                        string
 	Settled                       bool
@@ -114,7 +115,7 @@ type Loss struct {
 // Make never answers healthy about something it has not measured recently, nor while the archive is not written and whole.
 func Make(r Round) Report {
 	rep := Report{At: r.At, Doing: r.Doing, Why: r.Why, Question: r.Question, Refusal: r.Refusal, Config: r.Config, Kept: r.Kept, Seated: r.Seated, Numbers: r.Numbers, Serves: r.Serves, Follows: r.Follows, Followers: r.Followers, OldKeys: r.OldKeys, Settings: r.Settings, Lowered: r.Lowered}
-	unknown := r.Numbers.unknown(r.At, r.Replicas)
+	unknown := r.Numbers.unknown(r.At, r.Replicas, r.Standbys)
 	var archive []string
 	if r.Shipping != "" {
 		archive = append(archive, "The primary does not ship its log: "+r.Shipping+".")
@@ -147,7 +148,7 @@ func Make(r Round) Report {
 	return rep
 }
 
-func (n Numbers) unknown(now time.Time, replicas bool) []string {
+func (n Numbers) unknown(now time.Time, replicas bool, standbys int) []string {
 	var names []string
 	for _, r := range []struct {
 		name    string
@@ -158,7 +159,7 @@ func (n Numbers) unknown(now time.Time, replicas bool) []string {
 		{"how far the archive is behind", n.ArchiveBehind.Known(now, Recent), true},
 		{"the last proven restore", n.ProvenRestore.Known(now, Recent), true},
 		{"the disks", n.DiskLeft.Known(now, Recent), false},
-		{"the lag of the instances", len(n.Lag) > 0, false},
+		{"the lag of the instances", len(n.Lag) >= standbys, false},
 	} {
 		if !r.known && !(replicas && r.archive) {
 			names = append(names, r.name)
