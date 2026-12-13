@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/s3"
 	"github.com/moyilmaz6/matriarch/internal/seal"
@@ -32,7 +34,7 @@ const (
 type Config struct {
 	Places      func() Places
 	Running     func() cluster.ClusterID
-	Credentials func() s3.Credentials
+	Credentials aws.CredentialsProvider
 	Keys        func() (seal.Keys, error)
 	Roots       func() *x509.CertPool
 	// Major is the Postgres major of the programs the agent runs, written into each founding it claims; zero where none is claimed.

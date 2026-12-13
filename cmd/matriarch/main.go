@@ -25,6 +25,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/endpoint"
 	"github.com/moyilmaz6/matriarch/internal/agent"
@@ -42,7 +45,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/postgres"
 	"github.com/moyilmaz6/matriarch/internal/rendered"
 	"github.com/moyilmaz6/matriarch/internal/replica"
-	"github.com/moyilmaz6/matriarch/internal/s3"
 	"github.com/moyilmaz6/matriarch/internal/seal"
 	"github.com/moyilmaz6/matriarch/internal/single"
 	"github.com/moyilmaz6/matriarch/internal/standin"
@@ -201,7 +203,7 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 			return cluster.Folder(fromFile(cfg, *configPath)().Archive.Store, id), nil
 		},
 	}, log)
-	creds := fileCredentials(*credentialsDir)
+	creds := storeCredentials(fromFile(cfg, *configPath), fileSecret(*credentialsDir), ownCredentials())
 	cab := newCable(fromFile(cfg, *configPath), creds, sealed, pgdata, self, pg,
 		func(ctx context.Context) (cluster.ClusterID, error) { return folder(ctx) },
 		func(ctx context.Context, id cluster.ClusterID) (cluster.Identity, error) {
@@ -359,7 +361,7 @@ func runFetchLog(ctx context.Context, log *slog.Logger, args []string) error {
 		}
 		if err == nil {
 			var folder func(context.Context) (cluster.ClusterID, error)
-			creds := fileCredentials(*credentialsDir)
+			creds := storeCredentials(fromFile(cfg, *configPath), fileSecret(*credentialsDir), ownCredentials())
 			cab := newCable(fromFile(cfg, *configPath), creds, sealed, "", "", nil, func(ctx context.Context) (cluster.ClusterID, error) { return folder(ctx) }, nil, nil, log)
 			folder = newPlace(fromFile(cfg, *configPath), creds, sealed, cab, nil, 0, log).Folder
 			err = cab.FetchLog(ctx, *place, flags.Arg(0), flags.Arg(1), *segment, cluster.Term(*own), *strict, cfg.Replicas())
@@ -392,7 +394,7 @@ func fromFile(cfg rendered.Config, configPath string) func() rendered.Config {
 }
 
 // newPlace reads the places and the founding mark from the config at each use; running is the cluster that runs, nil where the place is read only at a founding or with an empty disk; major is the Postgres major a founding claims with, zero where none claims.
-func newPlace(read func() rendered.Config, creds func() s3.Credentials, sealed sealing, listing place.Listing, running func() cluster.ClusterID, major int, log *slog.Logger) *place.Place {
+func newPlace(read func() rendered.Config, creds aws.CredentialsProvider, sealed sealing, listing place.Listing, running func() cluster.ClusterID, major int, log *slog.Logger) *place.Place {
 	return place.New(place.Config{
 		Places: func() place.Places {
 			now := read()
@@ -407,7 +409,7 @@ func newPlace(read func() rendered.Config, creds func() s3.Credentials, sealed s
 }
 
 // newCable reads the store from the config at each use, and its own folder from folder; data is empty and pg, identity and founded are nil where no writer runs.
-func newCable(read func() rendered.Config, creds func() s3.Credentials, sealed sealing, data string, self cluster.MemberID, pg *postgres.Postgres, folder func(context.Context) (cluster.ClusterID, error), identity func(context.Context, cluster.ClusterID) (cluster.Identity, error), founded func(context.Context, cluster.ClusterID) (cluster.Founded, error), log *slog.Logger) *cable.Cable {
+func newCable(read func() rendered.Config, creds aws.CredentialsProvider, sealed sealing, data string, self cluster.MemberID, pg *postgres.Postgres, folder func(context.Context) (cluster.ClusterID, error), identity func(context.Context, cluster.ClusterID) (cluster.Identity, error), founded func(context.Context, cluster.ClusterID) (cluster.Founded, error), log *slog.Logger) *cable.Cable {
 	var tools cable.Postgres
 	if pg != nil {
 		tools = pg
@@ -472,19 +474,61 @@ func restoreCommand(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
-// fileCredentials reads the Secret's files at each use, as they are then; a missing file is an empty value, which makes an anonymous request.
-func fileCredentials(dir string) func() s3.Credentials {
-	return func() s3.Credentials {
-		return credentialsOf(func(name string) []byte {
-			data, _ := os.ReadFile(filepath.Join(dir, name))
-			return data
-		})
+// storeCredentials decides at each use: the credentials Secret, read through secret, when the config names one, else the process's own identity.
+func storeCredentials(read func() rendered.Config, secret func() (map[string][]byte, error), own aws.CredentialsProvider) aws.CredentialsProvider {
+	return aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+		if read().Archive.Credentials == "" {
+			return own.Retrieve(ctx)
+		}
+		data, err := secret()
+		if err != nil {
+			return aws.Credentials{}, err
+		}
+		return credentialsOf(data)
+	})
+}
+
+// fileSecret reads the mounted credentials Secret's files as they are at each use; a missing file is an absent key.
+func fileSecret(dir string) func() (map[string][]byte, error) {
+	return func() (map[string][]byte, error) {
+		data := map[string][]byte{}
+		for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+			if value, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+				data[name] = value
+			}
+		}
+		return data, nil
 	}
 }
 
-func credentialsOf(read func(name string) []byte) s3.Credentials {
-	value := func(name string) string { return strings.TrimRight(string(read(name)), "\r\n") }
-	return s3.Credentials{AccessKey: value("AWS_ACCESS_KEY_ID"), SecretKey: value("AWS_SECRET_ACCESS_KEY"), SessionToken: value("AWS_SESSION_TOKEN")}
+func credentialsOf(data map[string][]byte) (aws.Credentials, error) {
+	value := func(name string) string { return strings.TrimRight(string(data[name]), "\r\n") }
+	creds := aws.Credentials{AccessKeyID: value("AWS_ACCESS_KEY_ID"), SecretAccessKey: value("AWS_SECRET_ACCESS_KEY"), SessionToken: value("AWS_SESSION_TOKEN"), Source: "credentials secret"}
+	if creds.AccessKeyID == "" || creds.SecretAccessKey == "" {
+		return aws.Credentials{}, errors.New("the credentials secret holds no AWS_ACCESS_KEY_ID or no AWS_SECRET_ACCESS_KEY")
+	}
+	return creds, nil
+}
+
+// ownCredentials is the process's own identity, from the AWS SDK's default chain loaded at its first use and cached by the SDK; a chain that cannot load is an error at each use.
+func ownCredentials() aws.CredentialsProvider {
+	var once sync.Once
+	var creds aws.CredentialsProvider
+	var err error
+	return aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+		once.Do(func() {
+			var cfg aws.Config
+			cfg, err = awsconfig.LoadDefaultConfig(context.WithoutCancel(ctx))
+			creds = cfg.Credentials
+		})
+		switch {
+		case err != nil:
+			return aws.Credentials{}, fmt.Errorf("load the AWS SDK's config: %w", err)
+		case creds == nil:
+			return aws.Credentials{}, errors.New("the AWS SDK's default chain holds no credentials")
+		}
+		return creds.Retrieve(ctx)
+	})
 }
 
 // intent reads what the config asks a founding to do: day one, a restore, going back in time when restoreUntil is set, a recovery after a bad day with the members declared gone, a follower of the cluster that serves, or a move from the folder it restores from.
@@ -570,30 +614,29 @@ func runOperator(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 	scopes := strings.FieldsFunc(*namespaces, func(r rune) bool { return r == ',' })
 	log.Info("the operator starts", "version", version, "image", *image, "namespaces", scopes)
-	return controller.NewManager(client, *image, scopes, *listen, reach, log).Run(ctx)
+	return controller.NewManager(client, *image, scopes, *listen, reach(ownCredentials()), log).Run(ctx)
 }
 
-// reach is how the controller of one database reaches each of its clusters: its members with the database's own certificate, and its store with the credentials, keys and authority of the database's Secrets, read through the API.
-func reach(secrets *controller.Secrets, keeper *authority.Keeper, log *slog.Logger) controller.Connect {
-	return func(read func() rendered.Config, running func() cluster.ClusterID) (controller.Members, controller.Place, controller.Cable, error) {
-		sealed, err := secretSealing(secrets, read)
-		if err != nil {
-			return nil, nil, nil, err
+// reach is how the controller of one database reaches each of its clusters: its members with the database's own certificate, and its store with the keys and authority of the database's Secrets, read through the API, and with its credentials Secret when it names one, else the operator's own identity.
+func reach(own aws.CredentialsProvider) controller.Reach {
+	return func(secrets *controller.Secrets, keeper *authority.Keeper, log *slog.Logger) controller.Connect {
+		return func(read func() rendered.Config, running func() cluster.ClusterID) (controller.Members, controller.Place, controller.Cable, error) {
+			sealed, err := secretSealing(secrets, read)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			cfg := read()
+			cfg.Members = controller.ServiceName(cfg.Members, cfg.Kubernetes.Namespace)
+			network, err := members(cfg, keeper.TLS(), log)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			creds := storeCredentials(read, func() (map[string][]byte, error) { return secrets.Read(read().Archive.Credentials) }, own)
+			var places *place.Place
+			cab := newCable(read, creds, sealed, "", "", nil, func(ctx context.Context) (cluster.ClusterID, error) { return places.Folder(ctx) }, nil, nil, log)
+			places = newPlace(read, creds, sealed, cab, running, 0, log)
+			return network, places, cab, nil
 		}
-		cfg := read()
-		cfg.Members = controller.ServiceName(cfg.Members, cfg.Kubernetes.Namespace)
-		network, err := members(cfg, keeper.TLS(), log)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		creds := func() s3.Credentials {
-			data, _ := secrets.Read(read().Archive.Credentials)
-			return credentialsOf(func(name string) []byte { return data[name] })
-		}
-		var places *place.Place
-		cab := newCable(read, creds, sealed, "", "", nil, func(ctx context.Context) (cluster.ClusterID, error) { return places.Folder(ctx) }, nil, nil, log)
-		places = newPlace(read, creds, sealed, cab, running, 0, log)
-		return network, places, cab, nil
 	}
 }
 
@@ -711,7 +754,7 @@ func runProve(ctx context.Context, log *slog.Logger, args []string) error {
 	pgdata := filepath.Join(*data, "pgdata")
 	pg := postgres.New(postgres.Config{Bin: bin, Share: share, Data: pgdata, Socket: *data}, log)
 	folder := func(context.Context) (cluster.ClusterID, error) { return id, nil }
-	proven, err := newCable(fromFile(cfg, *configPath), fileCredentials(*credentialsDir), sealed, pgdata, "", pg, folder, nil, nil, log).Fill(ctx, cluster.Fill{})
+	proven, err := newCable(fromFile(cfg, *configPath), storeCredentials(fromFile(cfg, *configPath), fileSecret(*credentialsDir), ownCredentials()), sealed, pgdata, "", pg, folder, nil, nil, log).Fill(ctx, cluster.Fill{})
 	if err != nil {
 		return fmt.Errorf("prove the store's newest copy: %w", err)
 	}
@@ -785,7 +828,7 @@ func count(ctx context.Context, log *slog.Logger, configPath, data, credentialsD
 		return cluster.GivenUp{}, err
 	}
 	own := func(context.Context) (cluster.ClusterID, error) { return id, nil }
-	creds := fileCredentials(credentialsDir)
+	creds := storeCredentials(fromFile(cfg, configPath), fileSecret(credentialsDir), ownCredentials())
 	cab := newCable(fromFile(cfg, configPath), creds, sealed, "", "", nil, own, nil, nil, log)
 	stopped, err := newPlace(fromFile(cfg, configPath), creds, sealed, cab, nil, 0, log).Stopped(ctx, id)
 	switch {

@@ -125,6 +125,9 @@ spec:
                 spreadOver:
                   type: string
                   enum: [topology.kubernetes.io/zone, topology.kubernetes.io/region, kubernetes.io/hostname]
+                serviceAccountName:
+                  type: string
+                  maxLength: 253
                 endpoint:
                   type: string
                 restore:

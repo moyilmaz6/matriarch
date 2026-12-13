@@ -1,4 +1,4 @@
-// Command readstore prints the plaintext of one object of a store, opened with a key file and decompressed when its name ends in .zst: readstore -key FILE -store URL KEY. The credentials are AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+// Command readstore prints the plaintext of one object of a store, opened with a key file and decompressed when its name ends in .zst: readstore -key FILE -store URL KEY. The credentials are the AWS SDK's default chain's, such as AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
 package main
 
 import (
@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/moyilmaz6/matriarch/internal/s3"
@@ -36,11 +37,13 @@ func run(keyFile, store string, args []string) error {
 	if err != nil {
 		return err
 	}
-	creds := func() s3.Credentials {
-		return s3.Credentials{AccessKey: os.Getenv("AWS_ACCESS_KEY_ID"), SecretKey: os.Getenv("AWS_SECRET_ACCESS_KEY")}
+	ctx := context.Background()
+	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		return err
 	}
 	keys := func() (seal.Keys, error) { return seal.ReadKeys(keyFile) }
-	plain, _, err := seal.New(s3.New(place, creds, nil), keys).Get(context.Background(), args[0])
+	plain, _, err := seal.New(s3.New(place, cfg.Credentials, nil), keys).Get(ctx, args[0])
 	if err != nil {
 		return err
 	}

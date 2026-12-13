@@ -11,8 +11,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/moyilmaz6/matriarch/internal/cluster"
-	"github.com/moyilmaz6/matriarch/internal/s3"
 	"github.com/moyilmaz6/matriarch/internal/s3/s3test"
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
@@ -29,9 +30,11 @@ func TestOneOfTwoClaimsWins(t *testing.T) {
 	for round := range 10 {
 		mark := fmt.Sprintf("m%d", round)
 		cfg := Config{
-			Places:      func() Places { return Places{Store: server.URL + "/bucket", Mark: mark} },
-			Credentials: func() s3.Credentials { return s3.Credentials{} },
-			Keys:        func() (seal.Keys, error) { return keys, nil },
+			Places: func() Places { return Places{Store: server.URL + "/bucket", Mark: mark} },
+			Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+				return aws.Credentials{AccessKeyID: "key", SecretAccessKey: "secret"}, nil
+			}),
+			Keys: func() (seal.Keys, error) { return keys, nil },
 		}
 		ids := [2]cluster.Identity{}
 		errs := [2]error{}

@@ -28,8 +28,9 @@ const (
 )
 
 var (
-	nameShape = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
-	cpuShape  = regexp.MustCompile(`^([1-9][0-9]*m|[1-9][0-9]*(\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$`)
+	nameShape      = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
+	subdomainShape = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	cpuShape       = regexp.MustCompile(`^([1-9][0-9]*m|[1-9][0-9]*(\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$`)
 )
 
 // Config is the one desired state of a cluster. Everything not set takes its strict default. Name is for people, names and labels; the cluster's identity is minted by its founding and lives in its place and its log, never here.
@@ -111,6 +112,8 @@ type Kubernetes struct {
 	Image     string `json:"image"`
 	// SpreadOver is the node label the members spread over.
 	SpreadOver string `json:"spreadOver"`
+	// ServiceAccountName is the ServiceAccount the pods that reach the store run as, their own identity there when no credentials Secret is named; Matriarch does not make it.
+	ServiceAccountName string `json:"serviceAccountName"`
 }
 
 type Archive struct {
@@ -400,7 +403,7 @@ func (c Config) validateReplica() []error {
 // SpreadLabels are the node labels the members may spread over.
 var SpreadLabels = []string{"topology.kubernetes.io/zone", "topology.kubernetes.io/region", "kubernetes.io/hostname"}
 
-// ValidateKubernetes is what the controller needs on top of Validate: kubernetes.namespace, kubernetes.image and kubernetes.spreadOver.
+// ValidateKubernetes is what the controller needs on top of Validate: kubernetes.namespace, kubernetes.image, kubernetes.spreadOver and kubernetes.serviceAccountName.
 func (c Config) ValidateKubernetes() error {
 	var errs []error
 	if c.Kubernetes.Namespace == "" {
@@ -411,6 +414,9 @@ func (c Config) ValidateKubernetes() error {
 	}
 	if !slices.Contains(SpreadLabels, c.Kubernetes.SpreadOver) {
 		errs = append(errs, fmt.Errorf("kubernetes.spreadOver is one of %s, not %q", strings.Join(SpreadLabels, ", "), c.Kubernetes.SpreadOver))
+	}
+	if name := c.Kubernetes.ServiceAccountName; name != "" && (len(name) > 253 || !subdomainShape.MatchString(name)) {
+		errs = append(errs, fmt.Errorf("kubernetes.serviceAccountName is a DNS-1123 subdomain of at most 253 characters, not %q", name))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)

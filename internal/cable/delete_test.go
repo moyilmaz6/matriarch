@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/s3"
 	"github.com/moyilmaz6/matriarch/internal/s3/s3test"
@@ -23,7 +25,9 @@ func TestDeleteFoldersDeletesOnlyTheExpiredStoppedFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	creds := func() s3.Credentials { return s3.Credentials{} }
+	creds := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: "key", SecretAccessKey: "secret"}, nil
+	})
 	client := s3.New(place, creds, nil)
 	ctx := context.Background()
 	segment := segmentFile(1, 0, cluster.SegmentSize)

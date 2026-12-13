@@ -54,6 +54,8 @@ type PostgresSpec struct {
 	Restore    Restore `json:"restore,omitzero"`
 	Recover    Recover `json:"recover,omitzero"`
 	Replica    Replica `json:"replica,omitzero"`
+	// ServiceAccountName is the ServiceAccount the pods that reach the store run as; Matriarch does not make it.
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 }
 
 // Issuer is the cert-manager issuer every certificate of the database comes from; Kind is Issuer or ClusterIssuer, Issuer when empty.
@@ -62,7 +64,7 @@ type Issuer struct {
 	Kind string `json:"kind,omitempty"`
 }
 
-// Backup: Credentials names the Secret of AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, Key the Secret whose key "key" seals all the store holds, Authority the Secret whose ca.crt a store behind a private authority is checked against.
+// Backup: Credentials, optional, names the Secret of AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, without which the pods and the operator reach the store as their own identity; Key the Secret whose key "key" seals all the store holds, Authority the Secret whose ca.crt a store behind a private authority is checked against.
 type Backup struct {
 	Store       string `json:"store"`
 	Credentials string `json:"credentials,omitempty"`
