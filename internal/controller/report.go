@@ -68,7 +68,7 @@ func (c *Cluster) report(k housekeeping.Knowledge, change housekeeping.Change, d
 	if primary != nil {
 		runs = primary.Matched
 	}
-	round := report.Round{At: now, Config: c.part.config, Whole: k.Whole, Doing: doing, Why: why, Kept: kept(c.seen.disks), Seated: seated(k, v), Settings: resolved(c.seen.cfg.Config, c.major(), runs)}
+	round := report.Round{At: now, Config: c.part.config, Whole: k.Whole, Standbys: k.Members - 1, Doing: doing, Why: why, Kept: kept(c.seen.disks), Seated: seated(k, v), Settings: resolved(c.seen.cfg.Config, c.major(), runs)}
 	restart := waitsForRestart(k)
 	switch checking, ok := c.checking(); {
 	case ok:
@@ -184,7 +184,7 @@ func waitsForRestart(k housekeeping.Knowledge) []string {
 func (c *Cluster) replicaReport(k housekeeping.Knowledge, change housekeeping.Change) report.Report {
 	now := time.Now()
 	doing, why := describe(change)
-	round := report.Round{At: now, Config: c.part.config, Whole: k.Whole, Doing: doing, Why: why, Replicas: true, Serves: k.ServingReplicas() > 0, Settings: resolved(c.seen.cfg.Config, c.major(), replicasRun(k))}
+	round := report.Round{At: now, Config: c.part.config, Whole: k.Whole, Standbys: k.Replicas, Doing: doing, Why: why, Replicas: true, Serves: k.ServingReplicas() > 0, Settings: resolved(c.seen.cfg.Config, c.major(), replicasRun(k))}
 	restart := waitsForRestart(k)
 	switch checking, ok := c.checking(); {
 	case ok:
