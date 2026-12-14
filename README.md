@@ -10,7 +10,7 @@ It only uses what you give it. Your S3 bucket, your encryption key, your passwor
 
 - A Kubernetes cluster with a storage class, ideally with nodes in three zones.
 - [cert-manager](https://cert-manager.io) installed.
-- An S3 bucket (AWS, or anything S3 compatible) and credentials for it.
+- An S3 bucket (AWS, or anything S3 compatible) and access to it: keys, or on EKS a Pod Identity (see [S3 access without keys](runbook.md#backups)).
 
 ## Set up a database
 
