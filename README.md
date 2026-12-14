@@ -1,5 +1,7 @@
 # Matriarch
 
+[![check](https://github.com/moyilmaz6/matriarch/actions/workflows/check.yml/badge.svg)](https://github.com/moyilmaz6/matriarch/actions/workflows/check.yml) [![release](https://img.shields.io/github/v/release/moyilmaz6/matriarch)](https://github.com/moyilmaz6/matriarch/releases)
+
 Postgres on Kubernetes that never loses a confirmed write.
 
 You install it once per cluster. Each database is then a short YAML file you apply with `kubectl`. Matriarch runs 1, 3 or 5 Postgres instances across zones, fails over on its own, backs everything up to S3, and asks you when it truly needs a person.
@@ -43,6 +45,8 @@ kubectl -n shop create secret generic orders-password --from-literal=password="$
 
 Store `orders.key` somewhere safe outside the cluster, such as your password manager. Without it the backups cannot be read.
 
+On EKS you can skip `orders-s3` and use Pod Identity or IRSA instead; see [S3 access without keys](runbook.md#backups).
+
 **4. Create the database.** Set your bucket in `examples/postgres.yaml`, then:
 
 ```bash
@@ -63,10 +67,10 @@ orders   3           healthy   true      2m
 |---|---|
 | Change size, settings or instances | Edit the YAML and apply it again |
 | Upgrade Postgres | Set a newer `image` and apply |
-| Check on it | `kubectl get postgres` and `kubectl describe postgres orders` |
-| Remove it | `kubectl delete postgres orders`. Disks and backups are kept. |
+| Check on it | `kubectl get postgres -n shop` and `kubectl describe postgres orders -n shop` |
+| Remove it | `kubectl delete postgres orders -n shop`. Disks and backups are kept. |
 
-The [runbook](runbook.md) covers upgrades, recovery, restores and read replicas. [docs/design.md](docs/design.md) explains how Matriarch keeps your data safe.
+The [runbook](runbook.md) covers upgrades, recovery, restores and read replicas. [docs/reference.md](docs/reference.md) lists every spec field. [docs/design.md](docs/design.md) explains how Matriarch keeps your data safe.
 
 ## From Go
 
