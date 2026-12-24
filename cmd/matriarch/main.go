@@ -275,7 +275,7 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 		body,
 		member.Config{
 			Timers: member.Timers{
-				AskWindow: timers.AskWindow, PlaceWait: timers.PlaceWait,
+				PlaceWait: timers.PlaceWait,
 				HandoverWait: timers.HandoverWait, SwitchWait: timers.SwitchWait, ReplaceAfter: timers.ReplaceAfter,
 			},
 			Desired: desiredFile{path: *configPath},

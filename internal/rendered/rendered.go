@@ -64,7 +64,6 @@ func FoundingMark(cfg Config) string {
 type Timers struct {
 	PrimaryLost  time.Duration
 	Round        time.Duration
-	AskWindow    time.Duration
 	PlaceWait    time.Duration
 	Replication  time.Duration
 	ReplaceAfter time.Duration
@@ -78,5 +77,5 @@ type Timers struct {
 func TimersOf(t config.Timing) Timers {
 	lost := t.PrimaryLost.Duration
 	round := lost / 4
-	return Timers{PrimaryLost: lost, Round: round, AskWindow: round / 4, PlaceWait: 10 * round, Replication: lost * 3 / 4, ReplaceAfter: t.ReplaceAfter.Duration, RebuildEvery: t.RebuildEvery.Duration, HandoverWait: 2 * lost, SwitchWait: 2 * lost}
+	return Timers{PrimaryLost: lost, Round: round, PlaceWait: 10 * round, Replication: lost * 3 / 4, ReplaceAfter: t.ReplaceAfter.Duration, RebuildEvery: t.RebuildEvery.Duration, HandoverWait: 2 * lost, SwitchWait: 2 * lost}
 }

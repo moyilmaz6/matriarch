@@ -35,12 +35,13 @@ type Postgres interface {
 	BeFollowed(ctx context.Context, slot string) error
 }
 
-// Peers talks to the addresses it is handed; Resolve only refreshes them from the name. Ask returns the answers that arrived before ctx ended. Identify addresses every exchange to the cluster identity given.
+// Peers talks to the addresses it is handed; Resolve only refreshes them from the name. Ask returns the answers that arrived before ctx ended, AskUntil returns as soon as they are enough. Identify addresses every exchange to the cluster identity given.
 type Peers interface {
 	Identify(id cluster.ClusterID)
 	Resolve(ctx context.Context) []string
 	Announce(ctx context.Context, to []string, status cluster.Status) error
 	Ask(ctx context.Context, to []string, message cluster.Message) []cluster.Answer
+	AskUntil(ctx context.Context, to []string, message cluster.Message, enough func([]cluster.Answer) bool) []cluster.Answer
 	Incoming() <-chan cluster.Inbound
 }
 

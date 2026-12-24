@@ -103,7 +103,6 @@ type Config struct {
 
 // Timers are derived from the one timing setting by rendered.TimersOf.
 type Timers struct {
-	AskWindow time.Duration
 	PlaceWait time.Duration
 	// HandoverWait is how long a member whose log names another in a handover counts the primary as heard after it last heard it lead.
 	HandoverWait time.Duration

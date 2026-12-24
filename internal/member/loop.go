@@ -537,7 +537,7 @@ func (a *Member) promote(ctx context.Context, term cluster.Term) error {
 }
 
 func (a *Member) campaign(ctx context.Context, ask cluster.AskFirst) error {
-	if a.clock.Now().Before(a.quietUntil) {
+	if a.clock.Now().Before(a.quietUntil) || a.yields(a.known, a.hearsay(a.known)) {
 		return nil
 	}
 	a.holdBack(a.base.Timers.Round)
@@ -545,18 +545,38 @@ func (a *Member) campaign(ctx context.Context, ask cluster.AskFirst) error {
 	if err != nil {
 		return err
 	}
-	d, ok := safety.StartTerm(k, a.hearsay(k), ask, answersOf[cluster.AskFirstAnswer](a.ask(ctx, ask)))
+	h := a.hearsay(k)
+	start := func(answers []cluster.Answer) (safety.Decision, bool) {
+		return safety.StartTerm(k, h, ask, answersOf[cluster.AskFirstAnswer](answers))
+	}
+	d, ok := start(a.ask(ctx, ask, func(answers []cluster.Answer) bool { _, ok := start(answers); return ok }))
 	if err := a.carryOut(ctx, d); err != nil || !ok || a.body.Busy() {
 		return err
 	}
 	if k, err = a.observe(ctx); err != nil {
 		return err
 	}
-	request, ok := safety.Candidacy(k, a.hearsay(k))
+	h = a.hearsay(k)
+	request, ok := safety.Candidacy(k, h)
 	if !ok {
 		return nil
 	}
-	return a.carryOut(ctx, safety.Won(k, a.hearsay(k), request, answersOf[cluster.VoteAnswer](a.ask(ctx, request))))
+	won := func(answers []cluster.Answer) safety.Decision {
+		return safety.Won(k, h, request, answersOf[cluster.VoteAnswer](answers))
+	}
+	return a.carryOut(ctx, won(a.ask(ctx, request, func(answers []cluster.Answer) bool { return len(won(answers).Steps) > 0 })))
+}
+
+// yields is whether another member asks first in the round after the primary is lost: of the members heard that could win, the one with the lowest id, so two do not wait for each other's answer.
+func (a *Member) yields(k safety.Knowledge, h safety.Hearsay) bool {
+	lost := a.primary.seen.Add(a.base.Timers.PrimaryLost)
+	if a.primary.ended.After(a.primary.seen) {
+		lost = a.primary.ended
+	}
+	members := k.Log.Membership()
+	return k.Log.HandedTo() != a.base.Self && a.clock.Now().Sub(lost) < a.base.Timers.Round && slices.ContainsFunc(h.Peers, func(s cluster.Status) bool {
+		return s.Member < a.base.Self && s.Member != a.primary.from && members.Contains(s.Member) && !s.Marked && !s.Unreadable && !s.History.Behind(k.Log.History())
+	})
 }
 
 func (a *Member) holdBack(base time.Duration) {
@@ -565,10 +585,11 @@ func (a *Member) holdBack(base time.Duration) {
 	}
 }
 
-func (a *Member) ask(ctx context.Context, m cluster.Message) []cluster.Answer {
-	ctx, cancel := context.WithTimeout(ctx, a.cfg.Timers.AskWindow)
+// ask waits for the answers no longer than they are enough, so a member that is gone does not hold up the vote.
+func (a *Member) ask(ctx context.Context, m cluster.Message, enough func([]cluster.Answer) bool) []cluster.Answer {
+	ctx, cancel := a.body.WithinRound(ctx)
 	defer cancel()
-	return a.peers.Ask(ctx, a.names.targets, m)
+	return a.peers.AskUntil(ctx, a.names.targets, m, enough)
 }
 
 func answersOf[A cluster.Answer](all []cluster.Answer) []A {
@@ -627,7 +648,11 @@ func (a *Member) answer(ctx context.Context, m cluster.Message) (cluster.Answer,
 	}
 	switch m := m.(type) {
 	case cluster.AskFirst:
-		return safety.AnswerAskFirst(k, a.hearsay(k), m), nil
+		answer := safety.AnswerAskFirst(k, a.hearsay(k), m)
+		if answer.Yes {
+			a.holdBack(a.base.Timers.Round)
+		}
+		return answer, nil
 	case cluster.VoteRequest:
 		return a.vote(ctx, k, m)
 	case cluster.YesRequest:
