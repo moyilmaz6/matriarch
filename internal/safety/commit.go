@@ -76,9 +76,12 @@ func rewinds(k Knowledge, h Hearsay) (diverged []shared, named []cluster.MemberI
 	for i, d := range diverged {
 		held := 0
 		for _, m := range members.Members() {
-			sh, ok := sharedWith(k, h, m)
-			later := slices.ContainsFunc(diverged[i+1:], func(e shared) bool { return e.member == m })
-			if m != d.member && (ok && (later || !sh.diverged && sh.end >= d.end) || retired(k, h, m)) {
+			sh, known := sharedWith(k, h, m)
+			forksLater := slices.ContainsFunc(diverged[i+1:], func(e shared) bool { return e.member == m })
+			reachesFork := !sh.diverged && sh.end >= d.end
+			switch {
+			case m == d.member:
+			case known && (forksLater || reachesFork), retired(k, h, m):
 				held++
 			}
 		}
