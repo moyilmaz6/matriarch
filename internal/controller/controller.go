@@ -983,7 +983,8 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 
 // past is whether the claim's timer has run for the replacement time.
 func (c *Cluster) past(claim kube.Claim, key string, running bool, now time.Time) bool {
-	return running && now.Sub(c.timed(claim, key, running, now)) >= rendered.TimersOf(c.seen.cfg.Timing).ReplaceAfter
+	since := c.timed(claim, key, running, now)
+	return running && now.Sub(since) >= rendered.TimersOf(c.seen.cfg.Timing).ReplaceAfter
 }
 
 // timed is when the claim says the timer started, now when it does not; the claim's annotation is kept to match, and taken off once the timer stops.
