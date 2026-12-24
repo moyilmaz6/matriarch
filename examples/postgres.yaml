@@ -1,5 +1,5 @@
-# A database named orders. Only image, backup, password and issuer are needed;
-# everything else is shown at its default.
+# A database named orders. Only backup, password and issuer are needed; the
+# common fields are shown at their defaults. docs/reference.md lists every field.
 apiVersion: matriarch.moyilmaz.com/v1alpha1
 kind: Postgres
 metadata:

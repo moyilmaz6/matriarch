@@ -17,7 +17,14 @@ kubectl describe postgres orders -n shop
 
 A change has landed when `SETTLED` is `true`. Events on the object say what changed and when.
 
-For dashboards, the operator serves Prometheus metrics on port 9090 of the Service `matriarch` in its namespace, at `/metrics`.
+The object's status is the short form. The operator serves the full report, with lag, backup age, the settings in force and keys no longer needed, on port 9090 of the Service `matriarch` in its namespace:
+
+```bash
+kubectl -n matriarch port-forward svc/matriarch 9090 &
+curl -s localhost:9090/status/shop/orders | jq
+```
+
+For dashboards, Prometheus metrics for every database are on the same port at `/metrics`.
 
 ## Changing a database
 
@@ -55,7 +62,7 @@ cat new.key orders.key > both.key
 kubectl -n shop create secret generic orders-key --from-file=key=both.key --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-New data is encrypted with the new key. Once nothing needs the old key, `status` lists it under `oldKeys`, and you can remove its line.
+New data is encrypted with the new key. Once nothing needs the old key, the full report lists it under `oldKeys`, and you can remove its line.
 
 **S3 access without keys.** Leave `backup.credentials` out and set `serviceAccountName` to a ServiceAccount with EKS Pod Identity (or IRSA). Give the operator's ServiceAccount `matriarch` the same access to the store. Without either, the store is reported unreachable.
 
