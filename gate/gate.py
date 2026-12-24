@@ -204,7 +204,7 @@ def s3(method, key, check=False):
 
 def start_s3():
     docker("run", "-d", *owned(), "--name", S3, "--network", NETWORK, "-p", "127.0.0.1::7070", "-e", f"ROOT_ACCESS_KEY={ACCESS}",
-           "-e", f"ROOT_SECRET_KEY={SECRET}", S3_IMAGE, "--port", ":7070", "posix", "/tmp")
+           "-e", f"ROOT_SECRET_KEY={SECRET}", S3_IMAGE, "--port", ":7070", "--keep-alive", "posix", "/tmp")
     made = wait_until("the bucket is created", lambda: s3("PUT", BUCKET)[0] == 200, 30)
     if not made:
         raise RuntimeError("the S3 server did not create the bucket")
