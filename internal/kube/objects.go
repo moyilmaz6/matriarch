@@ -254,7 +254,7 @@ type ServiceSpec struct {
 	TrafficDistribution      string `json:"trafficDistribution,omitempty"`
 }
 
-// PodDisruptionBudget limits what Kubernetes itself may evict at once; MaxUnavailable is a number or a percentage.
+// PodDisruptionBudget limits what Kubernetes itself may evict at once; MinAvailable and MaxUnavailable are each a number or a percentage, and only one is set.
 type PodDisruptionBudget struct {
 	TypeMeta
 	Meta Meta       `json:"metadata"`
@@ -262,6 +262,7 @@ type PodDisruptionBudget struct {
 }
 
 type BudgetSpec struct {
+	MinAvailable   json.RawMessage `json:"minAvailable,omitempty"`
 	MaxUnavailable json.RawMessage `json:"maxUnavailable,omitempty"`
 	Selector       LabelSelector   `json:"selector"`
 }

@@ -9,7 +9,7 @@ Day one by the product: the gate builds the image from the Dockerfile, installs 
 image, and applies a `Postgres` object; the operator makes disks and pods, three members found the cluster. The operator's /status/<namespace>/<name>
 is read through the API server's service proxy, its events are on the Postgres object.
   dayone   three members, one primary, a confirmed write through the endpoint's one write name
-  standby  a standby's pod deleted and recreated in its slot on its disk; its postmaster killed
+  standby  a standby's pod evicted as a node drain does, the next eviction refused until it is back in its slot on its disk; its postmaster killed
   ended    a standby's pod ended in phase Failed through its active deadline; the operator deletes it, said in a DeletePod event, and the pod returns on its disk
   primary  the primary's pod deleted; a new primary voted in
   wipe     a standby's disk emptied on its node; the member returns with a new identity, is admitted, the old one leaves the membership
@@ -848,11 +848,17 @@ def recreated(name, old_uid, timeout=90):
     return wait_until(f"{name} is back", lambda: (p := pod_info(name)) and p["uid"] != old_uid and p["running"] and p, timeout)
 
 
+def evict(pod):
+    """Asks Kubernetes to evict the pod, as a node drain does; whether it did."""
+    body = {"apiVersion": "policy/v1", "kind": "Eviction", "metadata": {"name": pod, "namespace": NS}, "deleteOptions": {"gracePeriodSeconds": 2}}
+    return kubectl("create", "--raw", f"/api/v1/namespaces/{NS}/pods/{pod}/eviction", "-f", "-", input=json.dumps(body), check=False, namespaced=False).returncode == 0
+
+
 def scenario_standby():
     primary, victim = a_standby()
     before, ident = pod_info(victim), identity(victim)
-    kubectl("delete", "pod", victim, "--grace-period=2", "--wait=true", timeout=60)
-    say(f"deleted {victim}, a standby")
+    g.check("standby: Kubernetes may evict one member", bool(wait_until(f"{victim} is evicted", lambda: evict(victim), 30)))
+    g.check("standby: it may not evict a second while the first is away", not evict(primary))
     after = recreated(victim, before["uid"])
     again = wait_until("the member's identity", lambda: identity(victim), 60) if after else None
     g.check("standby: its pod is recreated in the same slot, on the same disk, with the same member identity",

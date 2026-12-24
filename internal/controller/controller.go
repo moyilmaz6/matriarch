@@ -177,9 +177,11 @@ type seen struct {
 	services map[string]kube.Service
 	secrets  map[string]kube.Secret
 	budget   kube.PodDisruptionBudget
-	marks    map[string]*marking
-	noPods   error
-	image    imageCheck
+	// evictable is the member count the budget lets Kubernetes evict one of.
+	evictable int
+	marks     map[string]*marking
+	noPods    error
+	image     imageCheck
 	// probes are the probe pods of the round by name; probe is the config the next probe pod answers for.
 	probes map[string]kube.Pod
 	probe  config.Config
@@ -502,11 +504,6 @@ func (c *Cluster) observe(ctx context.Context, desired rendered.Config) (houseke
 		}
 		*made[want.Meta.Name] = found && sameService(have.Spec, want.Spec)
 	}
-	if !c.cfg.Replicas() {
-		if k.Shared.Budget, err = c.observeBudget(ctx, &k); err != nil {
-			return k, day, err
-		}
-	}
 	if k.Endpoint, err = c.observeEndpoint(ctx, &k); err != nil {
 		return k, day, err
 	}
@@ -576,6 +573,11 @@ func (c *Cluster) observe(ctx context.Context, desired rendered.Config) (houseke
 		return k, day, err
 	}
 	c.ask(ctx, &k)
+	if !c.cfg.Replicas() {
+		if k.Shared.Budget, err = c.observeBudget(ctx, &k); err != nil {
+			return k, day, err
+		}
+	}
 	c.settingsSlots(&k)
 	c.judgeDay(&k, &day, time.Now())
 	c.observeFollowers(&k)
@@ -709,7 +711,8 @@ func sameService(have, want kube.ServiceSpec) bool {
 }
 
 func (c *Cluster) observeBudget(ctx context.Context, k *housekeeping.Knowledge) (bool, error) {
-	want := budget(c.cfg.Config)
+	c.seen.evictable = evictable(*k)
+	want := budget(c.cfg.Config, c.seen.evictable)
 	have, err := c.kube.GetBudget(ctx, want.Meta.Name)
 	if err != nil || have.Meta.Labels[LabelManagedBy] != ManagedBy {
 		return false, notOurs(k, "PodDisruptionBudget", want.Meta.Name, have.Meta, err)
@@ -718,8 +721,23 @@ func (c *Cluster) observeBudget(ctx context.Context, k *housekeeping.Knowledge) 
 	return sameBudget(have.Spec, want.Spec), nil
 }
 
+// evictable is the larger of the member pods there are and the members there should be: the membership's, or the config's while no member answers.
+func evictable(k housekeeping.Knowledge) int {
+	pods := 0
+	for _, s := range k.Slots {
+		if s.Pod.Exists {
+			pods++
+		}
+	}
+	members := k.Members
+	if v := housekeeping.Look(k); v.Known() {
+		members = v.Membership.Size()
+	}
+	return max(pods, members)
+}
+
 func sameBudget(have, want kube.BudgetSpec) bool {
-	return bytes.Equal(have.MaxUnavailable, want.MaxUnavailable) && maps.Equal(have.Selector.MatchLabels, want.Selector.MatchLabels) && len(have.Selector.MatchExpressions) == 0
+	return len(have.MaxUnavailable) == 0 && bytes.Equal(have.MinAvailable, want.MinAvailable) && maps.Equal(have.Selector.MatchLabels, want.Selector.MatchLabels) && len(have.Selector.MatchExpressions) == 0
 }
 
 // observeFollowers reads what the primary says of the followings, each gone once its cluster's members Service is.
@@ -1659,7 +1677,7 @@ func (c *Cluster) createShared(ctx context.Context) error {
 	if c.cfg.Replicas() {
 		return nil
 	}
-	want, have := budget(c.cfg.Config), c.seen.budget
+	want, have := budget(c.cfg.Config, c.seen.evictable), c.seen.budget
 	switch {
 	case have.Meta.ResourceVersion == "":
 		return c.kube.CreateBudget(ctx, want)
