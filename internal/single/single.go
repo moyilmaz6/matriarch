@@ -233,6 +233,7 @@ func (s *Single) round(ctx context.Context) error {
 		s.stopHere(ctx, log, state)
 		return nil
 	}
+	s.stopping.CallOff()
 	if s.stop.closed {
 		s.standin.Thaw()
 		s.stop = stop{}
@@ -339,26 +340,24 @@ func (s *Single) writeTermStart(ctx context.Context, log cluster.Log) error {
 	return nil
 }
 
-// stopHere stops the instance the way a member stops: it closes a running Postgres to the application and freezes what the stand-in reports, once, so no write gets its yes past what the stand-in last reported held; the "stopped here" marker is written from a listing taken after that, which reaches it. The disk's own fact stays published, so the cable ships the log the close and the stop write. A Postgres that does not run is not started again.
+// stopHere stops the instance the way a member stops: it closes a running Postgres to the application, off the round, and freezes what the stand-in reports, once, so no write gets its yes past what the stand-in last reported held; the "stopped here" marker is written from a listing taken after that, which reaches it. The disk's own fact stays published, so the cable ships the log the close and the stop write. A Postgres that does not run is not started again.
 func (s *Single) stopHere(ctx context.Context, log cluster.Log, state cluster.PostgresState) {
 	s.body.Confirm(own(log))
 	s.unserve()
+	s.open = false
+	s.body.SetAccess(false)
 	if !s.stop.closed {
-		if err := s.body.Close(ctx, func(ctx context.Context) error {
+		if _, closed := s.stopping.Close(ctx, func(ctx context.Context) (cluster.Position, error) {
 			if !state.Running {
-				return nil
+				return 0, nil
 			}
-			_, err := s.pg.Close(ctx)
-			return err
-		}); err != nil {
-			s.log.Warn("the instance is not closed to the application yet; tried again next round", "err", err)
+			return s.pg.Close(ctx)
+		}); !closed {
 			return
 		}
 		s.stop = stop{closed: true, last: s.standin.Freeze()}
-		s.log.Info("the instance is closed to the application for its stop", "held", s.stop.last.End)
+		s.log.Info("no write gets its yes past what the store holds", "held", s.stop.last.End)
 	}
-	s.open = false
-	s.body.SetAccess(false)
 	s.stopping.Here(ctx, log.Cluster, s.stop.last, "", "its last write that got a yes")
 }
 

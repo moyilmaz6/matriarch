@@ -46,7 +46,7 @@ func (a *Member) closedKnowledge() safety.Closed {
 // newPrimaryRun forgets what this primary run decided of the switch, of its stop and of the application's database: a primary change opens the cluster again, unless it is asked to stop or stopped here.
 func (a *Member) newPrimaryRun() {
 	a.switching.closed = closed{}
-	a.stopAt = 0
+	a.stopping.CallOff()
 	a.open = false
 	a.body.ForgetAccess()
 }
