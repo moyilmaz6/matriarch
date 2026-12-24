@@ -464,7 +464,7 @@ def start_s3():
     g.run(["go", "build", "-o", os.path.join(work, "readstore"), "./gate/readstore"], timeout=120)
     apply(
         {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "s3", "labels": {"app": "s3"}}, "spec": {"containers": [{
-            "name": "s3", "image": g.S3_IMAGE, "imagePullPolicy": "IfNotPresent", "args": ["--port", f":{S3_PORT}", "posix", "/tmp"],
+            "name": "s3", "image": g.S3_IMAGE, "imagePullPolicy": "IfNotPresent", "args": ["--port", f":{S3_PORT}", "--keep-alive", "posix", "/tmp"],
             "env": [{"name": "ROOT_ACCESS_KEY", "value": g.ACCESS}, {"name": "ROOT_SECRET_KEY", "value": g.SECRET}],
             "ports": [{"containerPort": S3_PORT}]}]}},
         {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "s3"},
