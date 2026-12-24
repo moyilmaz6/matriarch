@@ -173,10 +173,13 @@ func (n Numbers) unknown(now time.Time, replicas bool, standbys int) []string {
 	return names
 }
 
-// Stale is the report as it stands at now: one not made within is no longer believed, and never healthy.
-func Stale(r Report, now time.Time, within time.Duration) Report {
+// NoReport is why nothing is known when the controller cannot say more.
+const NoReport = "the controller has made no report lately; the state is unknown"
+
+// Stale is the report as it stands at now: one not made within is no longer believed, and never healthy; why says why none was made.
+func Stale(r Report, now time.Time, within time.Duration, why string) Report {
 	if r.At.IsZero() || (r.Answer == Healthy || r.Settled) && now.Sub(r.At) > within {
-		r.Answer, r.Doing, r.Why, r.Settled = Recovering, "waiting", "the controller has made no report lately; the state is unknown", false
+		r.Answer, r.Doing, r.Why, r.Settled = Recovering, "waiting", why, false
 	}
 	return r
 }

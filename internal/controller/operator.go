@@ -348,7 +348,7 @@ func (d *database) current(now time.Time) report.Report {
 	case !r.At.IsZero():
 		return r
 	}
-	return report.Stale(report.Report{}, now, 0)
+	return report.Stale(report.Report{}, now, 0, report.NoReport)
 }
 
 // report writes r into the Postgres object's status when it says something else than the status, or the status was written longer than report.Recent ago; observedGeneration is the generation the report's spec was rendered from. An object that changed since it was listed is written after the next listing.

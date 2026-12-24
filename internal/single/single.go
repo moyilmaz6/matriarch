@@ -86,6 +86,7 @@ type Single struct {
 	postgres   cluster.PostgresState
 	exited     string
 	unreadable bool
+	unread     bool
 	serves     bool
 	open       bool
 	founding   foundingState
@@ -265,7 +266,9 @@ func (s *Single) began(log cluster.Log) bool {
 
 // run keeps the disk's Postgres the primary on its own history, once its folder is read not to be stopped here: the store rule is set before it starts, a restored disk is checked against the store before its term start, the term start is repeated every RepeatEvery of log, and the instance serves writes and reads once it began.
 func (s *Single) run(ctx context.Context, log cluster.Log, state cluster.PostgresState) error {
-	switch stopped, known := s.stopping.Stopped(ctx, log.Cluster); {
+	stopped, known := s.stopping.Stopped(ctx, log.Cluster)
+	s.unread = !known
+	switch {
 	case !known:
 		s.idle()
 		s.body.Wait("reading whether its folder is stopped here")
@@ -416,6 +419,7 @@ func (s *Single) statusAnswer() cluster.StatusAnswer {
 		},
 		Founding:        s.founding.waits,
 		Refused:         s.founding.refused,
+		Unread:          s.unread,
 		Lag:             lag,
 		Restart:         s.postgres.Restart,
 		Lowered:         s.postgres.Lowered,

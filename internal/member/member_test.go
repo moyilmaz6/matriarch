@@ -70,6 +70,12 @@ func (place) Stopped(context.Context, cluster.ClusterID) (cluster.Stopped, error
 	return cluster.Stopped{}, cluster.ErrUnreachable
 }
 
+type read struct{ place }
+
+func (read) Stopped(context.Context, cluster.ClusterID) (cluster.Stopped, error) {
+	return cluster.Stopped{}, nil
+}
+
 type cable struct{ agent.Cable }
 
 func (cable) Sealing() (string, []string, error) { return "", nil, nil }
@@ -550,7 +556,7 @@ type forgetful struct {
 
 func (d forgetful) RememberVote(context.Context, cluster.VoteMemory) error { return d.fail }
 
-// A yes given before the vote and the fence are on disk, or a vote asked before the term is, is the one ordering that can give two primaries.
+// A yes given before the vote and the fence are on disk, or a vote asked before the term is, is the one ordering that can give two primaries; a member that leads before it has read that its cluster was not stopped can confirm writes a recovery never sees.
 func TestNothingIsSaidBeforeItIsOnDisk(t *testing.T) {
 	lost := errors.New("the disk is gone")
 	for _, c := range []struct {
@@ -592,10 +598,12 @@ func TestNothingIsSaidBeforeItIsOnDisk(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		remember error
-		votes    bool
+		place    member.Place
+		want     []string
 	}{
-		{"the term is not remembered", lost, false},
-		{"the term is on disk", nil, true},
+		{"the term is not remembered", lost, read{}, []string{"cluster.AskFirst"}},
+		{"the term is on disk", nil, read{}, []string{"cluster.AskFirst", "cluster.VoteRequest"}},
+		{"the folder is not read", nil, place{}, nil},
 	} {
 		t.Run("campaign: "+c.name, func(t *testing.T) {
 			fenced := new(atomic.Bool)
@@ -611,30 +619,29 @@ func TestNothingIsSaidBeforeItIsOnDisk(t *testing.T) {
 			pg := fencing{fenced: fenced, stops: new(atomic.Int32)}
 			a := agent.New(agent.Config{Self: "m-1", Address: "m-1", Timers: agent.Timers{Round: time.Second, PrimaryLost: 10 * time.Second}},
 				slog.New(slog.DiscardHandler), setClock{seconds: seconds, ticks: ticks}, pg, net, cable{})
-			m := member.New(a, member.Config{Desired: desired(3)}, pg, forgetful{fail: c.remember}, place{}, nil, func() {})
+			m := member.New(a, member.Config{Desired: desired(3)}, pg, forgetful{fail: c.remember}, c.place, nil, func() {})
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error)
 			go func() { done <- a.Run(ctx, m) }()
 
 			replies := make(chan cluster.Answer, 1)
-			status := func() {
+			unread := func() bool {
 				net.incoming <- cluster.Inbound{Message: cluster.StatusRequest{}, Reply: func(a cluster.Answer) { replies <- a }}
-				<-replies
+				return (<-replies).(cluster.StatusAnswer).Unread
 			}
-			status()
+			unread()
 			seconds.Store(100)
-			ticks <- time.Unix(100, 0)
-			status()
+			for tick := 0; tick < 2 || c.want != nil && unread(); tick++ {
+				ticks <- time.Unix(100, 0)
+				<-net.announced
+			}
+			unread()
 			var asked []string
 			for len(net.asked) > 0 {
 				asked = append(asked, fmt.Sprintf("%T", <-net.asked))
 			}
-			want := []string{"cluster.AskFirst"}
-			if c.votes {
-				want = append(want, "cluster.VoteRequest")
-			}
-			if !slices.Equal(asked, want) {
-				t.Fatalf("the round asked %v, want %v", asked, want)
+			if !slices.Equal(asked, c.want) {
+				t.Fatalf("the round asked %v, want %v", asked, c.want)
 			}
 			cancel()
 			if err := <-done; err != nil {
