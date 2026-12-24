@@ -77,26 +77,35 @@ func (c *Cable) History(ctx context.Context, place string, number cluster.Term) 
 }
 
 func historyFile(ctx context.Context, client *seal.Store, patient bool, number cluster.Term) ([]byte, error) {
-	objects, err := patiently(ctx, patient, func(ctx context.Context) ([]s3.Object, error) {
-		return client.List(ctx, logDir+term(number)+"/"+term(number)+historyPart+"-")
-	})
+	key, _, err := historyIn(ctx, client, patient, number)
 	if err != nil {
 		return nil, err
-	}
-	key := ""
-	for _, o := range objects {
-		if fork, _, ok := historyOf(o.Key); ok && fork.Number == number {
-			key = o.Key
-		}
-	}
-	if key == "" {
-		return nil, fmt.Errorf("no history file %s: %w", term(number), s3.ErrNotFound)
 	}
 	stored, err := getPatiently(ctx, client, patient, key)
 	if err != nil {
 		return nil, err
 	}
 	return decompress(stored)
+}
+
+// historyIn is the key of the history file of history number and where that number began.
+func historyIn(ctx context.Context, client *seal.Store, patient bool, number cluster.Term) (string, cluster.Position, error) {
+	objects, err := patiently(ctx, patient, func(ctx context.Context) ([]s3.Object, error) {
+		return client.List(ctx, logDir+term(number)+"/"+term(number)+historyPart+"-")
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	key, began := "", cluster.Position(0)
+	for _, o := range objects {
+		if fork, _, ok := historyOf(o.Key); ok && fork.Number == number {
+			key, began = o.Key, fork.At
+		}
+	}
+	if key == "" {
+		return "", 0, fmt.Errorf("no history file %s: %w", term(number), s3.ErrNotFound)
+	}
+	return key, began, nil
 }
 
 // skipped is the stub for a history number the folder skips, one below a history file it holds, so Postgres looking for the latest history passes the gap as it does on a disk that holds the stub; missing otherwise. A history file lists first in its number's directory, so each directory above number is asked for its first key only.
@@ -119,7 +128,7 @@ func skipped(ctx context.Context, client *seal.Store, patient bool, number clust
 	}
 }
 
-// segment serves the segment at start: its seal, else its pieces joined from its start up to the first hole, each ending where its size says; when patient, a listed piece that is gone sends it to list the segment once more, since a seal may have replaced that piece.
+// segment serves the segment at start: its seal, else its pieces joined from its start up to the first hole, each ending where its size says; unless patient, only pieces that reach where number began, since a standby that takes a shorter file stops for good: it never goes back to an older history number for the log between; when patient, a listed piece that is gone sends it to list the segment once more, since a seal may have replaced that piece.
 func segment(ctx context.Context, client *seal.Store, patient, pieces bool, number cluster.Term, name string, start cluster.Position, size uint64) ([]byte, error) {
 	for again := patient; ; again = false {
 		objects, err := patiently(ctx, patient, func(ctx context.Context) ([]s3.Object, error) {
@@ -140,6 +149,15 @@ func segment(ctx context.Context, client *seal.Store, patient, pieces bool, numb
 			return nil, fmt.Errorf("no piece begins the segment: %w", s3.ErrNotFound)
 		case !pieces && !spans[0].Piece.Seal:
 			return nil, fmt.Errorf("the segment is not sealed: %w", s3.ErrNotFound)
+		}
+		if !patient && !spans[0].Piece.Seal && number > 1 {
+			_, began, err := historyIn(ctx, client, patient, number)
+			if err != nil {
+				return nil, err
+			}
+			if end := spans[len(spans)-1].To; end < began {
+				return nil, fmt.Errorf("the pieces end at %s, before history %d begins at %s: %w", end, number, began, s3.ErrNotFound)
+			}
 		}
 		data, err := getPieces(ctx, client, patient, spans)
 		if again && errors.Is(err, s3.ErrNotFound) {

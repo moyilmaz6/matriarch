@@ -2,15 +2,20 @@ package cable
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/s3"
+	"github.com/moyilmaz6/matriarch/internal/s3/s3test"
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
@@ -34,6 +39,51 @@ func TestFetchLogRefusesBeforeTheStore(t *testing.T) {
 		if refused := errors.Is(err, ErrNotInPlace); refused != tc.refused || err == nil {
 			t.Errorf("%s: %v, want refused %v", name, err, tc.refused)
 		}
+	}
+}
+
+// TestFetchLogKeepsAStandbyOffAShortSegment guards that a standby never gets a segment whose pieces end before its history number begins: Postgres then stops at every start, and with every standby stopped no write is confirmed again.
+func TestFetchLogKeepsAStandbyOffAShortSegment(t *testing.T) {
+	server := s3test.NewServer()
+	defer server.Close()
+	keys, err := seal.ParseKeys([]byte(base64.StdEncoding.EncodeToString(make([]byte, 32))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: "key", SecretAccessKey: "secret"}, nil
+	})
+	c := New(Config{Credentials: creds, Keys: func() (seal.Keys, error) { return keys, nil }}, nil, slog.New(slog.DiscardHandler))
+	place := server.URL + "/bucket/0123456789abcdef0123456789abcdef"
+	store, err := c.client(place)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, name := t.Context(), segmentFile(3, 0, uint64(seg))
+	const reached, began = cluster.Position(0x1000), cluster.Position(0x1800)
+	file := func(key string, plain []byte) {
+		if err := putOnce(ctx, store, key, plain, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	served := func(strict bool) bool {
+		err := c.FetchLog(ctx, place, name, filepath.Join(t.TempDir(), "RECOVERYXLOG"), uint64(seg), 3, strict, false)
+		if err != nil && !errors.Is(err, ErrNotInPlace) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	file(pieceKey(Piece{Number: 3, Segment: name}), make([]byte, reached))
+	if served(false) || !served(true) {
+		t.Error("before history 3 is in the store, its short segment is for a restore only")
+	}
+	file(historyKey(3, 2, began), compress([]byte("2\t0/1800\n")))
+	if served(false) {
+		t.Error("a standby got a segment that ends before history 3 begins")
+	}
+	file(pieceKey(Piece{Number: 3, Segment: name, From: reached}), make([]byte, began-reached))
+	if !served(false) {
+		t.Error("a standby did not get a segment that reaches history 3")
 	}
 }
 
