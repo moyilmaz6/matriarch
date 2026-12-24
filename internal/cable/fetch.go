@@ -21,13 +21,16 @@ import (
 
 const rejoinWait = 2 * time.Second
 
+// ErrSilent is a store that did not answer within rejoinWait.
+var ErrSilent = errors.New("the store does not answer")
+
 // StubReason marks the history file of a number a lineage skips.
 const StubReason = "stub"
 
 // StubHistory is the history file of a number a lineage skips: Postgres finds the number taken and looks past it.
 const StubHistory = "1\t0/00000000\t" + StubReason + "\n"
 
-// FetchLog serves the segment or history file Postgres asks for from the folder at place (the cluster's own when empty), no history file above highest unless it is zero: a segment's seal, else its pieces joined from its start up to the first hole, zero-padded to size; unless strict, pieces only when pg_wal beside to holds no file of that name, since Postgres prefers what it fetches over its own. Unless strict each request is one attempt, given up when the store does not answer within rejoinWait. A read replica's disk needs no decision of the cluster and its own log is disposable: it is served every history, the stub for a number the folder skips, and pieces whatever pg_wal holds.
+// FetchLog serves the segment or history file Postgres asks for from the folder at place (the cluster's own when empty), no history file above highest unless it is zero: a segment's seal, else its pieces joined from its start up to the first hole, zero-padded to size; unless strict, pieces only when pg_wal beside to holds no file of that name, since Postgres prefers what it fetches over its own. Unless strict each request is one attempt, given up with ErrSilent when the store does not answer within rejoinWait. A read replica's disk needs no decision of the cluster and its own log is disposable: it is served every history, the stub for a number the folder skips, and pieces whatever pg_wal holds.
 func (c *Cable) FetchLog(ctx context.Context, place, name, to string, size uint64, highest cluster.Term, strict, replica bool) error {
 	number, start, history, ok := parseName(name, size)
 	if !ok {
@@ -188,31 +191,39 @@ func getPieces(ctx context.Context, client *seal.Store, patient bool, spans []Sp
 	return data, err
 }
 
-// patiently runs one request; unless patient, it is given up when the store does not answer within rejoinWait.
+// patiently runs one request; unless patient, it is given up with ErrSilent when the store does not answer within rejoinWait.
 func patiently[T any](ctx context.Context, patient bool, do func(context.Context) (T, error)) (T, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	if !patient {
-		timer := time.AfterFunc(rejoinWait, cancel)
+		timer := time.AfterFunc(rejoinWait, func() { cancel(ErrSilent) })
 		defer timer.Stop()
 	}
-	return do(ctx)
+	got, err := do(ctx)
+	return got, silent(ctx, err)
 }
 
-// getPatiently reads and opens key; unless patient, the request is given up when the store does not answer within rejoinWait, and the body is read without that bound.
+func silent(ctx context.Context, err error) error {
+	if err != nil && context.Cause(ctx) == ErrSilent {
+		return fmt.Errorf("%w: %w", ErrSilent, err)
+	}
+	return err
+}
+
+// getPatiently reads and opens key; unless patient, the request is given up with ErrSilent when the store does not answer within rejoinWait, and the body is read without that bound.
 func getPatiently(ctx context.Context, client *seal.Store, patient bool, key string) ([]byte, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	var timer *time.Timer
 	if !patient {
-		timer = time.AfterFunc(rejoinWait, cancel)
+		timer = time.AfterFunc(rejoinWait, func() { cancel(ErrSilent) })
 	}
 	body, err := client.GetRaw(ctx, key)
 	if timer != nil {
 		timer.Stop()
 	}
 	if err != nil {
-		return nil, err
+		return nil, silent(ctx, err)
 	}
 	defer body.Close()
 	sealed, err := io.ReadAll(body)
