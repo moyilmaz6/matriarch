@@ -18,3 +18,20 @@ jobs:
       - run: go test ./...
       - uses: azure/setup-helm@v4
       - run: helm lint charts/matriarch
+
+  cluster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scenarios:
+          - kill cutoff
+          - relay rewind
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: docker pull -q postgres:19.0 && docker pull -q versity/versitygw:v1.10.0
+      - run: python3 gate/gate.py dayone ${{ matrix.scenarios }}
