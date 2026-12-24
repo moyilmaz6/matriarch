@@ -399,11 +399,11 @@ func endpointService(cfg config.Config, a alias) kube.Service {
 	}
 }
 
-// budget lets Kubernetes evict at most one member at a time; the controller's own deletes do not go through it.
-func budget(cfg config.Config) kube.PodDisruptionBudget {
+// budget lets Kubernetes evict one of members at a time; the controller's own deletes do not go through it. It counts by minAvailable, since Kubernetes resolves maxUnavailable only for pods whose owner has a scale subresource.
+func budget(cfg config.Config, members int) kube.PodDisruptionBudget {
 	return kube.PodDisruptionBudget{
 		TypeMeta: kube.TypeMeta{APIVersion: "policy/v1", Kind: "PodDisruptionBudget"},
 		Meta:     kube.Meta{Name: Budget(cfg.Name), Namespace: cfg.Kubernetes.Namespace, Labels: kube.Labels{LabelCluster: cfg.Name, LabelManagedBy: ManagedBy}},
-		Spec:     kube.BudgetSpec{MaxUnavailable: json.RawMessage("1"), Selector: kube.LabelSelector{MatchLabels: Selector(cfg.Name, ComponentMember)}},
+		Spec:     kube.BudgetSpec{MinAvailable: json.RawMessage(strconv.Itoa(members - 1)), Selector: kube.LabelSelector{MatchLabels: Selector(cfg.Name, ComponentMember)}},
 	}
 }
