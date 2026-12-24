@@ -1,3 +1,4 @@
+// Package authority reads the certificates cert-manager issues and checks that a peer's is of the same database.
 package authority
 
 import (

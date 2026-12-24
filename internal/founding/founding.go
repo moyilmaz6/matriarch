@@ -1,3 +1,4 @@
+// Package founding decides how a cluster begins: empty, restored from a store, recovered from a surviving disk, or built from another cluster. It does no input or output.
 package founding
 
 import (

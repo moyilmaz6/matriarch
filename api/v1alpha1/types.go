@@ -1,3 +1,4 @@
+// Package v1alpha1 is the Postgres custom resource: what a user asks for in its spec, and what the operator answers in its status.
 package v1alpha1
 
 // The resource's group, version and names.

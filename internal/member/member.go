@@ -1,3 +1,4 @@
+// Package member is an instance in a cluster of 3 or 5: it votes, leads, follows, and fences itself, by what safety decides.
 package member
 
 import (

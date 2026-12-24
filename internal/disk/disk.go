@@ -1,3 +1,4 @@
+// Package disk is what a member remembers beside its data directory: its identity, its vote and the other members' addresses.
 package disk
 
 import (

@@ -1,3 +1,5 @@
+// Command matriarch is the operator, and the agent beside every Postgres, in one binary.
+//
 // The binary verifies an https store by the CA roots it carries, wherever it runs: the Postgres image holds one self-signed certificate, which Go would take for the system's roots.
 //
 //go:debug x509usefallbackroots=1

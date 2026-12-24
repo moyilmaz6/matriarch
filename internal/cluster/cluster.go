@@ -1,3 +1,4 @@
+// Package cluster is the words every other package shares: members and their membership, terms, positions in the log (WAL), and the messages members send. A term is also the number of the history (Postgres timeline) its primary writes.
 package cluster
 
 import (

@@ -1,3 +1,4 @@
+// Package kube is the part of the Kubernetes API the operator uses, without Kubernetes' own client library.
 package kube
 
 import (

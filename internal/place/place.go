@@ -1,3 +1,4 @@
+// Package place reads and writes the markers a cluster keeps in its folder of the store: its identity, its founding and "stopped here".
 package place
 
 import (

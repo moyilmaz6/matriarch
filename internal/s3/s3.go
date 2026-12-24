@@ -1,3 +1,4 @@
+// Package s3 speaks the part of S3 that Matriarch needs, conditional writes included.
 package s3
 
 import (

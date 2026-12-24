@@ -1,3 +1,4 @@
+// Package door forwards a client's connection, bytes untouched, to the instance that serves writes or reads now.
 package door
 
 import (

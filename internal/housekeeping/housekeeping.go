@@ -1,3 +1,4 @@
+// Package housekeeping decides the one next change the controller makes to pods and disks. It does no input or output.
 package housekeeping
 
 import (

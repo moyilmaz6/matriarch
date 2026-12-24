@@ -1,3 +1,4 @@
+// Package atomicfile writes a file whole and durable, or not at all.
 package atomicfile
 
 import (

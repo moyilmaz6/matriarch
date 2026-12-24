@@ -1,3 +1,4 @@
+// Package seal encrypts what goes into the store and checks what comes out, with an object's name bound to its content.
 package seal
 
 import (

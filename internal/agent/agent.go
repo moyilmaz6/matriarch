@@ -1,3 +1,4 @@
+// Package agent is the body every instance runs on beside its Postgres: the one loop, and what a member, one instance and a read replica do the same way.
 package agent
 
 import (

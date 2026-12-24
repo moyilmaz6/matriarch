@@ -1,3 +1,4 @@
+// Package report makes the status from what the controller knows, and the events for what changed in it.
 package report
 
 import (
