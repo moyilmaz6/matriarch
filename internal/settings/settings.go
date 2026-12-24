@@ -1,3 +1,4 @@
+// Package settings decides the Postgres settings: sized from the machine, given by the user, or held by Matriarch.
 package settings
 
 import (

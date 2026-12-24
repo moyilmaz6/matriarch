@@ -1,3 +1,4 @@
+// Package postgres runs Postgres and its own tools: every start, stop, promotion, rewind and restore, and what the instance says of itself.
 package postgres
 
 import (

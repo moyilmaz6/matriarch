@@ -1,3 +1,4 @@
+// Package cable carries data between Postgres and the store: it ships the log (WAL), takes copies (base backups), fills empty disks from them and deletes what no kept copy needs. It decides nothing for the cluster.
 package cable
 
 import (

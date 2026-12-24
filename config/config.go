@@ -1,3 +1,4 @@
+// Package config is the desired state of one database, as a Postgres object's spec holds it, with its defaults and what it refuses.
 package config
 
 import (

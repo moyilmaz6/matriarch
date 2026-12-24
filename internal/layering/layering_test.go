@@ -1,3 +1,4 @@
+// Package layering holds the test of which package may import which.
 package layering
 
 import (

@@ -1,3 +1,4 @@
+// Package replica is a read replica in another region: it replays the log from the store, and never votes or confirms a write.
 package replica
 
 import (

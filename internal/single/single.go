@@ -1,3 +1,4 @@
+// Package single is a database of one instance, whose commits wait until the store holds their log.
 package single
 
 import (

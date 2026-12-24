@@ -1,3 +1,4 @@
+// Package controller is the operator: for each Postgres object it reads what Kubernetes, the members and the store say, and makes the one change housekeeping decides on.
 package controller
 
 import (

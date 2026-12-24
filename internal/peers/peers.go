@@ -1,3 +1,4 @@
+// Package peers carries messages between members, and from the controller to them, over mutual TLS.
 package peers
 
 import (

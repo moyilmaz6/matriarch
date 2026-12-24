@@ -1,3 +1,4 @@
+// Package endpoint is what an application connects with: the service names, the ports and the keys of its Secret.
 package endpoint
 
 import "fmt"

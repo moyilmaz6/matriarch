@@ -1,3 +1,4 @@
+// Package status is the report of one database that the operator serves over HTTP and writes on the Postgres object.
 package status
 
 import "time"

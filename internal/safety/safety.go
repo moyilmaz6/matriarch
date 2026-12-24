@@ -1,3 +1,4 @@
+// Package safety is the core that keeps two primaries and lost writes from happening: the vote, the fence and the commit rule. It decides from what a member knows first-hand; hearsay, what others said, may start an act and never allows one. It does no input or output.
 package safety
 
 import (

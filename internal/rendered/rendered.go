@@ -1,3 +1,4 @@
+// Package rendered is the config as the controller hands it to a cluster's pods, and the timers that follow from it.
 package rendered
 
 import (

@@ -1,3 +1,4 @@
+// Package standin is the synchronous standby of one instance: to Postgres it is a standby, and it confirms the log once the store holds it.
 package standin
 
 import (
