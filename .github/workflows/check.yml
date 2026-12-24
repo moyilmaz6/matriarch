@@ -30,6 +30,10 @@ jobs:
         scenarios:
           - kill cutoff
           - relay rewind
+          - replace s3down
+          - restore
+          - recover
+          - single
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
