@@ -26,9 +26,17 @@ func canFollow(l cluster.Log, lineage cluster.Lineage) bool {
 }
 
 func mayVoteFor(k Knowledge, candidate cluster.MemberID, term cluster.Term, theirs cluster.History) bool {
-	return !lost(k) && !k.Log.Empty() && (k.Cluster == "" || k.Log.Cluster == k.Cluster) && candidate != k.Self &&
-		term > k.Log.History().Term && k.Memory.Permits(cluster.VoteMemory{Term: term, VotedFor: candidate}) &&
-		!theirs.Behind(k.Log.History())
+	mine := k.Log.History()
+	otherCluster := k.Cluster != "" && k.Log.Cluster != k.Cluster
+	switch {
+	case lost(k), k.Log.Empty(), otherCluster:
+	case candidate == k.Self:
+	case term <= mine.Term, !k.Memory.Permits(cluster.VoteMemory{Term: term, VotedFor: candidate}):
+	case theirs.Behind(mine):
+	default:
+		return true
+	}
+	return false
 }
 
 func keptVoter(k Knowledge) Knowledge {
