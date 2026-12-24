@@ -255,6 +255,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 **3 or 5**
 - Writes continue. S3 is never on the commit path, also in a long outage.
 - A new primary is voted in among the members that have read, since they started, that the cluster was not stopped. One that restarted during the outage follows and votes but is not ready, so no node drain takes another, and leads once S3 answers. If all restarted, writes wait for S3.
+- A Postgres that starts asks S3 for log before it asks the primary. When S3 is silent it waits 2 seconds for it once, then asks nothing for 10 seconds, so a takeover does not wait for S3 file after file.
 - The primary holds the unshipped log up to a limit. Past it, Matriarch keeps writing, stops holding that log, and reports the backup promise as broken.
 - No confirmed write is lost by this: those are held by the majority of members. What is given up is going back in time across the gap.
 - When S3 returns and log was let go, the cable takes a fresh copy and the report names the exact gap.

@@ -181,7 +181,7 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 	pg := postgres.New(postgres.Config{
 		Bin: bin, Share: share, Data: pgdata, Socket: *data, Member: self,
-		FetchLog: restoreCommand(append([]string{executable, controller.CommandFetchLog, "-" + controller.FlagConfig, *configPath, "-" + controller.FlagCredentials, *credentialsDir}, sealed.args()...)), Hold: hold,
+		FetchLog: restoreCommand(append([]string{executable, controller.CommandFetchLog, "-" + controller.FlagConfig, *configPath, "-" + controller.FlagCredentials, *credentialsDir, "-silent", filepath.Join(*data, "store-silent")}, sealed.args()...)), Hold: hold,
 		TLS: pgTLS, Password: *passwordFile, Replication: timers.Replication,
 		Settings: func() (map[string]string, string, int64, error) {
 			now := fromFile(cfg, *configPath)()
@@ -337,7 +337,9 @@ func keeperTLS(dir string) (*tls.Config, error) {
 	return keeper.TLS(), nil
 }
 
-// runFetchLog is Postgres's restore_command: fetch-log -config C -segment BYTES [-archive-key K] [-store-authority A] [-place P] [-strict] [-own N] %f %p; P is a folder, <store>/<cluster id>, and without -place it reads the folder the config's founding claimed.
+const silentFor = 10 * time.Second
+
+// runFetchLog is Postgres's restore_command: fetch-log -config C -segment BYTES [-archive-key K] [-store-authority A] [-place P] [-silent F] [-strict] [-own N] %f %p; P is a folder, <store>/<cluster id>, and without -place it reads the folder the config's founding claimed. F is the file whose time is when the store last gave no answer: unless strict, nothing is asked for silentFor after it, so a Postgres that starts and asks for file after file waits for a silent store once.
 func runFetchLog(ctx context.Context, log *slog.Logger, args []string) error {
 	flags := flag.NewFlagSet(controller.CommandFetchLog, flag.ContinueOnError)
 	configPath := flags.String(controller.FlagConfig, controller.ConfigFile, "the cluster's desired state")
@@ -346,11 +348,15 @@ func runFetchLog(ctx context.Context, log *slog.Logger, args []string) error {
 	storeAuthority := flags.String(controller.FlagStoreAuthority, "", "the store's own certificate authority; empty is the roots the binary carries")
 	place := flags.String(controller.FlagPlace, "", "the folder to fetch from; empty is the one the config's founding claimed")
 	strict := flags.Bool("strict", false, "stop the recovery when the archive cannot be read")
+	silent := flags.String("silent", "", "the file whose time is when the store last gave no answer")
 	own := flags.Uint64("own", 0, "the disk's own history number; no history file above it is served")
 	segment := flags.Uint64("segment", 0, "the size of a segment of the log, in bytes")
-	usage := fmt.Errorf("%w: fetch-log -config C -segment BYTES [-place P] [-strict] [-own N] FILE PATH", errUsage)
+	usage := fmt.Errorf("%w: fetch-log -config C -segment BYTES [-place P] [-silent F] [-strict] [-own N] FILE PATH", errUsage)
 	if err := flags.Parse(args); err != nil {
 		return usage
+	}
+	if last, err := os.Stat(*silent); err == nil && !*strict && time.Since(last.ModTime()).Abs() < silentFor {
+		return errNotInArchive
 	}
 	err := usage
 	if flags.NArg() == 2 {
@@ -378,6 +384,11 @@ func runFetchLog(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	log.Warn("fetching from the archive failed", "file", flags.Arg(0), "err", err)
+	if *silent != "" && errors.Is(err, cable.ErrSilent) {
+		if err := os.WriteFile(*silent, nil, 0o600); err != nil {
+			log.Warn("the store's silence is not kept", "err", err)
+		}
+	}
 	return errNotInArchive
 }
 
