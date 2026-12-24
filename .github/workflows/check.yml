@@ -14,8 +14,10 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go build ./...
+      - run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race $(go list ./... | grep -v /internal/safety$)
+      - run: go test ./internal/safety
       - uses: azure/setup-helm@v4
       - run: helm lint charts/matriarch
 
