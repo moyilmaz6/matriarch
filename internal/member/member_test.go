@@ -43,6 +43,9 @@ func (p peers) Ask(_ context.Context, _ []string, m cluster.Message) []cluster.A
 	}
 	return nil
 }
+func (p peers) AskUntil(ctx context.Context, to []string, m cluster.Message, _ func([]cluster.Answer) bool) []cluster.Answer {
+	return p.Ask(ctx, to, m)
+}
 func (p peers) Incoming() <-chan cluster.Inbound { return p.incoming }
 
 type disk struct{ member.Disk }
@@ -608,7 +611,7 @@ func TestNothingIsSaidBeforeItIsOnDisk(t *testing.T) {
 			pg := fencing{fenced: fenced, stops: new(atomic.Int32)}
 			a := agent.New(agent.Config{Self: "m-1", Address: "m-1", Timers: agent.Timers{Round: time.Second, PrimaryLost: 10 * time.Second}},
 				slog.New(slog.DiscardHandler), setClock{seconds: seconds, ticks: ticks}, pg, net, cable{})
-			m := member.New(a, member.Config{Desired: desired(3), Timers: member.Timers{AskWindow: time.Second}}, pg, forgetful{fail: c.remember}, place{}, nil, func() {})
+			m := member.New(a, member.Config{Desired: desired(3)}, pg, forgetful{fail: c.remember}, place{}, nil, func() {})
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error)
 			go func() { done <- a.Run(ctx, m) }()

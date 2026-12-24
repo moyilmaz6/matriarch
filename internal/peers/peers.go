@@ -89,6 +89,11 @@ func (n *Network) Wait() { n.sending.Wait() }
 
 // Ask sends message to each address and returns the answers that arrived before ctx ended.
 func (n *Network) Ask(ctx context.Context, to []string, message cluster.Message) []cluster.Answer {
+	return n.AskUntil(ctx, to, message, func([]cluster.Answer) bool { return false })
+}
+
+// AskUntil is Ask that returns as soon as the answers are enough.
+func (n *Network) AskUntil(ctx context.Context, to []string, message cluster.Message, enough func([]cluster.Answer) bool) []cluster.Answer {
 	env, err := n.address().seal(message)
 	if err != nil {
 		n.log.Error("ask not sent", "err", err)
@@ -108,8 +113,11 @@ func (n *Network) Ask(ctx context.Context, to []string, message cluster.Message)
 	for range to {
 		select {
 		case a := <-arrived:
-			if a != nil {
-				answers = append(answers, a)
+			if a == nil {
+				continue
+			}
+			if answers = append(answers, a); enough(answers) {
+				return answers
 			}
 		case <-ctx.Done():
 			return answers

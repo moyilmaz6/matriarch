@@ -167,6 +167,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 **Can it get stuck?**
 - Two members can ask at once and split the votes. Nobody wins; each retries in a new term after a short random wait.
 - That costs time only. It can never give two primaries.
+- Two members seldom ask at once: when the primary is lost, the one with the lowest identity asks first and the others give it a moment, and a member that said yes to a candidate holds its own campaign back.
 - Ask first, vote second: before a real vote, a candidate asks whether a majority would vote for it. Nothing is saved and nobody stops following. A member that still hears a working primary says no, except to the member a handover names.
 - A primary that learns of a newer term stops being primary and restarts as a standby. Like any member it may then ask for a new term, and if it wins it is promoted again. Every win is a promotion, so the history number always equals the term.
 - Three timings are settings: how long the members wait for a silent primary before they ask each other; how long a member may be silent before a replacement is added, 30 minutes by default, from 30 seconds to 24 hours; and how often a standby is rebuilt from S3. Every other timer follows from the first.
