@@ -200,6 +200,25 @@ func TestLossIsWrittenOnceWithTheOldClustersUntil(t *testing.T) {
 	}
 }
 
+// A member that was silent for a moment and came back must not be replaced at its next moment of silence.
+func TestSilenceIsTimedFromItsLastStart(t *testing.T) {
+	c := newCluster(rendered.Config{}, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler))
+	c.seen.cfg.Timing.ReplaceAfter.Duration = time.Minute
+	claim, start := kube.Claim{Meta: kube.Meta{Name: "disk"}}, time.Unix(0, 0)
+	for _, round := range []struct {
+		after        time.Duration
+		silent, past bool
+	}{{0, true, false}, {59 * time.Second, true, false}, {70 * time.Second, false, false}, {80 * time.Second, true, false}, {139 * time.Second, true, false}, {140 * time.Second, true, true}} {
+		c.seen.marks = nil
+		if past := c.past(claim, AnnotationSilentSince, round.silent, start.Add(round.after)); past != round.past {
+			t.Fatalf("after %v past is %v, want %v", round.after, past, round.past)
+		}
+		if m := c.seen.marks["disk"]; m != nil {
+			claim.Meta = m.want
+		}
+	}
+}
+
 // A key reported free is removed from the key file, so it must never be free while an agent may still seal with it.
 func TestNoKeyIsFreeWhileAnAgentMaySealWithIt(t *testing.T) {
 	answer := func(first string, with ...string) *cluster.StatusAnswer {
