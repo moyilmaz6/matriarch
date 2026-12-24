@@ -34,6 +34,9 @@ const (
 	defaultRegion = "us-east-1"
 	attempts      = 4
 	retryPause    = 200 * time.Millisecond
+	// unanswered is how long the store may leave sent bytes without an acknowledgement, and stalled how long no byte may move, before a connection is given up.
+	unanswered = 5 * time.Second
+	stalled    = time.Minute
 )
 
 // Place is one location in S3, written as a path-style URL: https://host[:port]/bucket[/prefix][?region=name]. The region defaults to us-east-1.
@@ -108,13 +111,36 @@ func transportFor(roots *x509.CertPool) *http.Transport {
 		return t.(*http.Transport)
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	transport.ResponseHeaderTimeout = time.Minute
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: giveUp}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		c, err := dialer.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return moving{c}, nil
+	}
 	if roots != nil {
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
 	t, _ := transports.LoadOrStore(roots, transport)
 	return t.(*http.Transport)
+}
+
+// moving is a connection that fails once no byte moves on it for stalled.
+type moving struct{ net.Conn }
+
+func (c moving) Read(b []byte) (int, error) {
+	if err := c.SetReadDeadline(time.Now().Add(stalled)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(b)
+}
+
+func (c moving) Write(b []byte) (int, error) {
+	if err := c.SetDeadline(time.Now().Add(stalled)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(b)
 }
 
 // Once is the client making one attempt at each request.
@@ -334,6 +360,7 @@ func (c *Client) do(ctx context.Context, method, path string, query map[string]s
 				return nil, ctx.Err()
 			}
 			last = err
+			c.http.CloseIdleConnections()
 			continue
 		}
 		if resp.StatusCode == http.StatusConflict || resp.StatusCode >= 500 {
