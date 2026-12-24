@@ -537,12 +537,17 @@ def store_url(suffix=""):
     return f"http://s3.{NS}.svc.cluster.local:{S3_PORT}/{g.BUCKET}/{store_name(suffix)}"
 
 
+def stored_at(suffix, prefix):
+    """The names in a store that start with prefix, each with the time S3 says it was written."""
+    with s3_forward() as port:
+        code, body = s3_request(port, "GET", f"{g.BUCKET}?list-type=2&prefix={store_name(suffix)}/{prefix}")
+    objects = re.findall(r"<Contents>.*?</Contents>", body, re.S) if code == 200 else []
+    return {re.search(r"<Key>(.*?)</Key>", o)[1][len(store_name(suffix)) + 1:]: re.search(r"<LastModified>(.*?)</LastModified>", o)[1] for o in objects}
+
+
 def store_claims(suffix=""):
     """Every founding claim in a store, each the identity it claims with."""
-    with s3_forward() as port:
-        code, body = s3_request(port, "GET", f"{g.BUCKET}?list-type=2&prefix={store_name(suffix)}/foundings/")
-    keys = [chunk.split("</Key>")[0] for chunk in body.split("<Key>")[1:]] if code == 200 else []
-    return [c for k in keys if (c := store_doc(suffix, k[len(store_name(suffix)) + 1:]))]
+    return [c for name in stored_at(suffix, "foundings/") if (c := store_doc(suffix, name))]
 
 
 def folder(suffix=""):
@@ -2110,10 +2115,12 @@ def moved(label, before, old, after, count, why, restart=False, given_up=frozens
     if restart:
         g.check(f"{label}: the operator restarted in the middle of the move answers again, knowing {after} from Kubernetes and the store alone", restart_operator(label))
     claim = wait_until(f"{after}'s claim takes {before}'s folder over", lambda: next((c for c in store_claims() if c.get("TakesOver") == old), None), 600)
-    early = bool(claim) and store_doc("", f"{old}/stopped.json") is None
-    g.check(f"{label}: {after} claims once built ahead, naming {before}'s folder as the one it takes over, before that folder holds its \"stopped here\" marker", early, json.dumps(claim)[:300] if claim else "no claim")
+    g.check(f"{label}: {after} claims once built ahead, naming {before}'s folder as the one it takes over", bool(claim), json.dumps(claim)[:300] if claim else "no claim")
     taken = wait_until(f"the endpoint's names point at {after}", lambda: alias_targets() == alias_wanted(after), 600)
     g.check(f"{label}: {before} stops at its \"stopped here\" marker, and {after} replays up to it and takes the endpoint", bool(taken), f"{alias_targets()}")
+    claimed_at = next((at for name, at in stored_at("", "foundings/").items() if (store_doc("", name) or {}).get("TakesOver") == old), "")
+    stopped_at = stored_at("", f"{old}/stopped.json").get(f"{old}/stopped.json", "")
+    g.check(f"{label}: S3 took {after}'s claim no later than {before}'s \"stopped here\" marker", "" < claimed_at <= stopped_at, f"claim {claimed_at}, marker {stopped_at}")
     stopped = store_doc("", f"{old}/stopped.json") or {}
     last, end = stopped.get("Last", 0), (stopped.get("History") or {}).get("End", 0)
     g.check(f"{label}: {before}'s \"stopped here\" marker names the last record {after} replays through, which ends where the marker's history ends", 0 < last < end, json.dumps(stopped)[:300])
