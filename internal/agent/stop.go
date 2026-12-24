@@ -31,6 +31,14 @@ type Stopping struct {
 	on      bool
 	read    cluster.ClusterID
 	stopped cluster.ClusterID
+	closing *closing
+}
+
+// closing is one close of the cluster to the application for its stop; at is where the log ended once it is done.
+type closing struct {
+	cancel context.CancelFunc
+	done   bool
+	at     cluster.Position
 }
 
 func NewStopping(body *Agent, place StopPlace, log StopLog, wait time.Duration) *Stopping {
@@ -58,6 +66,45 @@ func (s *Stopping) Stopped(ctx context.Context, id cluster.ClusterID) (stopped, 
 		}
 	}, "read whether the folder is stopped here")
 	return false, false
+}
+
+// Close is where the log ended once the cluster was closed to the application for its stop, and whether it was: do closes it once, off the round, and again next round when it fails.
+func (s *Stopping) Close(ctx context.Context, do func(context.Context) (cluster.Position, error)) (at cluster.Position, closed bool) {
+	if s.closing != nil {
+		return s.closing.at, s.closing.done
+	}
+	op, cancel := context.WithCancel(ctx)
+	c := &closing{cancel: cancel}
+	s.closing = c
+	go func() {
+		defer cancel()
+		var at cluster.Position
+		err := s.body.Close(op, func(ctx context.Context) (err error) {
+			at, err = do(ctx)
+			return err
+		})
+		s.body.Deliver(ctx, func() {
+			if s.closing != c {
+				return
+			}
+			if err != nil {
+				s.closing = nil
+				s.body.log.Warn("the cluster is not closed to the application yet; tried again next round", "err", err)
+				return
+			}
+			c.at, c.done = at, true
+			s.body.log.Info("the cluster is closed to the application for its stop", "at", at)
+		})
+	}()
+	return 0, false
+}
+
+// CallOff forgets the close, one still running too: the next stop closes the cluster again and never counts what this one did.
+func (s *Stopping) CallOff() {
+	if s.closing != nil {
+		s.closing.cancel()
+		s.closing = nil
+	}
 }
 
 // Here writes the marker of cluster id's folder once the store holds its log through through, what names: every write that got its yes is in the folder by then. The marker names the last whole record the store holds of that history, as the disk's own log says where it starts and ends, and handedTo, the cluster a switch handed the endpoint to, empty for every other stop. Whether the folder holds the marker is read again if the stop is called off after this.

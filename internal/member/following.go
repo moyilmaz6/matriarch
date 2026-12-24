@@ -177,23 +177,13 @@ func (a *Member) takeSwitch(ctx context.Context, k safety.Knowledge, broken stri
 	return asks
 }
 
-// stopHere is the primary's part in the stop the controller asks for: it closes the cluster to the application once in this primary run, which needs no yes, and its "stopped here" marker is written once the store holds the log through where the log ended then. A stop is no switch: the core never opens it again, only the stop's end does.
+// stopHere is the primary's part in the stop the controller asks for: it closes the cluster to the application once in this primary run, off the round, which needs no yes, and its "stopped here" marker is written once the store holds the log through where the log ended then. A stop is no switch: the core never opens it again, only the stop's end does.
 func (a *Member) stopHere(ctx context.Context, k safety.Knowledge) {
-	if a.stopAt == 0 {
-		err := a.body.Close(ctx, func(ctx context.Context) error {
-			at, err := a.pg.Close(ctx)
-			if err == nil {
-				a.stopAt = at
-				a.log.Info("the cluster is closed to the application for its stop", "at", at)
-			}
-			return err
-		})
-		if err != nil {
-			a.log.Warn("the cluster is not closed to the application yet; tried again next round", "err", err)
-			return
-		}
+	at, closed := a.stopping.Close(ctx, a.pg.Close)
+	if !closed {
+		return
 	}
-	a.stopping.Here(ctx, k.Log.Cluster, cluster.History{Term: k.Log.History().Term, End: a.stopAt}, "", "its last write")
+	a.stopping.Here(ctx, k.Log.Cluster, cluster.History{Term: k.Log.History().Term, End: at}, "", "its last write")
 }
 
 // askedToBeFollowed keeps when a following's slot was asked for; Keep makes it while the ask is younger than PrimaryLost.

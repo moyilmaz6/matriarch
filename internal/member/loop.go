@@ -198,7 +198,7 @@ func (a *Member) observe(ctx context.Context) (safety.Knowledge, error) {
 func (a *Member) want(w Wanted) {
 	was := a.wanted
 	if !w.Stop {
-		a.stopAt = 0
+		a.stopping.CallOff()
 	}
 	if w.Store != was.Store || w.Founding.Kind != was.Founding.Kind || w.Founding.Until != was.Founding.Until || !slices.Equal(w.Founding.Declared, was.Founding.Declared) {
 		a.place = place{reading: a.place.reading, asked: a.place.asked + 1}

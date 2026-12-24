@@ -150,9 +150,7 @@ type Member struct {
 	broken       string
 	switching    switching
 	stopping     *agent.Stopping
-	// stopAt is where the log ended when this primary run closed the cluster for its stop, zero while it has not.
-	stopAt cluster.Position
-	open   bool
+	open         bool
 	// unread is that this member has not read yet whether its cluster stopped here; it does not campaign, open or say it is ready.
 	unread bool
 
