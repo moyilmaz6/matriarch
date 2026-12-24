@@ -227,7 +227,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - The founder initializes Postgres where nobody can reach it, has the cable put the first copy and its log into S3, and stops. Every member then starts as a standby, rebuilds from S3, and they vote.
 - A cluster built from another, in a move, the way back or blue-green, is built ahead first: a standby replaying its source's folder. It claims its folder only once it is caught up and every check passed. Until it claims, it is not a cluster and stops nothing.
 - The first write gets its yes by the mode's own rule. With one instance, the founding's first copy is in the store before it. With 3 or 5, it waits only for a majority, and the cable takes the first copy once the cluster serves.
-- A founding needs S3. A running cluster of 3 or 5 never does; one instance needs it for every commit.
+- A founding needs S3, and so does a member that restarted before it may lead: it first reads whether the cluster was stopped. A running cluster of 3 or 5 needs it for nothing else; one instance needs it for every commit.
 
 ## The bad day: a majority of disks lost
 
@@ -254,6 +254,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 
 **3 or 5**
 - Writes continue. S3 is never on the commit path, also in a long outage.
+- A new primary is voted in among the members that have read, since they started, that the cluster was not stopped. One that restarted during the outage follows and votes but is not ready, so no node drain takes another, and leads once S3 answers. If all restarted, writes wait for S3.
 - The primary holds the unshipped log up to a limit. Past it, Matriarch keeps writing, stops holding that log, and reports the backup promise as broken.
 - No confirmed write is lost by this: those are held by the majority of members. What is given up is going back in time across the gap.
 - When S3 returns and log was let go, the cable takes a fresh copy and the report names the exact gap.

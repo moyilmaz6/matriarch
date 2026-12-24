@@ -86,7 +86,7 @@ func TestMake(t *testing.T) {
 		"a settled round":                  {Make(settled), true},
 		"a settled round that is asked":    {Make(asked), false},
 		"a settled round with a disk soon": {Make(soon), false},
-		"a settled report gone stale":      {Stale(Make(settled), at.Add(time.Hour), time.Minute), false},
+		"a settled report gone stale":      {Stale(Make(settled), at.Add(time.Hour), time.Minute, NoReport), false},
 	} {
 		if c.report.Settled != c.want {
 			t.Errorf("%s: settled %t, want %t", name, c.report.Settled, c.want)

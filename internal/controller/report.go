@@ -28,6 +28,7 @@ import (
 const (
 	blind          = "no slot answers the controller; the members' state is unknown"
 	outsidePrimary = "a disk outside the membership leads until its members hold its log"
+	storeUnread    = "the store cannot be read, so the state is unknown and nothing is changed; until it can, a member that restarted does not lead"
 	placeUnread    = "the place has not been read yet"
 	noReads        = "no standby serves reads, so the read name refuses every connection"
 )
@@ -75,6 +76,8 @@ func (c *Cluster) report(k housekeeping.Knowledge, change housekeeping.Change, d
 		round.Doing, round.Why = "checking the image", checking
 	case !v.Answered():
 		round.Doing, round.Why = "waiting", blind
+	case primary == nil && unread(k) != "":
+		round.Doing, round.Why = "waiting", unread(k)
 	case primary != nil && !v.Membership.Contains(primary.Status.Member):
 		round.Doing, round.Why = "waiting", outsidePrimary
 	case primary != nil && primary.Switch != "":
@@ -84,6 +87,8 @@ func (c *Cluster) report(k housekeeping.Knowledge, change housekeeping.Change, d
 	case round.Why != "":
 	case c.counted != "":
 		round.Why = c.counted
+	case unread(k) != "":
+		round.Why = unread(k)
 	case len(restart) > 0:
 		round.Why = "waits for a restart: " + strings.Join(restart, ", ")
 	case !slices.ContainsFunc(k.Slots[:], func(s housekeeping.Slot) bool { return s.Standing != nil && s.Standing.Status.ServesReads }):
@@ -166,6 +171,20 @@ func resolved(cfg config.Config, major int, runs map[string]string) []status.Set
 		all = append(all, setting)
 	}
 	return all
+}
+
+// unread names the slots whose member has not read yet whether this cluster stopped here; empty when every one has.
+func unread(k housekeeping.Knowledge) string {
+	var slots []string
+	for i, s := range k.Slots {
+		if s.Standing != nil && s.Standing.Unread {
+			slots = append(slots, housekeeping.SlotWord(i, false))
+		}
+	}
+	if len(slots) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s cannot lead until the store says whether this cluster was stopped", strings.Join(slots, " and "))
 }
 
 // waitsForRestart is every setting a member's or a read replica's Postgres says waits for a restart.
@@ -586,10 +605,10 @@ func (r *reporting) diskLeft(k housekeeping.Knowledge, now time.Time) report.Rea
 }
 
 // current is the latest report as it stands now: one older than two rounds' deadlines is no longer believed.
-func (c *Cluster) current(now time.Time) report.Report {
+func (c *Cluster) current(now time.Time, why string) report.Report {
 	c.reports.mu.Lock()
 	defer c.reports.mu.Unlock()
-	return report.Stale(c.reports.latest, now, cmp.Or(c.reports.staleAfter, 2*roundDeadline*rendered.TimersOf(c.cfg.Timing).Round))
+	return report.Stale(c.reports.latest, now, cmp.Or(c.reports.staleAfter, 2*roundDeadline*rendered.TimersOf(c.cfg.Timing).Round), why)
 }
 
 func (c *Cluster) say(ctx context.Context, event report.Event) {

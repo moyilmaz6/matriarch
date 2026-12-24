@@ -51,8 +51,15 @@ func (a *Member) newPrimaryRun() {
 	a.body.ForgetAccess()
 }
 
-// decideOpen keeps the round's Open for Keep, forgets the closed state once the endpoint is handed over, and says once that this cluster serves the endpoint it took. A cluster asked to stop, or whose folder holds its "stopped here" marker, stays closed whatever the core says.
+// decideOpen keeps the round's Open for Keep, forgets the closed state once the endpoint is handed over, and says once that this cluster serves the endpoint it took. A cluster asked to stop, or whose folder holds its "stopped here" marker or is not read yet, stays closed whatever the core says; a standby reads its folder too, so it can open while the store is down.
 func (a *Member) decideOpen(ctx context.Context, k safety.Knowledge) {
+	stopped := a.wanted.Stop
+	a.unread = false
+	if !stopped && !k.Log.Handed() && k.Log.Cluster != "" {
+		var known bool
+		stopped, known = a.stopping.Stopped(ctx, k.Log.Cluster)
+		a.unread = !known
+	}
 	if !k.Postgres.Primary {
 		a.newPrimaryRun()
 		return
@@ -60,8 +67,7 @@ func (a *Member) decideOpen(ctx context.Context, k safety.Knowledge) {
 	if k.Log.Handed() {
 		a.switching.closed = closed{}
 	}
-	stopped, _ := a.stopping.Stopped(ctx, k.Log.Cluster)
-	open := safety.Open(k) && !a.wanted.Stop && !stopped
+	open := safety.Open(k) && !stopped && !a.unread
 	a.open = open
 	a.body.SetAccess(open)
 	if n := k.Log.Number(); open && n > a.switching.served {

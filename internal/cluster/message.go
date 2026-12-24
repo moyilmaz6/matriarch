@@ -152,9 +152,11 @@ type StatusAnswer struct {
 	Membership Membership
 	Founding   string
 	Refused    string
-	Lag        int64
-	Streaming  []MemberID
-	Retired    []MemberID
+	// Unread is that the member has not read yet whether its folder holds its "stopped here" marker, and does not lead until it has.
+	Unread    bool
+	Lag       int64
+	Streaming []MemberID
+	Retired   []MemberID
 	// Followers are the followings a serving primary holds; Broken is why a follower's following is broken, empty while it holds.
 	Followers []Follower
 	Broken    string

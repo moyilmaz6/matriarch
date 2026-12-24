@@ -49,7 +49,7 @@ func (a *Member) round(ctx context.Context) error {
 	}
 	a.known = k
 	a.reads.left = false
-	defer func() { a.body.SetReady(k.Postgres.Running && !a.founding.on && !a.body.Busy()) }()
+	defer func() { a.body.SetReady(k.Postgres.Running && !a.founding.on && !a.unread && !a.body.Busy()) }()
 	if claimed := a.place.state.Claimed; a.building() && claimed != "" {
 		a.peers.Identify(claimed)
 	} else if k.Log.Cluster != "" {
@@ -537,7 +537,7 @@ func (a *Member) promote(ctx context.Context, term cluster.Term) error {
 }
 
 func (a *Member) campaign(ctx context.Context, ask cluster.AskFirst) error {
-	if a.clock.Now().Before(a.quietUntil) || a.yields(a.known, a.hearsay(a.known)) {
+	if a.unread || a.clock.Now().Before(a.quietUntil) || a.yields(a.known, a.hearsay(a.known)) {
 		return nil
 	}
 	a.holdBack(a.base.Timers.Round)
@@ -726,6 +726,7 @@ func (a *Member) statusAnswer() cluster.StatusAnswer {
 		Status:          status,
 		Founding:        a.founding.waits,
 		Refused:         cmp.Or(a.founding.refused, a.switchRefused()),
+		Unread:          a.unread && !a.founding.on,
 		Lag:             a.reads.lag,
 		Handover:        a.known.Log.LastHandover(),
 		Restart:         a.known.Postgres.Restart,

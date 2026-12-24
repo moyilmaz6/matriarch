@@ -47,6 +47,8 @@ type Controller struct {
 	serving *Cluster
 	// refusal is why the desired state of the last round cannot be run, and refused the fingerprint of that state; empty when it can.
 	refusal, refused string
+	// storeUnread is that the last round could not read the store.
+	storeUnread bool
 }
 
 // Connect reaches one cluster of the config: its members, and its place and cable, which read the cluster's config of the round at each use and the cluster its members run.
@@ -246,6 +248,9 @@ func (c *Controller) round(ctx context.Context) error {
 	readCtx, cancel := context.WithTimeout(ctx, rendered.TimersOf(c.now.Timing).PlaceWait)
 	defer cancel()
 	_, folders, err := c.store.Folders(readCtx)
+	c.mu.Lock()
+	c.storeUnread = err != nil
+	c.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("read the stopped folders: %w", err)
 	}
@@ -933,7 +938,7 @@ func (c *Controller) heardOf(name string) *cluster.StatusAnswer {
 // refusalOf is what the cluster's last report refuses.
 func (c *Controller) refusalOf(name string) string {
 	if run := c.run(name); run != nil {
-		return run.current(time.Now()).Refusal
+		return run.current(time.Now(), report.NoReport).Refusal
 	}
 	return ""
 }
@@ -1114,15 +1119,18 @@ func (c *Controller) refuse(ctx context.Context, fingerprint string, err error) 
 // Current is the serving cluster's latest report as it stands now, or the refusal of a desired state that cannot be run; before its first round, an empty one that is no longer believed.
 func (c *Controller) Current(now time.Time) report.Report {
 	c.mu.Lock()
-	run, why, fingerprint := c.serving, c.refusal, c.refused
+	run, why, fingerprint, unknown := c.serving, c.refusal, c.refused, report.NoReport
+	if c.storeUnread {
+		unknown = storeUnread
+	}
 	c.mu.Unlock()
 	switch {
 	case why != "":
 		return refused(now, fingerprint, why)
 	case run == nil:
-		return report.Stale(report.Report{}, now, 0)
+		return report.Stale(report.Report{}, now, 0, unknown)
 	}
-	return run.current(now)
+	return run.current(now, unknown)
 }
 
 // ReasonSpecRefused is the event of a spec that cannot be run.

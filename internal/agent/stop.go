@@ -60,11 +60,12 @@ func (s *Stopping) Stopped(ctx context.Context, id cluster.ClusterID) (stopped, 
 	return false, false
 }
 
-// Here writes the marker of cluster id's folder once the store holds its log through through, what names: every write that got its yes is in the folder by then. The marker names the last whole record the store holds of that history, as the disk's own log says where it starts and ends, and handedTo, the cluster a switch handed the endpoint to, empty for every other stop.
+// Here writes the marker of cluster id's folder once the store holds its log through through, what names: every write that got its yes is in the folder by then. The marker names the last whole record the store holds of that history, as the disk's own log says where it starts and ends, and handedTo, the cluster a switch handed the endpoint to, empty for every other stop. Whether the folder holds the marker is read again if the stop is called off after this.
 func (s *Stopping) Here(ctx context.Context, id cluster.ClusterID, through cluster.History, handedTo cluster.ClusterID, what string) {
-	if s.stopped == id {
+	if s.stopped == id || s.on {
 		return
 	}
+	s.read = ""
 	var last cluster.Position
 	s.run(ctx, func(ctx context.Context) (bool, error) {
 		holds, err := s.place.Holds(ctx, id)
