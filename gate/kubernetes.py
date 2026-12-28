@@ -861,11 +861,8 @@ def membership_events(pod):
 def scenario_wipe():
     primary, victim = a_standby()
     before, old = pod_info(victim), identity(victim)
-    pv = kubectl("get", "pvc", before["claim"], "-o", "jsonpath={.spec.volumeName}").stdout.strip()
-    folder = next((d for d in g.docker("exec", before["node"], "ls", STORAGE).stdout.split() if d == f"{pv}_{NS}_{before['claim']}"), None)
-    if not g.check("wipe: the disk's folder is on its node", bool(folder), f"{pv} on {before['node']}"):
+    if not g.check("wipe: the disk's folder is on its node", bool(empty_disk(before)), f"{before['claim']} on {before['node']}"):
         return
-    g.docker("exec", before["node"], "find", f"{STORAGE}/{folder}", "-mindepth", "1", "-delete")
     kubectl("delete", "pod", victim, "--grace-period=2", "--wait=true", timeout=60)
     say(f"emptied {victim}'s disk on {before['node']} and deleted its pod")
 
@@ -1116,7 +1113,7 @@ def empty_disk(info):
     pv = kubectl("get", "pvc", info["claim"], "-o", "jsonpath={.spec.volumeName}").stdout.strip()
     folder = next((d for d in g.docker("exec", info["node"], "ls", STORAGE).stdout.split() if d == f"{pv}_{NS}_{info['claim']}"), None)
     if folder:
-        g.docker("exec", info["node"], "find", f"{STORAGE}/{folder}", "-mindepth", "1", "-delete")
+        g.docker("exec", info["node"], "sh", "-c", f"until find {STORAGE}/{folder} -mindepth 1 -delete 2>/dev/null; do sleep 0.1; done")
     return folder
 
 
