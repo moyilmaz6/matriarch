@@ -23,7 +23,7 @@ type Postgres interface {
 	Write(ctx context.Context, record cluster.Record) error
 	Create(ctx context.Context) error
 	StartPrivately(ctx context.Context) error
-	Reached(ctx context.Context, number cluster.Term, at cluster.Position) (cluster.Position, error)
+	Reached(ctx context.Context, source cluster.History, last cluster.Position) (cluster.Position, error)
 	Older() bool
 	Upgrade(ctx context.Context) (unfit string, err error)
 	Ahead(ctx context.Context, place string, highest cluster.Term) (unfit string, err error)

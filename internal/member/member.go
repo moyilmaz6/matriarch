@@ -25,7 +25,7 @@ type Postgres interface {
 	Create(ctx context.Context) error
 	PromotePrivately(ctx context.Context) error
 	StartPrivately(ctx context.Context) error
-	Reached(ctx context.Context, number cluster.Term, at cluster.Position) (cluster.Position, error)
+	Reached(ctx context.Context, source cluster.History, last cluster.Position) (cluster.Position, error)
 	Close(ctx context.Context) (cluster.Position, error)
 	Uncarried(ctx context.Context) (cluster.Uncarried, error)
 	Unfollow(ctx context.Context, slot string) error

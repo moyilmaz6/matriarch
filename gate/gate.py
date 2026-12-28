@@ -67,6 +67,7 @@ NAMESPACE = "gate"
 SEGMENT = 16 << 20
 SEALED = len(b"MTR1") + 8 + 12 + 16
 STRANDED = 1_000_000
+SLOW_FETCH = 2
 REWINDS = "/tmp/pg_rewinds"
 HOLD = "/tmp/pg_rewind_hold"
 SCENARIOS = ["dayone", "password", "settings", "kill", "cutoff", "replace", "s3down", "resize", "relay", "rewind", "retire", "outside", "restore", "recover", "follow", "switch", "switchkill", "switchopen", "replica", "single"]
@@ -390,6 +391,11 @@ def controller_tls(cluster):
     if not cluster.controller:
         cluster.controller = issue(cluster.name, "controller", "controller", cluster.endpoint())
     return cluster.controller
+
+
+def slow_fetch(member, place):
+    script = f'#!/bin/sh\ncase "$1 $*" in fetch-log*{place}*) sleep {SLOW_FETCH};; esac\nexec {AGENT}.real "$@"\n'
+    as_root(member.name, f"printf %s {quote(script)} > {AGENT}.slow && chmod 0755 {AGENT}.slow && mv {AGENT} {AGENT}.real && mv {AGENT}.slow {AGENT}")
 
 
 def add_member(cluster):
@@ -1560,18 +1566,22 @@ def scenario_restore(cluster, writer):
     check("restore: every confirmed write is shipped before the restores begin", shipped)
 
     until = datetime.fromtimestamp(moment / 1e6, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    writer.resume()
     whole = Cluster("r1", cluster.binaries, archive={"restoreFrom": [folder_url(cluster)]})
     back = Cluster("r2", cluster.binaries, archive={"restoreFrom": [folder_url(cluster)], "restoreUntil": until})
     for c in (whole, back):
         docker("cp", c.config_file(), f"{CLIENT}:/tmp/{c.name}.json")
         for _ in range(3):
-            add_member(c)
+            m = add_member(c)
+            if c is whole:
+                slow_fetch(m, folder(cluster))
     watch = Stopwatch()
     up = {}
     for c in (whole, back):
         up[c] = wait_until(f"{c.name} has one primary, followed", lambda c=c: one_primary_followed(c), 150)
         check(f"restore: {c.name} is founded from the first cluster's place; one primary, followed by the other two", bool(up[c]),
               f"after {watch}")
+    writer.hold()
     if not all(up.values()):
         return
 
