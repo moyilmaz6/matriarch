@@ -1,0 +1,37 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: '17 8 * * *'
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scenarios:
+          - standby ended primary wipe resize renew hung outage
+          - silent badday
+          - roll
+          - trial
+          - exits rebuild
+          - replica
+          - upgrade
+          - moves
+          - rotate
+          - single
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+      - run: docker pull -q postgres:19.0 && docker pull -q postgres:18 && docker pull -q versity/versitygw:v1.10.0
+      - run: python3 gate/kubernetes.py dayone ${{ matrix.scenarios }}
