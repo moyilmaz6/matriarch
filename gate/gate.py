@@ -1230,7 +1230,7 @@ def relays(cluster):
 
 def scenario_relay(cluster, writer):
     primary = one_primary_followed(cluster)
-    in_container(primary.name, f"{BIN}/pg_ctl -D {PGDATA} -m fast -w stop >/dev/null", timeout=60)
+    in_container(primary.name, f"pid=$(head -n 1 {PGDATA}/postmaster.pid) && {BIN}/pg_ctl -D {PGDATA} -m fast -W stop >/dev/null && while kill -0 $pid 2>/dev/null; do sleep 0.05; done", timeout=60)
     stopped_at = time.monotonic()
     say(f"stopped {primary.name}'s Postgres; its agent keeps running")
     seen, standby_after, elected = [], None, None
