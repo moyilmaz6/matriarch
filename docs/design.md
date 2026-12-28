@@ -2,8 +2,6 @@
 
 Never lose a write. Stop, then recover alone.
 
-*This file mirrors the design whiteboard. The whiteboard is where the design is discussed and decided; this file is updated with it.*
-
 ## What it promises
 
 | Instances | High availability | Durability | Maintenance |
@@ -728,9 +726,3 @@ What is not built, in one place. Each is recorded in the section named after it;
 - A rule for a slow but not dead primary. ("Known edges")
 - The set-aside mode and its settings. ("Member lifecycle: one way in")
 - Read replicas built ahead from the follower's folder before a major switch, so the region's reads have no gap. ("Reads")
-
-## Not to forget
-
-- Redo the math with better inputs
-- Turn on the Postgres cancel switch when it exists
-- From the experiments: one unique name per disk, rank by term and never by position alone, no automatic crash restart
