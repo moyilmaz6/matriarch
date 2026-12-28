@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.3 (2026-12-28)
+
+### Fixes
+
+- a restore from a cluster that is still writing is no longer refused (12c7bf6)
+
 ## v0.2.2 (2026-12-24)
 
 ### Fixes
