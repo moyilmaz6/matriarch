@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
 
 jobs:
   check:
@@ -21,18 +22,21 @@ jobs:
       - uses: azure/setup-helm@v4
       - run: helm lint charts/matriarch
 
-  cluster:
+  docker:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         scenarios:
-          - kill cutoff
-          - relay rewind
-          - replace s3down
-          - restore
-          - recover
+          - password kill cutoff replace s3down resize
+          - settings relay rewind retire outside
+          - restore recover
+          - follow
+          - switch
+          - switchkill
+          - switchopen
+          - replica
           - single
     steps:
       - uses: actions/checkout@v4
