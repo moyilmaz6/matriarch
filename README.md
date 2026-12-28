@@ -45,7 +45,7 @@ kubectl -n shop create secret generic orders-password --from-literal=password="$
 
 Store `orders.key` somewhere safe outside the cluster, such as your password manager. Without it the backups cannot be read.
 
-On EKS you can skip `orders-s3` and use Pod Identity or IRSA instead; see [S3 access without keys](runbook.md#backups).
+On EKS you can skip `orders-s3` and use Pod Identity or IRSA instead: leave out `backup.credentials`, set `serviceAccountName` to a ServiceAccount with access to the bucket, and give the operator's ServiceAccount `matriarch` the same access.
 
 **4. Create the database.** Set your bucket in `examples/postgres.yaml`, then:
 
@@ -70,7 +70,7 @@ orders   3           healthy   true      2m
 | Check on it | `kubectl get postgres -n shop` and `kubectl describe postgres orders -n shop` |
 | Remove it | `kubectl delete postgres orders -n shop`. Disks and backups are kept. |
 
-The [runbook](runbook.md) covers upgrades, recovery, restores and read replicas. [docs/reference.md](docs/reference.md) lists every spec field. [docs/design.md](docs/design.md) explains how Matriarch keeps your data safe.
+The [resource definition](charts/matriarch/crds/postgres.yaml) lists every spec field.
 
 ## From Go
 

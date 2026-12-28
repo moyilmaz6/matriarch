@@ -1,4 +1,4 @@
-# docs/reference.md lists every field.
+# charts/matriarch/crds/postgres.yaml lists every field.
 apiVersion: matriarch.moyilmaz.com/v1alpha1
 kind: Postgres
 metadata:

@@ -1,4 +1,4 @@
-# See "Read replicas" in runbook.md for the Secrets and issuer it needs.
+# Needs the home database's key and password Secrets, S3 credentials, and an issuer on the same root CA.
 apiVersion: matriarch.moyilmaz.com/v1alpha1
 kind: Postgres
 metadata:
