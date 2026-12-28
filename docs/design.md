@@ -695,19 +695,6 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 | Store down, one instance | Commits wait for the store | Stops, recovers alone |
 | Bad Matriarch rollout | One member first, proven in a real handover | Caught early, not guaranteed |
 
-## Durability math, typical inputs
-
-| Shape and disk | Writes down | Loss event, upper bound | Loss event, tighter | Below full copies |
-|---|---|---|---|---|
-| 3, network disk | 55 min/yr | 1 in 1,300 yr | 1 in 1,300 yr | 0.13 h/yr |
-| 5, network disk | 55 min/yr | 1 in 7.7 million yr | 1 in 22 billion yr | 0.17 h/yr |
-| 3, local disk | 210 min/yr | 1 in 2 yr | 1 in 2 yr | 48 h/yr |
-| 5, local disk | 63 min/yr | 1 in 90 yr | 1 in 420,000 yr | 80 h/yr |
-
-Inputs are rough estimates, so read the ratios, not the absolute numbers. Local-disk rows are probably too pessimistic. 6 members came out no better than 5.
-
-One instance is not in the table. Every confirmed write is in the store before its yes, so losing the disk loses no confirmed write; a loss needs the store to lose it. Its writes are down while it restarts, while it waits for a lost disk to be reported gone, while it is restored from the store, and while the store is down.
-
 ## Known edges, for building
 
 None of these changes the model. They are things to get right when building.
