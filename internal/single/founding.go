@@ -227,7 +227,7 @@ func (s *Single) filledTo(ctx context.Context, source cluster.Source, point clus
 	if err != nil {
 		return err
 	}
-	reached, err := s.pg.Reached(ctx, source.History.Term, source.Last)
+	reached, err := s.pg.Reached(ctx, source.History, source.Last)
 	if err != nil {
 		return err
 	}
@@ -301,7 +301,7 @@ func (s *Single) reaches(ctx context.Context, log cluster.Log) (unfit, err error
 		return errors.Join(errStoreUnread, cluster.ErrUnreachable), nil
 	}
 	from := s.source()
-	reached, err := s.pg.Reached(ctx, from.History.Term, from.Last)
+	reached, err := s.pg.Reached(ctx, from.History, from.Last)
 	if err != nil {
 		return nil, err
 	}

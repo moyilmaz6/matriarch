@@ -32,7 +32,8 @@ func (p *Postgres) ReadLogUntil(ctx context.Context, end cluster.Position) (clus
 	return log, nil
 }
 
-func (p *Postgres) Reached(ctx context.Context, number cluster.Term, at cluster.Position) (cluster.Position, error) {
+// Reached is where the last whole record ends in the log the source held when the fill began, or zero when the disk lacks the segment where last lies.
+func (p *Postgres) Reached(ctx context.Context, source cluster.History, last cluster.Position) (cluster.Position, error) {
 	l, err := p.layout(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("read the log reached: %w", err)
@@ -41,15 +42,15 @@ func (p *Postgres) Reached(ctx context.Context, number cluster.Term, at cluster.
 	if err != nil {
 		return 0, fmt.Errorf("read the log reached: %w", err)
 	}
-	on := files.onTimeline(uint32(number))
+	on := files.onTimeline(uint32(source.Term))
 	if !slices.ContainsFunc(on, func(s segment) bool {
-		return s.start(l.segment) <= at && at < s.start(l.segment)+cluster.Position(l.segment)
+		return s.start(l.segment) <= last && last < s.start(l.segment)+cluster.Position(l.segment)
 	}) {
 		return 0, nil
 	}
-	end, found, err := p.endOfLog(ctx, on, l)
-	if err != nil || !found {
-		return 0, err
+	_, end, _, err := p.lastRecord(ctx, on, l, source.End)
+	if err != nil {
+		return 0, fmt.Errorf("read the log reached: %w", err)
 	}
 	return end, nil
 }
@@ -63,27 +64,34 @@ func (p *Postgres) LastRecord(ctx context.Context, number cluster.Term, until cl
 	if err != nil {
 		return 0, 0, fmt.Errorf("read the last record: %w", err)
 	}
-	on := before(files.onTimeline(uint32(number)), l.segment, until)
-	for i := len(on) - 1; i >= 0; i-- {
+	start, end, found, err := p.lastRecord(ctx, files.onTimeline(uint32(number)), l, until)
+	switch {
+	case err != nil:
+		return 0, 0, fmt.Errorf("read the last record: %w", err)
+	case !found:
+		return 0, 0, fmt.Errorf("no whole record of history number %d ends at or before %s on the disk", number, until)
+	}
+	return start, end, nil
+}
+
+func (p *Postgres) lastRecord(ctx context.Context, on []segment, l layout, until cluster.Position) (start, end cluster.Position, found bool, err error) {
+	on = before(on, l.segment, until)
+	for i := len(on) - 1; i >= 0 && !found; i-- {
 		out, err := p.dump(ctx, on[i], on[len(on)-1], "", until)
 		if err != nil {
-			return 0, 0, fmt.Errorf("read the last record: %w", err)
+			return 0, 0, false, err
 		}
-		found := false
 		for line := range strings.Lines(out) {
 			at, length, ok, err := recordOf(line)
 			if err != nil {
-				return 0, 0, fmt.Errorf("read the last record: %w", err)
+				return 0, 0, false, err
 			}
 			if e := l.end(at, length); ok && e <= until {
 				start, end, found = at, e, true
 			}
 		}
-		if found {
-			return start, end, nil
-		}
 	}
-	return 0, 0, fmt.Errorf("no whole record of history number %d ends at or before %s on the disk", number, until)
+	return start, end, found, nil
 }
 
 func (p *Postgres) readLog(ctx context.Context, until cluster.Position) (cluster.Log, error) {

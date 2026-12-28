@@ -223,7 +223,7 @@ func (a *Member) reaches(ctx context.Context, source cluster.Source, point clust
 	if err != nil {
 		return err
 	}
-	reached, err := a.pg.Reached(ctx, source.History.Term, source.Last)
+	reached, err := a.pg.Reached(ctx, source.History, source.Last)
 	if err != nil {
 		return err
 	}
