@@ -75,3 +75,7 @@ The [runbook](runbook.md) covers upgrades, recovery, restores and read replicas.
 ## From Go
 
 Repositories that build their deployment in Go can import the `Postgres` type from `github.com/moyilmaz6/matriarch/api/v1alpha1`.
+
+## License
+
+[MIT](LICENSE)
