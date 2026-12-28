@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// Matriarch's settings must never be overridden: every owned name, the prefix forms and the include directives are refused.
 func TestRefuseMatriarchsNames(t *testing.T) {
 	names := []string{"recovery_target_time", "recovery_target_lsn", "ssl_cert_file", "ssl_ciphers", "include", "include_if_exists", "include_dir"}
 	for owned := range Owned {

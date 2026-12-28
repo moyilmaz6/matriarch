@@ -7,10 +7,8 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// builds is a founding from another cluster: a move, the way back or blue-green.
 func builds(k Knowledge) bool { return k.Intent.Kind == Moving || k.Intent.Kind == Following }
 
-// OfSource is whether log is the log of a cluster the config builds from.
 func OfSource(intent Intent, log cluster.Log) bool {
 	return !log.Empty() && slices.ContainsFunc(intent.RestoreFrom, func(folder string) bool {
 		_, id, ok := cluster.FolderOf(folder)
@@ -18,7 +16,6 @@ func OfSource(intent Intent, log cluster.Log) bool {
 	})
 }
 
-// build founds a cluster from another. Every member's disk is built ahead from the source and checked; once every member is, each holds its replay, and the first to claim founds. The founder catches up, through the last record of a move's "stopped here" marker or to a follower's slot; with one instance, or across majors, it takes the first copy before its term start, and with 3 or 5 the others follow it from its term start.
 func build(k Knowledge) Decision {
 	switch marker := k.Place.Identity; {
 	case !k.Place.Reachable:
@@ -39,7 +36,6 @@ func build(k Knowledge) Decision {
 	return buildMember(k, from)
 }
 
-// buildAhead builds the disk ahead from the source, holds it once every member is built ahead, and then claims; a check that fails refuses before anything is claimed, and what following cannot carry is checked again while the disk replays.
 func buildAhead(k Knowledge) Decision {
 	from, ok := Choose(k.Sources, 0)
 	if !ok {
@@ -82,7 +78,6 @@ func buildAhead(k Knowledge) Decision {
 	}})
 }
 
-// aheadStep builds the disk ahead: an empty disk is filled from the source's newest copy, one that holds a placed copy of it replays again.
 func aheadStep(k Knowledge, from cluster.Source) Decision {
 	switch {
 	case blank(k):
@@ -93,17 +88,14 @@ func aheadStep(k Knowledge, from cluster.Source) Decision {
 	return do(Discard{}, Ahead{Source: from})
 }
 
-// aheadPeers are the members heard built ahead, lowest first.
 func aheadPeers(k Knowledge) []cluster.Status {
 	return filter(heard(k), func(p cluster.Status) bool { return p.Ahead && !p.Unreadable })
 }
 
-// firstCopied is whether the founding's first copy is in the store before its term start: with one instance, and where the founder upgrades, so its members cannot follow it.
 func firstCopied(k Knowledge, from cluster.Source) bool {
 	return k.Members == 1 || from.Major != k.Place.Identity.Major
 }
 
-// buildFounder is the claim's founder: it catches up, upgrades where the majors differ, and writes its term start, after the first copy or for its members to follow.
 func buildFounder(k Knowledge, from cluster.Source) Decision {
 	marker := k.Place.Identity
 	if !marker.Membership.Contains(k.Self) {
@@ -121,7 +113,6 @@ func buildFounder(k Knowledge, from cluster.Source) Decision {
 	return foundForMembers(k, written)
 }
 
-// catchUp brings the founder's disk to where the founding begins, checked as it is made; a disk that already left the source's history in an earlier run of the agent, or replayed past that point, as one built ahead from a folder that stopped before it does, is discarded and filled again.
 func catchUp(k Knowledge, from cluster.Source) Decision {
 	point, source, d, ok := founderPoint(k, from)
 	if !ok {
@@ -137,7 +128,6 @@ func catchUp(k Knowledge, from cluster.Source) Decision {
 	return withAsk(d, Fill{Source: source, Point: point})
 }
 
-// founderPoint is where the founder's catch-up stops and the source as it replays it: for a move or the way back, once the folder it takes over stopped, through the last record the source folder's own "stopped here" marker names, the same folder for a move; for a follower, just before the slot the cluster it follows answers with. d carries the follower's ask, and the wait or refusal while ok is false.
 func founderPoint(k Knowledge, from cluster.Source) (cluster.Point, cluster.Source, Decision, bool) {
 	marker := k.Place.Identity
 	if k.Intent.Kind == Moving {
@@ -178,7 +168,6 @@ func withAsk(d Decision, steps ...Step) Decision {
 	return do(append(slices.Clone(d.Steps), steps...)...)
 }
 
-// foundFirstCopy founds as one instance does: the disk of the older major is upgraded, a follower subscribes before it, and the first copy is in the store before the term start.
 func foundFirstCopy(k Knowledge, written bool) Decision {
 	holds := k.Place.Holds
 	shipped := !holds.Pending.Empty() || !holds.Newest.Empty() || holds.Shipped != (cluster.History{})
@@ -197,7 +186,6 @@ func foundFirstCopy(k Knowledge, written bool) Decision {
 	return firstCopy(k)
 }
 
-// foundForMembers founds with 3 or 5 on one major: the founder's database runs closed to the application, a follower subscribes, it writes its term start for the others to follow, and it publishes once a majority holds that.
 func foundForMembers(k Knowledge, written bool) Decision {
 	marker := k.Place.Identity
 	var d Decision
@@ -221,7 +209,6 @@ func foundForMembers(k Knowledge, written bool) Decision {
 	return d
 }
 
-// holding is how many members of the place's membership hold the founder's term start, itself and those heard: hearsay, which only publishes.
 func holding(k Knowledge) int {
 	marker := k.Place.Identity
 	n := 1
@@ -233,7 +220,6 @@ func holding(k Knowledge) int {
 	return n
 }
 
-// buildMember is a member the claim names that does not found: it is built ahead like the founder and held where it is, and once the founder's term start is heard it follows the founder, which streams it the source's log up to its fork and its own after, or, past that fork or once the founder no longer keeps the log from where the disk ends, is copied directly from the founder; across majors it waits for the first copy instead.
 func buildMember(k Knowledge, from cluster.Source) Decision {
 	marker := k.Place.Identity
 	founder, heardFounder := heardMember(k, marker.Founder)
@@ -277,7 +263,6 @@ func copyFounder(k Knowledge, founder cluster.Upstream) Decision {
 	return do(Discard{}, Rebuild{From: &founder})
 }
 
-// past is whether the disk holds log past the founder's fork, as one built ahead from a folder that stopped before it does, or of a newer history than the one the founder forked from, so it cannot follow the founder.
 func past(k Knowledge, founder cluster.Status) bool {
 	n := len(founder.Lineage)
 	if n == 0 {

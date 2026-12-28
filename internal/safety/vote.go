@@ -8,7 +8,6 @@ import (
 
 func lost(k Knowledge) bool { return k.Marked || k.Unreadable }
 
-// mayCampaign lets a disk outside its latest membership campaign only while no member it hears is as advanced.
 func mayCampaign(k Knowledge, h Hearsay) bool {
 	if lost(k) || k.Log.Empty() {
 		return false

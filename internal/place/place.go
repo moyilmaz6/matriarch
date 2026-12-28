@@ -1,4 +1,4 @@
-// Package place reads and writes the markers a cluster keeps in its folder of the store: its identity, its founding and "stopped here".
+// Package place reads and writes the markers a cluster keeps in its folder of the store.
 package place
 
 import (
@@ -20,7 +20,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// ErrOtherCluster says the place carries the identity of another cluster.
 var ErrOtherCluster = errors.New("the place belongs to another cluster")
 
 const (
@@ -31,32 +30,26 @@ const (
 	stoppedKey   = "stopped.json"
 )
 
-// Config gives the places, read at each use like Credentials, Keys and the roots an https store is checked against, nil for the binary's own. Running is the cluster that runs: the members' as the controller last heard them, or the cluster one instance's disk runs; empty at a founding, nil where the place is read only at a founding or with an empty disk.
 type Config struct {
 	Places      func() Places
 	Running     func() cluster.ClusterID
 	Credentials aws.CredentialsProvider
 	Keys        func() (seal.Keys, error)
 	Roots       func() *x509.CertPool
-	// Major is the Postgres major of the programs the agent runs, written into each founding it claims; zero where none is claimed.
-	Major int
+	Major       int
 }
 
-// Places names the one store this cluster writes to, the folders it may restore from, and the founding mark its folder is claimed under.
 type Places struct {
 	Store       string
 	RestoreFrom []string
 	Mark        string
 }
 
-// Listing is what the store holds, as the cable reads it.
 type Listing interface {
 	Holds(ctx context.Context, place string, until cluster.Moment) (cluster.Holds, error)
-	// History is a folder's history file of history number; s3.ErrNotFound while it holds none.
 	History(ctx context.Context, place string, number cluster.Term) ([]byte, error)
 }
 
-// Place reads and writes the markers the cluster owns, sealed, each in its own folder of the store: <store>/<cluster id>/, at a founding found by the founding claim <store>/foundings/<mark>.json; s3.ErrUnreachable surfaces as cluster.ErrUnreachable.
 type Place struct {
 	cfg     Config
 	listing Listing
@@ -70,7 +63,6 @@ func New(cfg Config, listing Listing, log *slog.Logger) *Place {
 	return &Place{cfg: cfg, listing: listing, log: log.With("component", "place"), said: map[string]bool{}}
 }
 
-// warnOnce warns of what is said once per key.
 func (p *Place) warnOnce(key, msg string, args ...any) {
 	p.mu.Lock()
 	said := p.said[key]
@@ -89,7 +81,6 @@ func (p *Place) client(store string) (*seal.Store, error) {
 	return seal.New(s3.New(parsed, p.cfg.Credentials, p.roots()), p.cfg.Keys), nil
 }
 
-// folder is the client of a folder's place, <store>/<cluster id>.
 func (p *Place) folder(place string) (*seal.Store, cluster.ClusterID, error) {
 	store, id, ok := cluster.FolderOf(place)
 	if !ok {
@@ -111,7 +102,6 @@ func failed(err error) error {
 
 func claimKey(mark string) string { return foundingsDir + mark + ".json" }
 
-// own is the store's client and the cluster whose folder is the cluster's own: while no cluster runs, the one the founding claim under the mark names, with the key that sealed the claim, empty while none did; while one runs, that cluster, unless the claim names it or a founding from it. A claim that names another cluster is reported and never used. claimed is the cluster the claim names, empty while none does or it does not open.
 func (p *Place) own(ctx context.Context) (c *seal.Store, id cluster.ClusterID, by seal.KeyID, claimed cluster.ClusterID, err error) {
 	places := p.cfg.Places()
 	c, err = p.client(places.Store)
@@ -140,13 +130,11 @@ func (p *Place) own(ctx context.Context) (c *seal.Store, id cluster.ClusterID, b
 	return c, running, seal.KeyID{}, claim.Cluster, nil
 }
 
-// Folder is the cluster whose folder is the cluster's own; empty while none is.
 func (p *Place) Folder(ctx context.Context) (cluster.ClusterID, error) {
 	_, id, _, _, err := p.own(ctx)
 	return id, failed(err)
 }
 
-// Identity reads the identity marker of folder id; a folder no founding claimed gives the zero value, and one sealed with another key seal.ErrNotOurKey.
 func (p *Place) Identity(ctx context.Context, id cluster.ClusterID) (cluster.Identity, error) {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
@@ -156,7 +144,6 @@ func (p *Place) Identity(ctx context.Context, id cluster.ClusterID) (cluster.Ide
 	return identity, failed(err)
 }
 
-// Founded reads the founded marker of folder id; an unfounded folder gives the zero value.
 func (p *Place) Founded(ctx context.Context, id cluster.ClusterID) (cluster.Founded, error) {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
@@ -166,7 +153,6 @@ func (p *Place) Founded(ctx context.Context, id cluster.ClusterID) (cluster.Foun
 	return f, failed(err)
 }
 
-// State reads the cluster's own folder first-hand; while it has none the store is reachable and empty. A store not founded with this key is Refused, the rest left unknown: the claim, the folder's identity marker or, while unclaimed, any other founding claim is sealed with a key the key file does not hold.
 func (p *Place) State(ctx context.Context) (cluster.PlaceState, error) {
 	c, id, by, claimed, err := p.own(ctx)
 	switch {
@@ -190,7 +176,6 @@ func (p *Place) State(ctx context.Context) (cluster.PlaceState, error) {
 	return state, err
 }
 
-// otherKey is the key of a founding claim in the store that the key file does not hold, if one is.
 func (p *Place) otherKey(ctx context.Context, c *seal.Store) (seal.KeyID, bool, error) {
 	keys, err := c.Keys()
 	if err != nil {
@@ -215,7 +200,6 @@ func (p *Place) otherKey(ctx context.Context, c *seal.Store) (seal.KeyID, bool, 
 	return seal.KeyID{}, false, nil
 }
 
-// read is folder id's markers and what it holds.
 func (p *Place) read(ctx context.Context, c *seal.Store, id cluster.ClusterID) (cluster.PlaceState, error) {
 	state, err := p.markers(ctx, c, id)
 	if err != nil || state.Refused != "" {
@@ -254,7 +238,6 @@ func refused(by seal.KeyID) cluster.PlaceState {
 	return cluster.PlaceState{Refused: fmt.Sprintf("the store was not founded with this key: it is sealed with key %s", by)}
 }
 
-// Sources reads the cluster's own folder, once it has one, and the folders to restore from; a folder to restore from that cannot be read is left out.
 func (p *Place) Sources(ctx context.Context, until cluster.Moment) ([]cluster.Source, error) {
 	places := p.cfg.Places()
 	_, id, _, _, err := p.own(ctx)
@@ -310,7 +293,6 @@ func (p *Place) source(ctx context.Context, place string, until cluster.Moment) 
 	}, nil
 }
 
-// Claimed reads the founding claim under mark: the identity of the folder it claims, the zero value while there is none.
 func (p *Place) Claimed(ctx context.Context, mark string) (cluster.Identity, error) {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
@@ -320,7 +302,6 @@ func (p *Place) Claimed(ctx context.Context, mark string) (cluster.Identity, err
 	return id, failed(err)
 }
 
-// Claim takes the folder for the founding: the claim under the mark, written once, then the identity marker in the folder it names. ErrTaken when the claim names another identity; the identity marker of the folder it names is written then, unless that folder stopped or is gone, so a founding cut off between the two resumes.
 func (p *Place) Claim(ctx context.Context, id cluster.Identity) error {
 	id.Major = p.cfg.Major
 	mark := p.cfg.Places().Mark
@@ -355,7 +336,6 @@ func (p *Place) Claim(ctx context.Context, id cluster.Identity) error {
 	return failed(err)
 }
 
-// ended is whether folder id stopped or is gone: it holds a "stopped here" marker, or a founding names it as its source or as the cluster it takes over, which a founding cut off before its identity marker never is.
 func (p *Place) ended(ctx context.Context, c *seal.Store, id cluster.ClusterID) (bool, error) {
 	stopped, _, err := readJSON[cluster.Stopped](ctx, c.In(string(id)), stoppedKey)
 	if err != nil || !stopped.Empty() {
@@ -365,7 +345,6 @@ func (p *Place) ended(ctx context.Context, c *seal.Store, id cluster.ClusterID) 
 	return slices.ContainsFunc(ids, func(i cluster.Identity) bool { return i.FromCluster == id || i.TakesOver == id }), err
 }
 
-// Found writes the founded marker once; for a recovery from folder stops, first that folder's "stopped here" marker at its shipped end, naming no last record. ErrTaken when the founded marker is there already, ErrOtherCluster when the claimed folder is another cluster's.
 func (p *Place) Found(ctx context.Context, f cluster.Founded, stops cluster.ClusterID) error {
 	c, id, _, _, err := p.own(ctx)
 	if err != nil {
@@ -390,13 +369,11 @@ func (p *Place) Found(ctx context.Context, f cluster.Founded, stops cluster.Clus
 	return failed(err)
 }
 
-// Holds is what folder id holds, by one listing of it.
 func (p *Place) Holds(ctx context.Context, id cluster.ClusterID) (cluster.Holds, error) {
 	holds, err := p.listing.Holds(ctx, cluster.Folder(p.cfg.Places().Store, id), 0)
 	return holds, failed(err)
 }
 
-// Stopped reads the "stopped here" marker of folder id; a folder that has not stopped gives the zero value.
 func (p *Place) Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error) {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
@@ -406,7 +383,6 @@ func (p *Place) Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stop
 	return stopped, failed(err)
 }
 
-// Stop writes the folder's "stopped here" marker once; ErrTaken when another is there.
 func (p *Place) Stop(ctx context.Context, s cluster.Stopped) error {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
@@ -419,7 +395,6 @@ func (p *Place) Stop(ctx context.Context, s cluster.Stopped) error {
 	return failed(err)
 }
 
-// KeepLoss writes the loss report into the cluster's own folder once; wrote is false when another report is there.
 func (p *Place) KeepLoss(ctx context.Context, body []byte) (wrote bool, err error) {
 	c, id, _, _, err := p.own(ctx)
 	if err != nil {
@@ -437,7 +412,6 @@ func (p *Place) KeepLoss(ctx context.Context, body []byte) (wrote bool, err erro
 	return true, nil
 }
 
-// claims is every founding claim the store holds that opens, by its key, and the identities they name; one sealed with a key the key file no longer holds, or tampered with, is left out, said once and named in shut.
 func (p *Place) claims(ctx context.Context, c *seal.Store) (keys []string, ids []cluster.Identity, shut []string, err error) {
 	objects, err := c.List(ctx, foundingsDir)
 	if err != nil {
@@ -464,7 +438,6 @@ func (p *Place) claims(ctx context.Context, c *seal.Store) (keys []string, ids [
 	return keys, ids, shut, nil
 }
 
-// Folders is every folder a founding claim names that is live, holding its identity marker and no "stopped here" marker, and every one that holds a "stopped here" marker, with the store's own time of it.
 func (p *Place) Folders(ctx context.Context) ([]cluster.ClusterID, map[cluster.ClusterID]cluster.Moment, error) {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
@@ -497,7 +470,6 @@ func (p *Place) Folders(ctx context.Context) ([]cluster.ClusterID, map[cluster.C
 	return live, stopped, nil
 }
 
-// listed is the object at key as a listing of folder gives it, the zero value while it holds none.
 func listed(ctx context.Context, folder *seal.Store, key string) (s3.Object, error) {
 	objects, err := folder.List(ctx, key)
 	if err != nil {
@@ -511,7 +483,6 @@ func listed(ctx context.Context, folder *seal.Store, key string) (s3.Object, err
 	return s3.Object{}, nil
 }
 
-// Live is the identity of the live folder of the endpoint: the last folder of its one live chain. Each chain starts at one of the endpoint's first claims, a claim that takes over no cluster and is no follower's, and goes from each folder on to the cluster that took it over; a chain whose last folder stopped with nothing after it is over. ErrChains while no chain or more than one is live, naming them; an error while a founding claim does not open, or while a walk cannot tell.
 func (p *Place) Live(ctx context.Context, endpoint string, handedTo cluster.ClusterID) (cluster.Identity, error) {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
@@ -551,7 +522,6 @@ func (p *Place) Live(ctx context.Context, endpoint string, handedTo cluster.Clus
 	return cluster.Identity{}, fmt.Errorf("%w: %d chains of endpoint %s are live: %s", cluster.ErrChains, len(live), endpoint, strings.Join(chains, "; "))
 }
 
-// chain walks from the first claim to the last folder of its chain, and says whether that folder stopped with nothing after it.
 func (p *Place) chain(ctx context.Context, c *seal.Store, ids []cluster.Identity, first cluster.Identity, handedTo cluster.ClusterID) (last cluster.Identity, over bool, err error) {
 	at, walked := first, map[cluster.ClusterID]bool{}
 	for !walked[at.Cluster] {
@@ -568,7 +538,6 @@ func (p *Place) chain(ctx context.Context, c *seal.Store, ids []cluster.Identity
 	return cluster.Identity{}, false, fmt.Errorf("the claims of endpoint %s take over each other in a loop at cluster %s", first.Endpoint, at.Cluster)
 }
 
-// next is the cluster that took over folder id: handedTo once the hand-over the replica replayed names it, among the followers built from id; once id stopped here, the one claim that takes it over, else the cluster its marker says a switch handed the endpoint to. The zero value while id is live, and over once it stopped with nothing after it.
 func (p *Place) next(ctx context.Context, c *seal.Store, ids []cluster.Identity, id, handedTo cluster.ClusterID) (next cluster.Identity, over bool, err error) {
 	if i := slices.IndexFunc(ids, func(i cluster.Identity) bool {
 		return i.Cluster == handedTo && i.FromCluster == id && i.Follows
@@ -594,7 +563,6 @@ func (p *Place) next(ctx context.Context, c *seal.Store, ids []cluster.Identity,
 	return cluster.Identity{}, false, fmt.Errorf("folder %s stopped after handing the endpoint to cluster %s, and the store holds no claim of that cluster", id, stopped.HandedTo)
 }
 
-// Reseal writes every founding claim that opens and each claimed folder's markers again under the key that seals now; while the key file holds one key it does nothing. Only the controller runs it.
 func (p *Place) Reseal(ctx context.Context) error {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
@@ -629,7 +597,6 @@ func (p *Place) Reseal(ctx context.Context) error {
 	return nil
 }
 
-// readJSON reads a document and the key that sealed it; an absent one is the zero value.
 func readJSON[T any](ctx context.Context, c *seal.Store, key string) (T, seal.KeyID, error) {
 	var doc T
 	body, by, err := c.Get(ctx, key)
@@ -653,7 +620,6 @@ func writeOnce(ctx context.Context, c *seal.Store, key string, doc any) error {
 	return putOnce(ctx, c, key, b)
 }
 
-// putOnce writes body sealed unless the key holds an object; the same plaintext there counts as this write landed before, other plaintext, or an object that does not open, is ErrExists.
 func putOnce(ctx context.Context, c *seal.Store, key string, body []byte) error {
 	err := c.Put(ctx, key, body, s3.IfAbsent)
 	if !errors.Is(err, s3.ErrExists) {
@@ -669,7 +635,6 @@ func putOnce(ctx context.Context, c *seal.Store, key string, body []byte) error 
 	return err
 }
 
-// roots is the pool an https store is checked against now: nil, the binary's own, when none is given.
 func (p *Place) roots() *x509.CertPool {
 	if p.cfg.Roots == nil {
 		return nil

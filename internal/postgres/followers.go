@@ -25,13 +25,10 @@ func parseSlot(slot string) (string, bool) {
 	return cluster.ParseFollowerSlot(slot)
 }
 
-// databaseSlot names the slot of one following in the database of that OID.
 func databaseSlot(slot string, oid uint32) string { return fmt.Sprintf("%s_%08x", slot, oid) }
 
-// followedDatabases are the databases a following carries, each with its OID as databaseSlot writes it.
 const followedDatabases = `SELECT oid, datname, lpad(to_hex(oid::bigint), 8, '0') AS hex FROM pg_database WHERE datallowconn AND datname <> '` + templateDatabase + `'`
 
-// carriedMark marks a following with the databases it carries, each by its OID and its name, which the follower's subscription connects by.
 const carriedMark = `string_agg(oid::text || ':' || encode(convert_to(datname::text, 'UTF8'), 'hex'), ' ' ORDER BY oid)`
 
 const freezeSQL = `CREATE SCHEMA IF NOT EXISTS mtr AUTHORIZATION postgres;
@@ -79,11 +76,9 @@ DO $d$ BEGIN
 END $d$;
 `
 
-// createdbTaken are the roles whose CREATEDB a following took, as mtr.createdb, joined on s.setrole.
 const createdbTaken = `pg_db_role_setting s CROSS JOIN LATERAL unnest(s.setconfig) AS c(setting)
     WHERE s.setdatabase = 0 AND c.setting = 'mtr.createdb=on'`
 
-// takeCreatedbSQL freezes creating a database, which no event trigger sees: every role but a superuser loses CREATEDB, and keeps that it had it.
 const takeCreatedbSQL = `DO $s$ DECLARE r record; BEGIN
   FOR r IN SELECT rolname FROM pg_roles WHERE rolcreatedb AND NOT rolsuper LOOP
     EXECUTE format('ALTER ROLE %I SET mtr.createdb = %L', r.rolname, 'on');
@@ -100,12 +95,10 @@ END $g$;`
 
 const ourPublications = `pg_publication p JOIN pg_roles o ON o.oid = p.pubowner WHERE p.pubname LIKE 'mtr\_%' AND o.rolsuper`
 
-// followingsSQL names every following on the primary: by its publication in the postgres database, and by its slots in every database.
 const followingsSQL = `SELECT p.pubname FROM ` + ourPublications + `
 UNION SELECT left(s.slot_name::text, -9) FROM pg_replication_slots s
   WHERE s.slot_name LIKE 'mtr\_%' AND s.datoid IS NOT NULL AND right(s.slot_name::text, 9) = '_' || lpad(to_hex(s.datoid::bigint), 8, '0');`
 
-// reserved names what a database holds under Matriarch's names that a superuser does not own, or is empty.
 const reserved = `coalesce(
   (SELECT 'the schema mtr' FROM pg_namespace n JOIN pg_roles o ON o.oid = n.nspowner WHERE n.nspname = 'mtr' AND NOT o.rolsuper),
   (SELECT 'the function mtr.freeze' FROM pg_proc f JOIN pg_roles o ON o.oid = f.proowner
@@ -114,7 +107,6 @@ const reserved = `coalesce(
     WHERE p.pubname LIKE 'mtr\_%' AND NOT o.rolsuper ORDER BY p.pubname LIMIT 1),
   '')`
 
-// refuseReservedSQL fails the transaction it is in when the database holds what reserved names, so nothing Matriarch makes under its names stays another's.
 const refuseReservedSQL = `DO $v$ BEGIN
   IF ` + reserved + ` <> '' THEN
     RAISE EXCEPTION 'refused: the database % holds %, and the names mtr and mtr_ are Matriarch''s', current_database(), ` + reserved + `;
@@ -135,15 +127,12 @@ func (p *Postgres) refuseReserved(ctx context.Context, dbs []database) error {
 	return nil
 }
 
-// forSlot makes the slot of the following psql's :'slot' known inside a DO block as mtr.slot.
 const forSlot = `SELECT set_config('mtr.slot', :'slot', false) AS slot_set \gset
 `
 
-// slotsOf are the slots of the following named by mtr.slot, one per database.
 const slotsOf = `pg_replication_slots s WHERE s.slot_type = 'logical' AND s.datoid IS NOT NULL
       AND s.slot_name::text = current_setting('mtr.slot') || '_' || lpad(to_hex(s.datoid::bigint), 8, '0')`
 
-// dropSlotsSQL ends the senders of the following's slots and drops them, in every database.
 const dropSlotsSQL = forSlot + `DO $e$ BEGIN
   FOR i IN 1..100 LOOP
     EXIT WHEN NOT EXISTS (SELECT 1 FROM ` + slotsOf + ` AND s.active);
@@ -160,7 +149,6 @@ DROP PUBLICATION :"slot";
 \endif
 `
 
-// BeFollowed makes one following on the primary, each part only when missing: in every database but template1 its publication for all tables with the freeze, creating a database frozen, then, with any other following of the same follower dropped, its slot in every database, all at one position.
 func (p *Postgres) BeFollowed(ctx context.Context, slot string) error {
 	return wrap("be followed by "+slot, p.beFollowed(ctx, slot))
 }
@@ -214,7 +202,6 @@ CREATE PUBLICATION :"slot" FOR ALL TABLES;
 	return p.makeSlots(ctx, slot, dbs)
 }
 
-// makeSlots makes the following's slot in every database anew and moves each to one position, which ends a piece of log; the following stays lost until its publication in the postgres database is marked with the databases it carries, as they were before that position.
 func (p *Postgres) makeSlots(ctx context.Context, slot string, dbs []database) error {
 	oids := make([]string, len(dbs))
 	for i, d := range dbs {
@@ -262,7 +249,6 @@ func (p *Postgres) makeSlots(ctx context.Context, slot string, dbs []database) e
 	return nil
 }
 
-// Unfollow ends one following on the primary: its senders, its slots, its publications, and with the last publication of a database its freeze there, with the last of the postgres database the freeze of creating a database; each part is safe to repeat.
 func (p *Postgres) Unfollow(ctx context.Context, slot string) error {
 	return wrap("unfollow "+slot, p.unfollow(ctx, slot))
 }
@@ -288,7 +274,6 @@ func (p *Postgres) unfollow(ctx context.Context, slot string) error {
 	return err
 }
 
-// endFollowing drops the following's slots, then its publications, the postgres database's last, so a publication left by an interruption is still named there.
 func (p *Postgres) endFollowing(ctx context.Context, slot string) error {
 	if _, ok := parseSlot(slot); !ok {
 		return fmt.Errorf("%q is not a following's slot", slot)
@@ -308,7 +293,6 @@ func (p *Postgres) endFollowing(ctx context.Context, slot string) error {
 	return nil
 }
 
-// subscribeSQL, in one database, drops the publications and the freeze the copy carried and makes the subscription on the database's own slot, its origin advanced to :'at'; a database that has it is left as it is.
 const subscribeSQL = `SELECT NOT EXISTS (SELECT 1 FROM pg_subscription WHERE subname = '` + subscription + `' AND subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())) AS missing \gset
 \if :missing
 DO $p$ DECLARE r record; BEGIN
@@ -322,7 +306,6 @@ SELECT pg_replication_origin_advance('pg_' || oid, :'at') FROM pg_subscription W
 \endif
 `
 
-// Subscribe makes the follower's subscription to the following's slots at at on the primary from, in every database but template1, each database in one transaction: the publications and the freeze its copy carried are dropped, and its subscription is made on the slot of the database's own OID, which the copy shares with the primary, its origin advanced to at; once every database has one, the roles get back the CREATEDB the copy's freeze took. It applies nothing until Apply.
 func (p *Postgres) Subscribe(ctx context.Context, from cluster.Upstream, slot string, at cluster.Position) error {
 	name, ok := parseSlot(slot)
 	if !ok {
@@ -348,7 +331,6 @@ func (p *Postgres) Subscribe(ctx context.Context, from cluster.Upstream, slot st
 	return nil
 }
 
-// Apply turns every database's subscription on; its commits wait for this cluster's majority, so the slot it follows moves only as far as that majority holds.
 func (p *Postgres) Apply(ctx context.Context) error {
 	dbs, err := p.followed(ctx)
 	if err != nil {
@@ -373,7 +355,6 @@ const uncarriedSQL = `SELECT json_build_object(
     WHERE c.relkind IN ('r', 'p') AND c.relpersistence = 'u'), '[]'::json),
   'large', (SELECT count(*) FROM pg_largeobject_metadata));`
 
-// Uncarried reads what a following cannot carry row by row, in every database it carries.
 func (p *Postgres) Uncarried(ctx context.Context) (cluster.Uncarried, error) {
 	dbs, err := p.followed(ctx)
 	if err != nil {
@@ -398,7 +379,6 @@ func (p *Postgres) Uncarried(ctx context.Context) (cluster.Uncarried, error) {
 	return all, nil
 }
 
-// followersSQL reads each following from its publication in the postgres database: lost until marked made, once the databases it carries are no longer those it is marked with, or while a database it carries has no usable slot of it.
 const followersSQL = `WITH dbs AS (` + followedDatabases + `),
   pubs AS (SELECT p.pubname::text AS name, obj_description(p.oid, 'pg_publication') AS made FROM ` + ourPublications + `),
   slots AS (SELECT pubs.name, s.confirmed_flush_lsn AS at, coalesce(s.active, false) AS active,

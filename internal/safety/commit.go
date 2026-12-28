@@ -8,7 +8,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Confirmed is the cluster's one published fact: on a primary, how far a majority of its latest membership holds its log, and in which term; zero when it does not lead or no majority holds any of it.
 func Confirmed(k Knowledge) cluster.Confirmed {
 	if !k.Postgres.Primary {
 		return cluster.Confirmed{}
@@ -43,13 +42,11 @@ func settled(k Knowledge) bool {
 
 func confirming(k Knowledge) cluster.Membership { return k.Log.Membership() }
 
-// MayRewind names, on a primary, the diverged members a majority of the others holds the log of up to their fork; a retired member that is neither heard nor a replica holds every fork.
 func MayRewind(k Knowledge, h Hearsay) []cluster.MemberID {
 	_, named := rewinds(k, h)
 	return named
 }
 
-// CannotRewind names, on a primary, the diverged members that MayRewind does not name yet.
 func CannotRewind(k Knowledge, h Hearsay) []cluster.MemberID {
 	diverged, named := rewinds(k, h)
 	var cannot []cluster.MemberID
@@ -98,7 +95,6 @@ func retired(k Knowledge, h Hearsay, m cluster.MemberID) bool {
 		!slices.ContainsFunc(k.Postgres.Replicas, func(r cluster.Replica) bool { return r.Member == m })
 }
 
-// shared is how far a member's log is known to be the primary's own: for a diverged member, its fork.
 type shared struct {
 	member   cluster.MemberID
 	end      cluster.Position
@@ -165,7 +161,6 @@ func joining(k Knowledge) (cluster.MemberID, bool) {
 	return "", false
 }
 
-// copied reports a streaming member whose log holds no term start: its copy began after the latest one.
 func copied(k Knowledge, h Hearsay) bool {
 	return slices.ContainsFunc(h.Peers, func(s cluster.Status) bool {
 		return s.Cluster == "" && slices.ContainsFunc(k.Postgres.Replicas, func(r cluster.Replica) bool {

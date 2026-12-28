@@ -16,7 +16,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/settings"
 )
 
-// probes are the finished answers of the probe pods by the full hash of what each answers for, the major of each image answered, and why the last run of each failed until one finishes; every cluster of the config shares them, and a restarted controller probes again.
 type probes struct {
 	mu      sync.Mutex
 	answers map[string]cluster.Probe
@@ -24,7 +23,6 @@ type probes struct {
 	failed  map[string]string
 }
 
-// major is the Postgres major of the image as a probe answered it.
 func (p *probes) major(image string) (int, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -32,13 +30,11 @@ func (p *probes) major(image string) (int, bool) {
 	return major, ok
 }
 
-// major is the Postgres major of the image of the round's config, 0 while no probe answered it.
 func (c *Cluster) major() int {
 	major, _ := c.probes.major(c.seen.cfg.Postgres.Image)
 	return major
 }
 
-// imageCheck is how the probe of the round's config stands, and the major the cluster's claim records, zero while it has none: its answer once known, else why its last run failed or why its pod cannot be placed.
 type imageCheck struct {
 	cluster  string
 	image    string
@@ -48,15 +44,12 @@ type imageCheck struct {
 	unplaced string
 }
 
-// probeHash names what a probe answers for: the image, the settings and the extensions.
 func probeHash(cfg config.Config) string {
 	return settings.Hash(map[string]string{"image": cfg.Postgres.Image, "settings": settings.Hash(cfg.Postgres.Settings), "extensions": strings.Join(cfg.Postgres.Extensions, ",")})
 }
 
-// startingReasons are the reasons a container waits for while it starts as it should.
 var startingReasons = []string{"ContainerCreating", "PodInitializing"}
 
-// observeProbe reads the probe pods: the probe of a config is the pod of its name that carries its full hash; once it finished or failed, and every other probe pod, is to be deleted. The configs probed are the round's and, while the controller asks for one, the config the next cluster would run.
 func (c *Cluster) observeProbe(ctx context.Context, k *housekeeping.Knowledge, cfg config.Config) error {
 	pods, err := c.kube.ListPods(ctx, Selector(c.cfg.Name, ComponentProbe))
 	if err != nil {
@@ -119,7 +112,6 @@ func (c *Cluster) observeProbe(ctx context.Context, k *housekeeping.Knowledge, c
 	return nil
 }
 
-// check is how the probe of the config stands.
 func (p *probes) check(cfg config.Config) imageCheck {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -136,7 +128,6 @@ func (p *probes) known(hash string) bool {
 	return ok
 }
 
-// podAnswer is the finished answer of a pod's container in its termination message, else why its run failed, in Kubernetes' or the container's own words; neither while it starts or runs.
 func podAnswer[T any](pod kube.Pod, container string) (*T, string) {
 	for _, status := range pod.Status.ContainerStatuses {
 		if status.Name != container {
@@ -163,7 +154,6 @@ func podAnswer[T any](pod kube.Pod, container string) (*T, string) {
 	return nil, ""
 }
 
-// refuses is why no pod is made or rolled by the config while its image is checked or does not fit it.
 func (i imageCheck) refuses() error {
 	switch {
 	case i.answer == nil:
@@ -176,7 +166,6 @@ func (i imageCheck) refuses() error {
 	return nil
 }
 
-// asks are what the probe says needs you: a run that failed, settings it does not know and extensions it lacks.
 func (i imageCheck) asks() []string {
 	if i.answer == nil {
 		if i.failed == "" {

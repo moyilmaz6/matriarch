@@ -34,7 +34,6 @@ type userRow struct {
 	MemberOf []string `json:"memberof"`
 }
 
-// Carried reads each sequence's value in every database a following carries, and the roles admin made, with their passwords as Postgres keeps them.
 func (p *Postgres) Carried(ctx context.Context) (cluster.Carried, error) {
 	dbs, err := p.followed(ctx)
 	if err != nil {
@@ -121,7 +120,6 @@ SELECT coalesce(string_agg(rolname, ' ' ORDER BY rolname), '') FROM pg_authid
   WHERE oid IN (` + usersSQL + `) AND rolname <> ALL (ARRAY(SELECT x->>'name' FROM json_array_elements(current_setting('mtr.users')::json) x));
 \o /dev/null`
 
-// Level gives this cluster the server's sequence values, each in the database of its OID, and the roles admin made; a role it does not carry is dropped, or made NOLOGIN when it owns something.
 func (p *Postgres) Level(ctx context.Context, c cluster.Carried) error {
 	dbs, err := p.followed(ctx)
 	if err != nil {
@@ -177,7 +175,6 @@ ALTER SUBSCRIPTION ` + subscription + ` SET (slot_name = NONE);
 DROP SUBSCRIPTION ` + subscription + `;
 \endif`
 
-// EndSubscription ends this cluster's subscription in every database and leaves the slots to the cluster that holds them.
 func (p *Postgres) EndSubscription(ctx context.Context) error {
 	dbs, err := p.followed(ctx)
 	if err != nil {

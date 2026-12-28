@@ -1,4 +1,4 @@
-// Command issue gives a holder a certificate without Kubernetes, for the Docker gate only: issue -authority DIR -name NAME -namespace NS -endpoint NAME [-dns A,B] [-serves-only] -out DIR, bound to the namespace and endpoint as cert-manager's are. The authority in -authority is made there when absent; the holder's files land in -out as its Secret is mounted.
+// Command issue makes a certificate without Kubernetes: issue -authority DIR -name NAME -namespace NS -endpoint NAME [-dns A,B] [-serves-only] -out DIR.
 package main
 
 import (

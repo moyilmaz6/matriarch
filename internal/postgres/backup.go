@@ -13,7 +13,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// backup is the session that holds Postgres in backup mode, from BeginBackup to EndBackup.
 type backup struct {
 	mu      sync.Mutex
 	session *session
@@ -21,7 +20,6 @@ type backup struct {
 
 const backupLabel = "matriarch"
 
-// BeginBackup puts Postgres in backup mode on its own session, ending any backup that session held before; it refuses a disk without data checksums with cable.ErrNoChecksums.
 func (p *Postgres) BeginBackup(ctx context.Context) (cable.Backup, error) {
 	start, err := p.beginBackup(ctx)
 	if err != nil {
@@ -69,7 +67,6 @@ func (p *Postgres) beginBackup(ctx context.Context) (cable.Backup, error) {
 const backupStopSQL = `SELECT lsn, translate(encode(convert_to(labelfile, 'UTF8'), 'base64'), E'\n', '')
 FROM pg_backup_stop(wait_for_archive => false);`
 
-// EndBackup ends the backup BeginBackup began, on the same session, and closes that session.
 func (p *Postgres) EndBackup(ctx context.Context) (cable.BackupEnd, error) {
 	end, err := p.endBackup(ctx)
 	if err != nil {
@@ -110,7 +107,6 @@ func (p *Postgres) endBackup(ctx context.Context) (cable.BackupEnd, error) {
 	return cable.BackupEnd{Term: term, End: end, Label: label}, nil
 }
 
-// startTimeline is the history number a backup started on, as its label says it.
 func startTimeline(label []byte) (cluster.Term, error) {
 	for line := range strings.Lines(string(label)) {
 		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "START TIMELINE: "); ok {

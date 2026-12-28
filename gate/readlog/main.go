@@ -1,4 +1,4 @@
-// Command readlog prints, as JSON, what the agent reads from a member's disk: the end of the log, the cluster, the term, the membership, the cluster it follows, where its last term start and its unfinished membership change end, and its switch records and number.
+// Command readlog prints, as JSON, what the agent reads from a member's log.
 package main
 
 import (

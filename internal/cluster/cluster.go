@@ -1,4 +1,4 @@
-// Package cluster is the words every other package shares: members and their membership, terms, positions in the log (WAL), and the messages members send. A term is also the number of the history (Postgres timeline) its primary writes.
+// Package cluster is the types every other package shares.
 package cluster
 
 import (
@@ -11,24 +11,20 @@ import (
 	"strings"
 )
 
-// ErrUnreadable says the files of the disk, not a passing failure, kept its log from being read.
 var ErrUnreadable = errors.New("disk log is unreadable")
 
-// ErrCannotRewind says the log back to the fork point is gone, so the disk is replaced by a new member.
 var ErrCannotRewind = errors.New("rewind cannot work")
 
 type Term uint64
 
 func (t Term) Next() Term { return t + 1 }
 
-// MemberID names a member; it belongs to the disk, not to the pod that mounts it.
 type MemberID string
 
 type ClusterID string
 
 type Position uint64
 
-// SegmentSize is the size of Postgres's log segments, which Matriarch's initdb never changes.
 const SegmentSize = 16 << 20
 
 func (p Position) String() string { return fmt.Sprintf("%X/%08X", uint64(p)>>32, uint32(p)) }
@@ -49,7 +45,6 @@ func ParsePosition(s string) (Position, error) {
 	return Position(h<<32 | l), nil
 }
 
-// History is how far a member's log goes: the history number of its end, which is the term, then the end of valid log.
 type History struct {
 	Term Term
 	End  Position
@@ -66,14 +61,12 @@ type VoteMemory struct {
 	VotedFor MemberID
 }
 
-// Permits reports whether next may replace v: the term never goes back and a vote, once given, never changes.
 func (v VoteMemory) Permits(next VoteMemory) bool {
 	return next.Term > v.Term || next.Term == v.Term && (v.VotedFor == "" || v.VotedFor == next.VotedFor)
 }
 
 var ErrMembership = errors.New("invalid membership")
 
-// Membership is the members plus every member ever removed, which is never admitted again.
 type Membership struct{ members, removed []MemberID }
 
 func NewMembership(ids ...MemberID) (Membership, error) { return newMembership(ids, nil) }
@@ -136,7 +129,6 @@ func (m *Membership) UnmarshalJSON(b []byte) error {
 	return err
 }
 
-// Change is one membership change: From and To differ by exactly one member.
 type Change struct {
 	From Membership
 	To   Membership
@@ -180,7 +172,6 @@ func Remove(current Membership, id MemberID) (MembershipChange, error) {
 	return r, r.validate()
 }
 
-// CommitRule says which standbys confirm a commit: a majority of Members, the primary counting as one only when it is a member.
 type CommitRule struct {
 	Primary MemberID
 	Members Membership

@@ -35,7 +35,6 @@ hostssl  all          postgres   all           reject
 hostssl  all          all        all           scram-sha-256
 `
 
-// ident maps the subject of every member of the database the member's own certificate in dir belongs to, and no other, to matriarch.
 func ident(dir string) (string, error) {
 	i, err := authority.ReadDir(dir)
 	if err != nil {
@@ -77,7 +76,7 @@ func (p *Postgres) path(parts ...string) string {
 }
 
 func (p *Postgres) prepare(signal string, control map[string]int64) error {
-	// Kubernetes widens the mode of a volume's files by the pod's fsGroup on every mount, and Postgres refuses a data directory that group can write.
+	// Kubernetes widens the mode of a volume's files on every mount, and Postgres refuses a data directory that group can write.
 	if err := os.Chmod(p.cfg.Data, 0o700); err != nil && !os.IsNotExist(err) {
 		return err
 	}

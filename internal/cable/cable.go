@@ -1,4 +1,4 @@
-// Package cable carries data between Postgres and the store: it ships the log (WAL), takes copies (base backups), fills empty disks from them and deletes what no kept copy needs. It decides nothing for the cluster.
+// Package cable carries data between Postgres and the store.
 package cable
 
 import (
@@ -16,7 +16,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// Config gives the store, its credentials and the keys, read at each use, the roots an https store is checked against (nil for the binary's own), and Data, the data directory a copy is read from; Folder is the cluster whose folder in the store is its own, empty while none is, Self files notes and proofs, Identity and Founded read a folder's markers for the writer, CopyEvery paces the writer's copies, and Keep is how long a copy is kept, and a stopped folder from its stop.
 type Config struct {
 	Store       func() string
 	Folder      func(ctx context.Context) (cluster.ClusterID, error)
@@ -31,12 +30,9 @@ type Config struct {
 	Keep        time.Duration
 }
 
-// Postgres is the half of the cable that runs Postgres's own tools.
 type Postgres interface {
 	SegmentSize(ctx context.Context) (uint64, error)
-	// Flushed is how far the log is on this disk; nothing past it is shipped, whatever the fact says.
 	Flushed(ctx context.Context) (cluster.Position, error)
-	// LogBytes is the log of history number from from to to, which lie in one segment; it is fs.ErrNotExist once Postgres let it go.
 	LogBytes(ctx context.Context, number cluster.Term, from, to cluster.Position) ([]byte, error)
 	History(ctx context.Context, number cluster.Term) ([]byte, error)
 	Release(ctx context.Context, upTo cluster.Position) error
@@ -48,20 +44,17 @@ type Postgres interface {
 	Discard(ctx context.Context) error
 }
 
-// Backup is what Postgres says when a backup begins: the log position it starts at and the system it belongs to.
 type Backup struct {
 	Start  cluster.Position
 	System uint64
 }
 
-// BackupEnd is what Postgres says when a backup ends: the history number and position its log ends at, and the backup label.
 type BackupEnd struct {
 	Term  cluster.Term
 	End   cluster.Position
 	Label []byte
 }
 
-// BadPage is a page whose checksum failed while a copy was read; it is reported and filed as the copy's note.
 type BadPage struct {
 	Copy, Path string
 	Block      uint64
@@ -80,19 +73,16 @@ const (
 )
 
 var (
-	ErrNotInPlace = errors.New("not in the place")
-	ErrDiffers    = errors.New("the place holds other bytes under that name")
-	// ErrBadCopy is what a fill wraps when the copy itself is at fault: a block does not match its manifest.
+	ErrNotInPlace  = errors.New("not in the place")
+	ErrDiffers     = errors.New("the place holds other bytes under that name")
 	ErrBadCopy     = errors.New("the copy itself is bad")
 	ErrNoChecksums = errors.New("the disk keeps no data checksums, so a copy cannot check its pages")
 	ErrTablespaces = errors.New("the disk holds tablespaces, which a copy does not carry")
 	ErrStopped     = errors.New("the folder's cluster stopped for good")
 )
 
-// stoppedMarker is the name of a folder's "stopped here" marker, which the cluster writes and the cable only sees listed.
 const stoppedMarker = "stopped.json"
 
-// Cable carries data between the cluster and the store; s3.ErrUnreachable surfaces as cluster.ErrUnreachable.
 type Cable struct {
 	cfg       Config
 	pg        Postgres
@@ -112,7 +102,6 @@ func New(cfg Config, pg Postgres, log *slog.Logger) *Cable {
 	}
 }
 
-// store is the client of a store, whose keys are relative to its path.
 func (c *Cable) store(store string) (*seal.Store, error) {
 	p, err := s3.ParsePlace(store)
 	if err != nil {
@@ -121,7 +110,6 @@ func (c *Cable) store(store string) (*seal.Store, error) {
 	return seal.New(s3.New(p, c.cfg.Credentials, roots(c.cfg.Roots)), c.cfg.Keys), nil
 }
 
-// client is the client of a folder's place, <store>/<cluster id>: every key is inside the folder, and sealed by its name in the store.
 func (c *Cable) client(place string) (*seal.Store, error) {
 	store, id, ok := cluster.FolderOf(place)
 	if !ok {
@@ -134,7 +122,6 @@ func (c *Cable) client(place string) (*seal.Store, error) {
 	return client.In(string(id)), nil
 }
 
-// place is the folder's place given, the cluster's own folder when empty; with no folder its own yet, the store holds no copy for it.
 func (c *Cable) place(ctx context.Context, place string) (string, error) {
 	if place != "" {
 		return place, nil
@@ -163,14 +150,12 @@ func notInPlace(err error) error {
 	return err
 }
 
-// unopened is an object the keys do not open: altered, not sealed, or sealed with a key the key file does not hold.
 func unopened(err error) bool {
 	return errors.Is(err, seal.ErrTampered) || errors.Is(err, seal.ErrNotOurKey)
 }
 
 func moment(t time.Time) cluster.Moment { return cluster.Moment(t.UnixMicro()) }
 
-// roots is the pool an https store is checked against now: nil, the binary's own, when none is given.
 func roots(of func() *x509.CertPool) *x509.CertPool {
 	if of == nil {
 		return nil

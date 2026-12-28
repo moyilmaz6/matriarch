@@ -1,4 +1,4 @@
-// Package door forwards a client's connection, bytes untouched, to the instance that serves writes or reads now.
+// Package door forwards connections to the instance that serves writes or reads.
 package door
 
 import (
@@ -16,7 +16,6 @@ const (
 	lastRetry   = time.Second
 )
 
-// Door forwards connections, bytes untouched, to the address its target names when a connection arrives.
 type Door struct {
 	target func() (addr string, ok bool)
 	mu     sync.Mutex
@@ -27,7 +26,6 @@ func New(target func() (addr string, ok bool)) *Door {
 	return &Door{target: target, open: map[net.Conn]struct{}{}}
 }
 
-// Serve forwards every connection ln accepts until ctx ends or ln is closed; a failed accept is tried again after a growing pause, and a connection already open keeps its address.
 func (d *Door) Serve(ctx context.Context, ln net.Listener) error {
 	defer context.AfterFunc(ctx, func() { ln.Close() })()
 	var open sync.WaitGroup
@@ -54,7 +52,6 @@ func (d *Door) Serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-// Drop closes the connections open now; those accepted afterwards are forwarded as before.
 func (d *Door) Drop() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -98,7 +95,6 @@ func (d *Door) forward(ctx context.Context, client net.Conn) {
 	both.Wait()
 }
 
-// pipe ends with a half-close when src finished sending, and with both sides closed when the copy failed.
 func pipe(dst, src net.Conn) {
 	if _, err := io.Copy(dst, src); err != nil {
 		dst.Close()

@@ -12,7 +12,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// TestKeepLineage exists because a rewind and the start after it delete files on a disk, and a wrong deletion loses log no rewind can bring back.
 func TestKeepLineage(t *testing.T) {
 	const size = 1 << 24
 	primary := cluster.Lineage{{Number: 1}, {Number: 2, At: 3 * size}, {Number: 4, At: 5*size + size/2}}

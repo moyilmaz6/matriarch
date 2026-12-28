@@ -7,14 +7,14 @@ import (
 	"strings"
 )
 
-// SpecRefusal is a refusal of the config a spec renders, said in the spec's own field names.
+// SpecRefusal says a config refusal in the spec's own field names.
 func SpecRefusal(why string) string {
 	return specFields.Replace(configName.ReplaceAllString(why, "${1}metadata.name is "))
 }
 
 var configName = regexp.MustCompile(`(?m)(^|invalid config: )name is `)
 
-// specFields turns each config field into the spec's, the longer before the shorter that begins it.
+// Longer names come before the shorter ones that begin them.
 var specFields = strings.NewReplacer(
 	"invalid config", "invalid spec",
 	"it needs new and archive.restoreFrom", "it needs restore.from",
@@ -42,7 +42,7 @@ var specFields = strings.NewReplacer(
 	"kubernetes.image", "the operator's -image",
 )
 
-// Declaration ends the bad day's question with the lines to put in the spec: the members lost and the folder to recover from, when there is one.
+// Declaration is the lines to put in the spec to recover.
 func Declaration(lost []string, folder string) string {
 	quoted := make([]string, len(lost))
 	for i, id := range lost {

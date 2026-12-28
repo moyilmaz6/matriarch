@@ -21,7 +21,6 @@ func healthyRound() Round {
 	}}
 }
 
-// TestMake exists because the operator acts on the three answers: healthy must never be said about what was not read nor about an archive that is not written and whole, and a question, a refusal or a disk the primary cannot repair must always need a human.
 func TestMake(t *testing.T) {
 	unread := healthyRound()
 	unread.Numbers.ArchiveBehind = Reading[time.Duration]{}
@@ -72,7 +71,6 @@ func TestMake(t *testing.T) {
 	if got := Make(blind); got.Question != "" || got.Refusal != "" {
 		t.Errorf("blindness asks %q", got.Question)
 	}
-	// The orchestration proceeds on settled, so it is never true while a human is needed or the report is old.
 	settled := healthyRound()
 	settled.Settled = true
 	asked := settled
@@ -94,7 +92,6 @@ func TestMake(t *testing.T) {
 	}
 }
 
-// TestSayOnce exists because each thing is said as an event once, and again only when it changes.
 func TestSayOnce(t *testing.T) {
 	healthy := Make(healthyRound())
 	asking := healthyRound()

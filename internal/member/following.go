@@ -14,7 +14,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/safety"
 )
 
-// heardServing is what the cluster this one follows answered lately: hearsay, kept for PrimaryLost.
 type heardServing struct {
 	asking   bool
 	follow   cluster.FollowAnswer
@@ -27,7 +26,6 @@ type servingStatus struct {
 	at     time.Time
 }
 
-// identifyServing addresses the cluster this one follows by its identity once it is known: the claim's FromCluster, then the log's Follows.
 func (a *Member) identifyServing(k safety.Knowledge) {
 	if a.serving == nil {
 		return
@@ -40,7 +38,6 @@ func (a *Member) identifyServing(k safety.Knowledge) {
 	}
 }
 
-// askServing asks every member of the cluster this one names, off the round, the asks of one round together and one round at a time; the answers arrive on the round.
 func (a *Member) askServing(ctx context.Context, ms ...cluster.Message) {
 	if a.serving == nil || a.heardServing.asking {
 		return
@@ -69,7 +66,6 @@ func (a *Member) askServing(ctx context.Context, ms ...cluster.Message) {
 	}()
 }
 
-// hearServing keeps the best answer to a FollowRequest, the primary's: the newest term, and in it one that is not refused; each member's status answer; and the switch's yes, else what the primary said.
 func (a *Member) hearServing(answers []cluster.Answer) {
 	now := a.clock.Now()
 	var best *cluster.FollowAnswer
@@ -108,7 +104,6 @@ func (a *Member) hearSwitchYes(answer cluster.YesAnswer, primary cluster.MemberI
 	}
 }
 
-// servingPrimary is the newest primary's status answer of the cluster this one names, heard within PrimaryLost.
 func (a *Member) servingPrimary() (cluster.StatusAnswer, bool) {
 	var best cluster.StatusAnswer
 	found := false
@@ -120,7 +115,6 @@ func (a *Member) servingPrimary() (cluster.StatusAnswer, bool) {
 	return best, found
 }
 
-// servingFollow is the answer to the founder's last FollowRequest, zero once it is older than PrimaryLost.
 func (a *Member) servingFollow() cluster.FollowAnswer {
 	if a.clock.Now().Sub(a.heardServing.followAt) >= a.base.Timers.PrimaryLost {
 		return cluster.FollowAnswer{}
@@ -128,7 +122,6 @@ func (a *Member) servingFollow() cluster.FollowAnswer {
 	return a.heardServing.follow
 }
 
-// servingStatuses are the status answers of the cluster this one follows heard within PrimaryLost.
 func (a *Member) servingStatuses() []cluster.StatusAnswer {
 	now := a.clock.Now()
 	maps.DeleteFunc(a.heardServing.statuses, func(_ cluster.MemberID, s servingStatus) bool { return now.Sub(s.at) >= a.base.Timers.PrimaryLost })
@@ -139,7 +132,6 @@ func (a *Member) servingStatuses() []cluster.StatusAnswer {
 	return answers
 }
 
-// follow is every primary's look at its following, said once per reason when it is broken, and the driver's part in the switch: while it follows, each round it asks the cluster it follows how it stands, together with the switch's yes; once it has handed the endpoint over it stops here at the switch, and while it is asked to stop it stops here at its last write.
 func (a *Member) follow(ctx context.Context, k safety.Knowledge) {
 	if !k.Postgres.Primary {
 		a.body.Changed("following broken", "")
@@ -161,7 +153,6 @@ func (a *Member) follow(ctx context.Context, k safety.Knowledge) {
 	}
 }
 
-// takeSwitch is the driver while it follows: it asks for the switch's yes while the following holds, as soon as it is ready, or while that cluster's primary has handed the endpoint to it; it opens on a yes heard within PrimaryLost.
 func (a *Member) takeSwitch(ctx context.Context, k safety.Knowledge, broken string) []cluster.Message {
 	var asks []cluster.Message
 	s, heard := a.servingPrimary()
@@ -177,7 +168,6 @@ func (a *Member) takeSwitch(ctx context.Context, k safety.Knowledge, broken stri
 	return asks
 }
 
-// stopHere is the primary's part in the stop the controller asks for: it closes the cluster to the application once in this primary run, off the round, which needs no yes, and its "stopped here" marker is written once the store holds the log through where the log ended then. A stop is no switch: the core never opens it again, only the stop's end does.
 func (a *Member) stopHere(ctx context.Context, k safety.Knowledge) {
 	at, closed := a.stopping.Close(ctx, a.pg.Close)
 	if !closed {
@@ -186,20 +176,17 @@ func (a *Member) stopHere(ctx context.Context, k safety.Knowledge) {
 	a.stopping.Here(ctx, k.Log.Cluster, cluster.History{Term: k.Log.History().Term, End: at}, "", "its last write")
 }
 
-// askedToBeFollowed keeps when a following's slot was asked for; Keep makes it while the ask is younger than PrimaryLost.
 func (a *Member) askedToBeFollowed(slot string) {
 	a.followed.mu.Lock()
 	defer a.followed.mu.Unlock()
 	a.followed.at[slot] = a.clock.Now()
 }
 
-// followings are the followings this primary holds, without one it is still making: asked for, with no usable slot yet.
 func (a *Member) followings() []cluster.Follower {
 	asked := a.FollowingsAsked()
 	return slices.DeleteFunc(slices.Clone(a.known.Postgres.Followers), func(f cluster.Follower) bool { return f.Lost && slices.Contains(asked, f.Slot) })
 }
 
-// FollowingsAsked are the slots of the followings asked for within the last PrimaryLost; Keep makes each.
 func (a *Member) FollowingsAsked() []string {
 	now := a.clock.Now()
 	a.followed.mu.Lock()

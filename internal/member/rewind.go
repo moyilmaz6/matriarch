@@ -10,7 +10,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/safety"
 )
 
-// rewindAside carries out a Rewind off the round, like a copy: an unmarked disk is settled, rewound dry, its kept log read and the disk marked; the rewind itself then runs on the marked disk.
 func (a *Member) rewindAside(ctx context.Context, r safety.Rewind) {
 	if a.mark.on.Load() {
 		a.rewindMarked(ctx, r)
@@ -65,7 +64,6 @@ func (a *Member) rewindMarked(ctx context.Context, r safety.Rewind) {
 	})
 }
 
-// rewindFailed leaves the mark as it is: a marked disk rewinds again once it hears a primary.
 func (a *Member) rewindFailed(err error) {
 	if errors.Is(err, cluster.ErrCannotRewind) {
 		a.mark.cannotRewind = true
@@ -75,7 +73,6 @@ func (a *Member) rewindFailed(err error) {
 	a.log.Warn("rewind failed", "err", err)
 }
 
-// keepMark replaces what the agent last knew and announced with the marked disk, so no status says the old history.
 func (a *Member) keepMark(kept cluster.Log) {
 	a.mark.on.Store(true)
 	a.mark.kept = kept

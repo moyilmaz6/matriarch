@@ -21,16 +21,13 @@ import (
 
 const rejoinWait = 2 * time.Second
 
-// ErrSilent is a store that did not answer within rejoinWait.
 var ErrSilent = errors.New("the store does not answer")
 
-// StubReason marks the history file of a number a lineage skips.
 const StubReason = "stub"
 
-// StubHistory is the history file of a number a lineage skips: Postgres finds the number taken and looks past it.
+// Postgres finds the number taken and looks past it.
 const StubHistory = "1\t0/00000000\t" + StubReason + "\n"
 
-// FetchLog serves the segment or history file Postgres asks for from the folder at place (the cluster's own when empty), no history file above highest unless it is zero: a segment's seal, else its pieces joined from its start up to the first hole, zero-padded to size; unless strict, pieces only when pg_wal beside to holds no file of that name, since Postgres prefers what it fetches over its own. Unless strict each request is one attempt, given up with ErrSilent when the store does not answer within rejoinWait. A read replica's disk needs no decision of the cluster and its own log is disposable: it is served every history, the stub for a number the folder skips, and pieces whatever pg_wal holds.
 func (c *Cable) FetchLog(ctx context.Context, place, name, to string, size uint64, highest cluster.Term, strict, replica bool) error {
 	number, start, history, ok := parseName(name, size)
 	if !ok {
@@ -69,7 +66,6 @@ func (c *Cable) FetchLog(ctx context.Context, place, name, to string, size uint6
 	return atomicfile.Write(to, bytes.NewReader(served), 0o600)
 }
 
-// History is the history file of history number in the folder at place, as Postgres wrote it; s3.ErrNotFound while the folder holds none.
 func (c *Cable) History(ctx context.Context, place string, number cluster.Term) ([]byte, error) {
 	client, err := c.client(place)
 	if err != nil {
@@ -91,7 +87,6 @@ func historyFile(ctx context.Context, client *seal.Store, patient bool, number c
 	return decompress(stored)
 }
 
-// historyIn is the key of the history file of history number and where that number began.
 func historyIn(ctx context.Context, client *seal.Store, patient bool, number cluster.Term) (string, cluster.Position, error) {
 	objects, err := patiently(ctx, patient, func(ctx context.Context) ([]s3.Object, error) {
 		return client.List(ctx, logDir+term(number)+"/"+term(number)+historyPart+"-")
@@ -111,7 +106,6 @@ func historyIn(ctx context.Context, client *seal.Store, patient bool, number clu
 	return key, began, nil
 }
 
-// skipped is the stub for a history number the folder skips, one below a history file it holds, so Postgres looking for the latest history passes the gap as it does on a disk that holds the stub; missing otherwise. A history file lists first in its number's directory, so each directory above number is asked for its first key only.
 func skipped(ctx context.Context, client *seal.Store, patient bool, number cluster.Term, missing error) ([]byte, error) {
 	for after := logDir + term(number) + "/~"; ; {
 		o, err := patiently(ctx, patient, func(ctx context.Context) (s3.Object, error) { return client.First(ctx, logDir, after) })
@@ -131,7 +125,6 @@ func skipped(ctx context.Context, client *seal.Store, patient bool, number clust
 	}
 }
 
-// segment serves the segment at start: its seal, else its pieces joined from its start up to the first hole, each ending where its size says; unless patient, only pieces that reach where number began, since a standby that takes a shorter file stops for good: it never goes back to an older history number for the log between; when patient, a listed piece that is gone sends it to list the segment once more, since a seal may have replaced that piece.
 func segment(ctx context.Context, client *seal.Store, patient, pieces bool, number cluster.Term, name string, start cluster.Position, size uint64) ([]byte, error) {
 	for again := patient; ; again = false {
 		objects, err := patiently(ctx, patient, func(ctx context.Context) ([]s3.Object, error) {
@@ -191,7 +184,6 @@ func getPieces(ctx context.Context, client *seal.Store, patient bool, spans []Sp
 	return data, err
 }
 
-// patiently runs one request; unless patient, it is given up with ErrSilent when the store does not answer within rejoinWait.
 func patiently[T any](ctx context.Context, patient bool, do func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -210,7 +202,6 @@ func silent(ctx context.Context, err error) error {
 	return err
 }
 
-// getPatiently reads and opens key; unless patient, the request is given up with ErrSilent when the store does not answer within rejoinWait, and the body is read without that bound.
 func getPatiently(ctx context.Context, client *seal.Store, patient bool, key string) ([]byte, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -234,7 +225,6 @@ func getPatiently(ctx context.Context, client *seal.Store, patient bool, key str
 	return plain, err
 }
 
-// parseName reads the name Postgres asks for: a 24-digit segment file name, or a history file. Without a size a segment's start is unknown and left 0.
 func parseName(name string, size uint64) (number cluster.Term, start cluster.Position, history, ok bool) {
 	if digits, isHistory := strings.CutSuffix(name, historyPart); isHistory {
 		n, ok := upperHex(digits, 8)

@@ -1,4 +1,4 @@
-"""What both gates check the same way. Each gate passes its own way to reach a member's Postgres (`sql`), the client (`client`) and its check."""
+"""Checks both gates share."""
 
 import json
 import os
@@ -10,17 +10,13 @@ DB = "gate"
 
 
 def closed(db):
-    """How Postgres refuses a login to a database of a closed cluster."""
     return f'too many connections for database "{db}"'
 
 
 CLOSED = closed("postgres")
 OWNER = "mtr-gate.owner"
 
-# The large object that holds a switch back is made once the follower's primary subscribed, so its asks saw none, and before it applies: it asks for
-# the switch as soon as it streams, close from its first record. Its pg_subscription is locked against the change that turns the subscriptions on
-# from before it is seen subscribed until after the object is made, in a session whose input the gate holds open, so the lock ends with it; the hold
-# ends once the follower streams from its slots.
+# Locks pg_subscription so the follower starts applying only after the large object exists.
 SUBSCRIBED = "SELECT NOT pg_is_in_recovery() AND count(*) > 0 AND bool_and(NOT subenabled) FROM pg_subscription"
 LOCK_SUBSCRIPTIONS = "BEGIN; LOCK TABLE pg_subscription IN SHARE MODE;"
 SUBSCRIPTIONS_LOCKED = "SELECT count(*) FROM pg_locks WHERE relation = 'pg_subscription'::regclass AND mode = 'ShareLock' AND granted"
@@ -28,8 +24,6 @@ STREAMS = "SELECT count(*) FROM pg_replication_slots s JOIN pg_stat_get_wal_send
 
 
 def hold_switch(members, sql, session, client, wait):
-    """Started before the follower is built, whose members members() names: the large object made through client, (True, its oid) once the follower streams, or (False, why).
-    session(member) is a psql of the member's own Postgres that reads its input from the pipe it is given and ends at the end of it."""
     made = make_hold(members, sql, session, client, wait)
     if made[0] and not wait("the follower streams from its slots", lambda: client(STREAMS)[1] not in ("", "0"), 120):
         return False, "the follower never streamed from its slots"
@@ -61,7 +55,6 @@ def make_hold(members, sql, session, client, wait):
 
 
 def end(session):
-    """Closes a session's input, which ends its psql and the transaction it holds open."""
     try:
         session.stdin.close()
     except OSError:
@@ -74,7 +67,6 @@ def end(session):
 
 
 def holding_switch(members, sql, session, client, wait):
-    """hold_switch in a thread of its own, and the list its answer is put in."""
     held = []
     thread = threading.Thread(target=lambda: held.append(hold_switch(members, sql, session, client, wait)), daemon=True)
     thread.start()
@@ -86,7 +78,6 @@ def owner():
 
 
 def gone(value):
-    """True when the process a label's owner value names no longer runs; a value that is no pid counts as gone."""
     try:
         os.kill(int(value), 0)
     except (ProcessLookupError, ValueError):
@@ -106,7 +97,6 @@ def rule_of(sql, primary):
 
 
 def member_file(p):
-    """The member file's JSON from the output of a cat of it; empty when there is none."""
     if p.returncode != 0 or "\n" not in p.stdout:
         return {}
     try:
@@ -127,7 +117,6 @@ def check_encryption(check, sql, client, primary, standbys):
 
 
 def check_strangers(check, psql, password, stranger, own):
-    """psql(user, **options) connects from the client to the primary's Postgres port; stranger and own are a foreign and a slot certificate's directory."""
     refused = lambda rc, out: rc != 0 and not out
     rc, out, err = psql(ADMIN, password=password, ssl="disable")
     check("dayone: admin with the right password and no encryption is refused on the Postgres port", refused(rc, out) and "no pg_hba.conf entry" in err,
@@ -148,7 +137,6 @@ def check_strangers(check, psql, password, stranger, own):
 
 
 def check_no_message(check, client):
-    """A logical message is written into the log every follower replays: admin must not write one, in either form, in the postgres database or one made from template1."""
     said = [client(f"SELECT pg_logical_emit_message(true, 'mtr/gate', {payload})", db) for payload in ("'x'::text", "'\\x00'::bytea") for db in ("postgres", DB)]
     check("dayone: admin is refused pg_logical_emit_message, as text and as bytea, in the postgres database and in one it made",
           all(not ok and "permission denied for function pg_logical_emit_message" in err for ok, _, err in said),
@@ -156,7 +144,6 @@ def check_no_message(check, client):
 
 
 def check_admin(check, client):
-    """admin is no superuser: it cannot make one."""
     ok, out, err = client("CREATE ROLE gate_super SUPERUSER", "postgres")
     check("dayone: admin cannot create a superuser", not ok and "permission denied" in err, first_line(err) or out)
 

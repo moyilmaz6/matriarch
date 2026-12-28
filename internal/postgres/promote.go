@@ -10,7 +10,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Promote signals the promotion and returns; the next observation shows whether it took.
 func (p *Postgres) Promote(ctx context.Context, term cluster.Term) error {
 	if err := p.held(ctx, func() error { return p.promote(ctx, term) }); err != nil {
 		return fmt.Errorf("promote to term %d: %w", term, err)

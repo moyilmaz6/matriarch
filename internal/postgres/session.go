@@ -17,7 +17,6 @@ import (
 	"sync"
 )
 
-// session is one long-lived psql on the local socket; each query's output ends at a sentinel line, and an error ends the session.
 type session struct {
 	mu       sync.Mutex
 	cmd      *exec.Cmd
@@ -92,7 +91,6 @@ func (s *session) read(out io.Reader) {
 	close(s.lines)
 }
 
-// query sends sql and returns its output; a cancelled ctx ends the session.
 func (s *session) query(ctx context.Context, sql string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -126,7 +124,6 @@ func (s *session) failed(err error) error {
 	return fmt.Errorf("psql: %w: %s", err, s.stderr.String())
 }
 
-// close stops psql; Postgres ends whatever the session held, a backup among it.
 func (s *session) close() {
 	s.end.Do(func() {
 		close(s.ending)

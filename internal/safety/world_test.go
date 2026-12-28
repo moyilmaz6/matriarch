@@ -78,7 +78,6 @@ type confirmation struct {
 	term  cluster.Term
 }
 
-// piece is a named object of the store's log: under a history number, from a position on; no ids is a fence.
 type piece struct {
 	number cluster.Term
 	from   int
@@ -90,7 +89,6 @@ type stored struct {
 	deleted bool
 }
 
-// listing is what a list of the store shows: the highest history number of its pieces and the end of that chain.
 type listing struct {
 	highest cluster.Term
 	end     int
@@ -205,7 +203,6 @@ func (w *world) run(steps int) {
 	}
 }
 
-// loosens checks that a primary whose commit rule names a lost disk outside its membership leaves it out again within a few rounds.
 func (w *world) loosens() {
 	p := w.leader()
 	if p == nil || !slices.ContainsFunc(p.rule.Members.Members(), func(id cluster.MemberID) bool {
@@ -219,7 +216,6 @@ func (w *world) loosens() {
 	}
 }
 
-// kept checks every confirmed and every published write over the disks: one that is neither lost nor marked, nor a removed member's left alive after the cluster's yes, holds it durably.
 func (w *world) kept() {
 	for _, writes := range []struct {
 		how string
@@ -235,7 +231,6 @@ func (w *world) kept() {
 	}
 }
 
-// publish records the fact a primary publishes for the cable: every write up to its end, under its term.
 func (w *world) publish(n *node, c cluster.Confirmed) {
 	if c.Empty() {
 		return
@@ -274,7 +269,6 @@ func link(a, b cluster.MemberID) [2]cluster.MemberID {
 
 func (w *world) linked(a, b cluster.MemberID) bool { return !w.broken[link(a, b)] }
 
-// readLog reads the records from position from on, where a copied disk's log begins; until one is a term start the log is empty but for its end and lineage.
 func readLog(log []entry, from int) cluster.Log {
 	l := cluster.Log{End: cluster.Position(len(log))}
 	for i, e := range log {
@@ -321,7 +315,6 @@ func (w *world) postgres(n *node) cluster.PostgresState {
 	return s
 }
 
-// observe is a member reading its own log at the start of its round: the reader syncs the files that hold the end it reports.
 func (w *world) observe(n *node) {
 	if !n.marked {
 		n.durable = len(n.log)
@@ -364,7 +357,6 @@ func (w *world) hearsay(n *node) safety.Hearsay {
 	return h
 }
 
-// lastWordHeard is the member the handover in force names hearing the primary that wrote it say it no longer leads.
 func (w *world) lastWordHeard(n *node, l cluster.Log) bool {
 	if n.marked || l.HandedTo() != n.id {
 		return false
@@ -422,7 +414,6 @@ func (w *world) crash(n *node) {
 	n.log, n.downAt = n.log[:n.durable], w.deletes
 }
 
-// mayLose keeps the lost disks that are not yet replaced to what the newest membership on a disk can lose and keep a majority: its size less its majority.
 func (w *world) mayLose() bool {
 	lost, newest := 0, cluster.Log{}
 	for _, n := range w.nodes {
@@ -437,7 +428,6 @@ func (w *world) mayLose() bool {
 	return lost < m.Size()-m.Majority()
 }
 
-// destroy loses a disk for good; a removed member's disk left alive after the cluster's yes is no loss of the cluster's.
 func (w *world) destroy(n *node) {
 	lost := !n.leftover
 	n.alive, n.gone, n.lost, n.running, n.primary, n.marked, n.rewinding, n.log, n.durable = false, true, lost, false, false, false, "", nil, 0
@@ -447,7 +437,6 @@ func (w *world) destroy(n *node) {
 	}
 }
 
-// retire is the platform's word on a lost disk, after a delay of its own: an act to the primary, asked again while the primary's log does not list the member.
 func (w *world) retire() {
 	p := w.leader()
 	if p == nil || len(p.pending) > 0 {
@@ -471,7 +460,6 @@ func (w *world) retire() {
 	}
 }
 
-// removed is a member at the cluster's yes to remove it: its disk is gone, or, for a live member half the time, it stays alive and answers for a while.
 func (w *world) removed(m *node) {
 	switch {
 	case m.leftover:
@@ -483,7 +471,6 @@ func (w *world) removed(m *node) {
 	}
 }
 
-// leave ends a removed member left alive once its time is up.
 func (w *world) leave() {
 	for _, n := range w.nodes {
 		if n.leftover && w.step >= n.leftUntil {
@@ -492,7 +479,6 @@ func (w *world) leave() {
 	}
 }
 
-// rewind carries each running rewind one step on, from a primary it reaches; a cut rewind leaves the mark, and the member rewinds again.
 func (w *world) rewind() {
 	for _, n := range w.nodes {
 		if n.rewinding == "" {
@@ -692,7 +678,6 @@ func (w *world) outside(n *node) bool {
 	return !readLog(n.log, n.from).Membership().Contains(n.id)
 }
 
-// settled is the world's own view of a primary's term start and last change: held by a majority of its latest membership, counted in the primary's replication view.
 func (w *world) settled(n *node) bool {
 	l := readLog(n.log, n.from)
 	if l.Term.Primary != n.id || l.Term.Term != n.memory.Term {
@@ -817,7 +802,6 @@ func (w *world) changeMembership() {
 	}
 }
 
-// loseJoiner loses the joiner's disk after the commit rule was tightened to it and before its admission is written; no new disk comes for a while.
 func (w *world) loseJoiner() {
 	j := w.joiner
 	j.alive, j.gone, j.running, j.primary, j.log, j.durable, j.pending = false, true, false, false, nil, 0, nil
@@ -825,7 +809,6 @@ func (w *world) loseJoiner() {
 	w.events["lost a joiner before its admission"]++
 }
 
-// lose destroys one member's disk for good while a majority of the members stays alive; a new member replaces it.
 func (w *world) lose(p *node, current cluster.Membership) {
 	var alive []*node
 	for _, id := range current.Members() {
@@ -843,7 +826,6 @@ func (w *world) lose(p *node, current cluster.Membership) {
 	w.events["lost a disk"]++
 }
 
-// remove is the controller asking the cluster's yes to remove the member the new one replaces.
 func (w *world) remove(p *node, k safety.Knowledge) {
 	act := *w.removing
 	d, a := safety.AnswerYes(k, act)
@@ -902,7 +884,6 @@ func (w *world) control() {
 	}
 }
 
-// handOver is the controller asking the cluster's yes for a handover, asked again until the yes or until it asks another.
 func (w *world) handOver() {
 	p := w.leader()
 	if p == nil || len(p.pending) > 0 {
@@ -956,7 +937,6 @@ func (w *world) confirmedRecord(target *node, act cluster.Act) {
 	w.t.Fatalf("%s step %d: %s said yes to %+v without a record confirmed by the majority", w.name, w.step, target.id, act)
 }
 
-// confirming is the membership a record's confirmation counts in: the latest record on the disk.
 func confirming(l cluster.Log) cluster.Membership { return l.Membership() }
 
 func (w *world) prove() {
@@ -1030,7 +1010,6 @@ func (w *world) holdsConfirmed(n *node) {
 	}
 }
 
-// single is one step of the one-instance shape: the store holds the log, a restore fences the old writer out with an empty piece where its next one goes, a writer passes only log that agrees with its own disk, and a write's yes follows what it compared or put, under a listing that may be old.
 func (w *world) single() {
 	w.chaosOne()
 	for _, n := range w.nodes {
@@ -1059,12 +1038,10 @@ func (w *world) serving() *node {
 	return p
 }
 
-// unshipped is a restored instance whose history has no piece in the store yet.
 func (w *world) unshipped(n *node) bool {
 	return !n.gone && n.restoring == 0 && n.number > w.list().highest
 }
 
-// chaosOne crashes and restarts the instance on its disk, loses its disk, or has Kubernetes report it gone while it serves; a restorer follows the last two, also before a restored instance has shipped; a disk that has not passed its history's first piece stays down until the store's log was deleted once.
 func (w *world) chaosOne() {
 	restoring := slices.ContainsFunc(w.nodes, func(n *node) bool { return n.restoring > 0 })
 	w.deleteLog()
@@ -1088,7 +1065,6 @@ func (w *world) restorer(loss bool) {
 	w.nodes = append(w.nodes, &node{id: cluster.MemberID(fmt.Sprintf("n%d", len(w.nodes)+1)), alive: true, restoring: 1, loss: loss})
 }
 
-// deleteLog is the live folder's log deletion: pieces wholly below a point under the chain's end, but each history's first piece, which a late loser meets.
 func (w *world) deleteLog() {
 	if !w.leaving.chance(0.2) {
 		return
@@ -1107,7 +1083,6 @@ func (w *world) deleteLog() {
 	}
 }
 
-// restart is the instance coming back on its disk; its run starts afresh against the store, its slot kept.
 func (w *world) restart(n *node) {
 	n.alive, n.running, n.primary, n.flight = true, true, true, 0
 	n.on, n.superseded = false, false
@@ -1118,7 +1093,6 @@ func (w *world) stop(n *node, event string) {
 	w.events[event]++
 }
 
-// restore advances a restorer one stage with chance a half: list the end, fence it, list again, fill to it, promote with the cable's slot made at the fork.
 func (w *world) restore(n *node) {
 	if !w.r.chance(0.5) {
 		return
@@ -1174,7 +1148,6 @@ func (w *world) restore(n *node) {
 	n.restoring++
 }
 
-// runStart is a run's start: it lists the store, cuts at the store's end of its own number, and while its disk still holds its history's first piece goes back to it, so the first piece under a number decides whose log it is.
 func (w *world) runStart(n *node) {
 	l := w.list()
 	n.listed, n.flight, n.cut, n.on = l, 0, 0, true
@@ -1193,7 +1166,6 @@ func (w *world) runStart(n *node) {
 	}
 }
 
-// ship is the writer's next step with the piece at its cut: other bytes there end the run, its own it passes, none it puts with IfAbsent; the writer passes only log that agrees with its disk.
 func (w *world) ship(n *node) {
 	if n.superseded {
 		return
@@ -1245,7 +1217,6 @@ func (w *world) ship(n *node) {
 	}
 }
 
-// collide is a writer meeting other bytes where its log goes: its run is over for good and a disk that lost to another disk's log is set aside and restored; a run that trusts the store's end starts again.
 func (w *world) collide(n *node, fence bool) {
 	if w.trusting {
 		n.on = false
@@ -1264,7 +1235,6 @@ func (w *world) collide(n *node, fence bool) {
 	}
 }
 
-// held is the yes the cut gives every step: the log the run compared or put, under a listing that may be old.
 func (w *world) held(n *node) {
 	if !n.on || n.superseded || n.listed.highest > n.number {
 		return
@@ -1276,7 +1246,6 @@ func (w *world) held(n *node) {
 	}
 }
 
-// put is an IfAbsent put into the store; the pieces of one number, shadows of deleted ones too, come from one disk.
 func (w *world) put(key piece, ids []int, by cluster.MemberID) {
 	for _, pieces := range []map[piece]stored{w.store, w.shadows} {
 		for k, p := range pieces {
@@ -1306,7 +1275,6 @@ func (w *world) list() listing {
 	return l
 }
 
-// chainOf is the log of a history number as the store holds it: its parent's up to where it forked, then its own contiguous pieces; a fence ends it.
 func (w *world) chainOf(number cluster.Term) []int {
 	if number == 0 {
 		return nil
@@ -1326,7 +1294,6 @@ func (w *world) chainOf(number cluster.Term) []int {
 	}
 }
 
-// onChain checks every confirmed write lies on the chain of the store's highest history number.
 func (w *world) onChain() {
 	chain := w.chainOf(w.list().highest)
 	for id, c := range w.confirmed {
@@ -1336,7 +1303,6 @@ func (w *world) onChain() {
 	}
 }
 
-// TestRandomizedCore drives the whole core through crashes that lose what is not durable, lost, late, repeated and reordered messages, promotions carried out step by step, commit rule changes, membership changes, a lost disk replaced by a new member that rebuilds, follows as a copy and is admitted while the controller removes the old one, a new member lost after the commit rule was tightened to it, a lost disk retired by the platform, a removed member left alive after the yes, a controller asking for yes and for handovers, with and without asking first; it checks one primary per term, no confirmed or published write lost, no yes without a record confirmed by the majority and no commit rule left tightened to a lost disk; the one-instance shape, where a restore fences the old writer out of the store's log and the first piece under a number decides whose log it is, checks every confirmed write lies on the chain of the store's highest history (run with -unfenced, -trusting or -unkept to see it fail without the fence, without the first-piece rule, or with the first piece deleted).
 func TestRandomizedCore(t *testing.T) {
 	for _, askFirst := range []bool{true, false} {
 		terms, writes, published, admissions, events := 0, 0, 0, 0, map[string]int{}
@@ -1373,7 +1339,6 @@ func TestRandomizedCore(t *testing.T) {
 	}
 }
 
-// regressions are runs that once broke a promise: 423 and 962 once lost a confirmed write, and 55 (4 members of a configured 5) still does, when histories rank by their latest term start instead of the history number of their end; 5 got a yes to stop a member the log never knew; 28 (3 members, asking first off) loses a confirmed write when a diverged disk is rewound at once: the old primary is marked, then the new primary's disk is lost while the third member is behind; with one instance, 0 loses a confirmed write without the fence, and 1 without the first piece deciding (a writer that skips its history's first segment, or a delete that takes it).
 var regressions = []struct {
 	seed     uint64
 	size     int

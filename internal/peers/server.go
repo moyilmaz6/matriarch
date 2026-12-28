@@ -19,7 +19,6 @@ import (
 
 const maxBody = 1 << 20
 
-// Serve receives messages from the other members and the controller until ctx ends.
 func (n *Network) Serve(ctx context.Context) error {
 	ln, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(n.cfg.Port)))
 	if err != nil {
@@ -93,7 +92,6 @@ func (n *Network) receive(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// refused is the last refusal said: a stranger that keeps trying is said once, and again when the refusal changes.
 type refused struct {
 	mu   sync.Mutex
 	last string
@@ -115,7 +113,6 @@ func (n *Network) refuse(why, from, reason string) {
 
 var handshakeFailed = regexp.MustCompile(`^http: TLS handshake error from (\S+): (.*)$`)
 
-// serverLog says the HTTP server's errors; a failed handshake is a stranger refused.
 type serverLog struct{ n *Network }
 
 func (s serverLog) Write(p []byte) (int, error) {

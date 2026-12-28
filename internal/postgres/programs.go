@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// Programs finds where the running image keeps Postgres's programs and its share directory, through pg_config on PATH.
 func Programs(ctx context.Context) (bin, share string, err error) {
 	path, err := exec.LookPath("pg_config")
 	if err != nil {

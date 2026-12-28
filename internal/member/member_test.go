@@ -157,7 +157,6 @@ func (d markingDisk) Unmark(context.Context) error {
 	return nil
 }
 
-// TestADiskIsMarkedOnlyAfterItsSourceAnswered proves a disk is marked, with the log it keeps, only after its source answered and that log was read, the rewind running off the round, and that a marked disk shows no log and still votes by the one it keeps, though that log does not list it.
 func TestADiskIsMarkedOnlyAfterItsSourceAnswered(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -342,7 +341,6 @@ func (p handedOver) ReadLog(context.Context) (cluster.Log, error) {
 	return log, err
 }
 
-// TestTheOthersWaitForTheNamedMember proves the primary's last word ends the wait, but the others than the member a handover names wait HandoverWait from when they last heard it lead, once; another member's word never ends it, and a primary heard afterwards is waited for again.
 func TestTheOthersWaitForTheNamedMember(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -422,7 +420,6 @@ func (readingDesired) Wanted(context.Context) (member.Wanted, error) {
 	return member.Wanted{Members: 3, MaxLag: time.Hour}, nil
 }
 
-// leading is a primary whose replication view holds itself and a standby that streams.
 type leading struct{ member.Postgres }
 
 func (leading) Observe(context.Context) (cluster.PostgresState, error) {
@@ -439,7 +436,6 @@ func (leading) ReadLog(context.Context) (cluster.Log, error) {
 	return streaming{}.ReadLog(context.Background())
 }
 
-// TestTheReadDoorNeverNamesThePrimary proves the read door reaches its own Postgres while it serves reads, else every member whose last status says it serves reads by the host it announced, never a member heard as primary, and a primary never reads from itself.
 func TestTheReadDoorNeverNamesThePrimary(t *testing.T) {
 	seconds, ticks := new(atomic.Int64), make(chan time.Time, 1)
 	net := peers{announced: make(chan cluster.Status, 16), incoming: make(chan cluster.Inbound)}
@@ -556,7 +552,6 @@ type forgetful struct {
 
 func (d forgetful) RememberVote(context.Context, cluster.VoteMemory) error { return d.fail }
 
-// A yes given before the vote and the fence are on disk, or a vote asked before the term is, is the one ordering that can give two primaries; a member that leads before it has read that its cluster was not stopped can confirm writes a recovery never sees.
 func TestNothingIsSaidBeforeItIsOnDisk(t *testing.T) {
 	lost := errors.New("the disk is gone")
 	for _, c := range []struct {

@@ -15,7 +15,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// held is one piece or seal as the listing gives it.
 type held struct {
 	Piece
 	key      string
@@ -51,16 +50,13 @@ type entry struct {
 	waiting  bool
 }
 
-// run is a stretch of log the place holds without a hole along a lineage.
 type run struct{ from, to cluster.Position }
 
-// shipment is a piece or seal of the run the shipped log ends with, along the highest history, with the store's own time of it.
 type shipment struct {
 	from, to cluster.Position
 	at       cluster.Moment
 }
 
-// listing is one listing of a place, read by the names and the manifests they name.
 type listing struct {
 	pieces     []held
 	forks      map[cluster.Term]cluster.Fork
@@ -80,7 +76,6 @@ type listing struct {
 	stopped   bool
 }
 
-// manifests holds the packs each manifest read names, by place and key; a manifest is written once, so it is read once, and an unreadable one is held as not read.
 type manifests struct {
 	sync.Mutex
 	read map[string]named
@@ -92,7 +87,6 @@ type named struct {
 	system uint64
 }
 
-// Holds reads what the folder at place holds, with the newest copies taken at or before until (any when zero).
 func (c *Cable) Holds(ctx context.Context, place string, until cluster.Moment) (cluster.Holds, error) {
 	l, err := c.list(ctx, place)
 	if err != nil {
@@ -101,7 +95,6 @@ func (c *Cable) Holds(ctx context.Context, place string, until cluster.Moment) (
 	return l.at(until), nil
 }
 
-// Freshness reads how far a replay at replayed is behind the cluster's own folder, refused with ErrStopped once the folder holds a "stopped here" marker, so no reading makes an instance fresh against a stopped folder.
 func (c *Cable) Freshness(ctx context.Context, replayed cluster.Position) (cluster.Freshness, error) {
 	place, err := c.place(ctx, "")
 	if err != nil {
@@ -210,7 +203,6 @@ func read(objects []s3.Object) listing {
 	return l
 }
 
-// readManifests reads the packs named by the manifest of every finished copy not filed, each key once for good; one that was altered is held as not read, and one sealed with a key the key file does not hold is not read while it does not.
 func (c *Cable) readManifests(ctx context.Context, client *seal.Store, place string, l *listing) error {
 	where := place + "\n"
 	listed := map[string]bool{}
@@ -252,7 +244,6 @@ func (c *Cable) readManifests(ctx context.Context, client *seal.Store, place str
 	return nil
 }
 
-// parseManifest is the manifest a body holds; one that does not say what its key says is not the copy's.
 func parseManifest(body []byte, c cluster.Copy) (Manifest, error) {
 	plain, err := decompress(body)
 	if err != nil {
@@ -268,7 +259,6 @@ func parseManifest(body []byte, c cluster.Copy) (Manifest, error) {
 	return m, nil
 }
 
-// settle reads the listing: the shipped log ends with the run that holds the newest copy that counts, or with the first run when none counts, so a hole after that copy is where it ends.
 func (l *listing) settle() {
 	var present []Piece
 	var highest cluster.Term
@@ -325,7 +315,6 @@ func (l *listing) settle() {
 	}
 }
 
-// apart is runs without the kept first segment of a history that no log joins, which is no part of the log the place holds.
 func (l *listing) apart(runs []run) []run {
 	var whole []run
 	for i, r := range runs {
@@ -372,7 +361,6 @@ func (l *listing) onChain(number cluster.Term) bool {
 	return slices.ContainsFunc(l.chain, func(f cluster.Fork) bool { return f.Number == number })
 }
 
-// mayReach is whether no later history forks before the copy's end.
 func (l *listing) mayReach(c cluster.Copy) bool {
 	i := slices.IndexFunc(l.chain, func(f cluster.Fork) bool { return f.Number == c.Term })
 	switch {
@@ -384,7 +372,6 @@ func (l *listing) mayReach(c cluster.Copy) bool {
 	return c.End <= l.chain[i+1].At
 }
 
-// runOf is the index of the run that holds the log from from to to, -1 when none does.
 func (l *listing) runOf(from, to cluster.Position) int {
 	return slices.IndexFunc(l.runs, func(r run) bool { return r.from <= from && to <= r.to })
 }
@@ -399,7 +386,6 @@ func (l *listing) needsFiled(from, to cluster.Position) bool {
 	})
 }
 
-// packsHeld is whether every pack a copy's manifest names is listed and not filed.
 func (l *listing) packsHeld(e *entry) bool {
 	return !slices.ContainsFunc(e.packs, func(name string) bool {
 		_, listed := l.packs[name]
@@ -426,7 +412,6 @@ func (l *listing) at(until cluster.Moment) cluster.Holds {
 	return h
 }
 
-// counting is every copy that counts, oldest first.
 func (l *listing) counting() []cluster.Copy {
 	var copies []cluster.Copy
 	for _, e := range l.copies {
@@ -437,7 +422,6 @@ func (l *listing) counting() []cluster.Copy {
 	return copies
 }
 
-// manifest reads the whole manifest of the copy named name, which this listing read as saying what its key says.
 func (l *listing) manifest(ctx context.Context, client *seal.Store, name string) (Manifest, error) {
 	i := slices.IndexFunc(l.copies, func(e *entry) bool { return e.copy.Name == name })
 	if i < 0 || !l.copies[i].read {
@@ -451,7 +435,6 @@ func (l *listing) manifest(ctx context.Context, client *seal.Store, name string)
 	return parseManifest(body, e.copy)
 }
 
-// shipFrom is where shipping begins from shipped, an end of the log the place holds: that end when this disk's lineage holds it, else the fork away from it; when nothing is shipped along the lineage, the start of the newest finished copy's segment if the lineage holds that copy's start, else 0, nothing to ship. A cut inside a segment that the pieces of the history number whose file holds it do not hold from its start goes back to that start, so that file's pieces hold the segment whole.
 func (l *listing) shipFrom(lineage cluster.Lineage, size uint64, shipped cluster.History) cluster.Position {
 	if size == 0 {
 		return 0
@@ -484,7 +467,6 @@ func (l *listing) shipFrom(lineage cluster.Lineage, size uint64, shipped cluster
 	return cut
 }
 
-// last is where the log the place holds ends along its highest history, past every hole.
 func (l *listing) last() cluster.History {
 	h := l.holds.Shipped
 	if n := len(l.runs); n > 0 {
@@ -493,7 +475,6 @@ func (l *listing) last() cluster.History {
 	return h
 }
 
-// heldAt is the piece or seal of p's segment, not filed, that the listing holds from p's start, the seal first.
 func (l *listing) heldAt(p Piece) (held, bool) {
 	var found held
 	ok := false
@@ -505,7 +486,6 @@ func (l *listing) heldAt(p Piece) (held, bool) {
 	return found, ok
 }
 
-// copyDue says why a copy is due; before the place is founded only when none counts or a gap follows the newest.
 func (l *listing) copyDue(every time.Duration, now time.Time, founded bool) string {
 	h := l.at(0)
 	switch {
@@ -525,7 +505,6 @@ func (l *listing) copyDue(every time.Duration, now time.Time, founded bool) stri
 	return ""
 }
 
-// walk joins the pieces along the lineage into the stretches of log they hold.
 func walk(lineage cluster.Lineage, pieces []Piece) []run {
 	var spans []run
 	for _, p := range pieces {
@@ -545,7 +524,6 @@ func walk(lineage cluster.Lineage, pieces []Piece) []run {
 	return runs
 }
 
-// termAt is the history number a log ending at end is on: the newest the lineage holds there.
 func termAt(lineage cluster.Lineage, end cluster.Position) cluster.Term {
 	if len(lineage) == 0 {
 		return 0

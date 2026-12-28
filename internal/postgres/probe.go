@@ -13,7 +13,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Describe is what the image it runs in says of itself and of the names asked: its Postgres major, the settings without a dot that Postgres does not know, and the extensions it has no control file for.
 func Describe(ctx context.Context, settings, extensions []string) (cluster.Probe, error) {
 	bin, share, err := Programs(ctx)
 	if err != nil {
@@ -44,7 +43,6 @@ func Describe(ctx context.Context, settings, extensions []string) (cluster.Probe
 	return probe, nil
 }
 
-// Major is the Postgres major of the image it runs in, as pg_config names it.
 func Major(ctx context.Context) (int, error) {
 	path, err := exec.LookPath("pg_config")
 	if err != nil {
@@ -57,7 +55,6 @@ func Major(ctx context.Context) (int, error) {
 	return major(version)
 }
 
-// major reads the major from pg_config's version, like "PostgreSQL 19.0" or "PostgreSQL 19beta1".
 func major(version string) (int, error) {
 	fields := strings.Fields(version)
 	if len(fields) < 2 {
@@ -74,7 +71,6 @@ func major(version string) (int, error) {
 	return n, nil
 }
 
-// knownSettings is every name in the first column of postgres --describe-config.
 func knownSettings(ctx context.Context, postgres string) (map[string]bool, error) {
 	cmd := exec.CommandContext(ctx, postgres, "--describe-config")
 	cmd.Env = append(os.Environ(), "LC_ALL=C")

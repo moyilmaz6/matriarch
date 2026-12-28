@@ -171,7 +171,6 @@ func (p *Postgres) historyOf(name string) ([]cluster.Fork, bool, error) {
 	return readHistory(p.path("pg_wal", name))
 }
 
-// readHistory is the histories a history file says ended, and whether it is a stub.
 func readHistory(path string) ([]cluster.Fork, bool, error) {
 	name := filepath.Base(path)
 	b, err := os.ReadFile(path)

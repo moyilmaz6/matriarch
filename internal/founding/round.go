@@ -162,7 +162,6 @@ func begin(k Knowledge) Decision {
 	return do(append(steps, Fill{Source: from, Point: cluster.Point{Until: marker.Until}})...)
 }
 
-// firstCopy keeps the founder's private database running and publishes all of its log, so the cable takes the founding's first copy before the term start.
 func firstCopy(k Knowledge) Decision {
 	return waitForCopy(k, "the cable takes the founding's first copy")
 }
@@ -177,7 +176,6 @@ func waitForCopy(k Knowledge, why string) Decision {
 	return d
 }
 
-// stops is the folder a recovery takes over, which it marks stopped here; a cluster built from another stops nothing itself, since the one it takes over stops on its claim.
 func stops(k Knowledge) cluster.ClusterID {
 	if k.Intent.Kind != Recovering {
 		return ""
@@ -190,14 +188,12 @@ func termStart(k Knowledge) cluster.TermStart {
 	return cluster.TermStart{Cluster: marker.Cluster, Term: k.Log.History().Term, Primary: k.Self, Membership: marker.Membership, Follows: follows(k)}
 }
 
-// confirmed is the fact a founder publishes for its private database: everything on its disk, which it alone holds, under the place's new identity.
 func confirmed(k Knowledge) cluster.Confirmed {
 	return cluster.Confirmed{Cluster: k.Place.Identity.Cluster, History: cluster.History{Term: k.Log.History().Term, End: math.MaxUint64}, Lineage: k.Log.Lineage}
 }
 
 const changedPrimary = "the cluster it follows changed its primary; delete this cluster and found it again"
 
-// subscribe asks the cluster it follows for the slot at the founder's fork, where its catch-up stopped, and subscribes to it only on that answer.
 func subscribe(k Knowledge) (Subscribe, Decision, bool) {
 	marker, s := k.Place.Identity, k.Followed
 	at := lastFork(k.Log).At
@@ -285,7 +281,6 @@ func declaredAnswers(k Knowledge) (Decision, bool) {
 
 func emptyDisk(k Knowledge) bool { return k.Log.Empty() && !k.Postgres.Running }
 
-// emptyDisks are the empty disks heard, its own included, lowest first; a marked or unreadable disk is never one.
 func emptyDisks(k Knowledge) []cluster.MemberID {
 	var empty []cluster.MemberID
 	if emptyDisk(k) {

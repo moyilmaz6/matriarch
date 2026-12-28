@@ -9,7 +9,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/atomicfile"
 )
 
-// extensionPath is extension_control_path: Matriarch's control files first, then Postgres's own; Postgres looks in the extension directory of each.
 func (p *Postgres) extensionPath() string {
 	if p.cfg.Run == "" {
 		return ""
@@ -17,7 +16,6 @@ func (p *Postgres) extensionPath() string {
 	return p.cfg.Run + ":$system"
 }
 
-// keepExtensions writes, for each extension the config lists, the image's control file marked trusted with its scripts where the image keeps them, and removes the control file of every extension no longer listed; an extension the image lacks is said once and left out.
 func (p *Postgres) keepExtensions() error {
 	if p.cfg.Run == "" || p.cfg.Extensions == nil {
 		return nil
@@ -70,7 +68,6 @@ func (p *Postgres) keepExtensions() error {
 	return nil
 }
 
-// trusted is an image's control file with trusted set, and directory set to where its scripts are as Postgres finds them from the image's own control file: beside it, at an absolute path, or under the share directory.
 func trusted(control, share string) string {
 	scripts := filepath.Join(share, "extension")
 	var lines []string

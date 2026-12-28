@@ -14,13 +14,11 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// isFence is whether a listed object is a piece that holds no log: the fence a restore puts where the log of the disk it replaces goes next.
 func isFence(o s3.Object) bool {
 	p, ok := pieceOf(o.Key)
 	return ok && !p.Seal && o.Size <= int64(seal.ObjectOverhead)
 }
 
-// data is whether a listed object is data of a folder, not a mark of the chain: a piece that is no fence, a copy's file, a pack, a proof or a filing.
 func data(o s3.Object) bool {
 	if p, ok := pieceOf(o.Key); ok {
 		return p.Seal || !isFence(o)
@@ -44,7 +42,6 @@ func data(o s3.Object) bool {
 	return ok
 }
 
-// manifest is whether a listed object is a copy's manifest.
 func manifest(o s3.Object) bool {
 	_, file, ok := copyOf(o.Key)
 	if !ok {
@@ -54,7 +51,6 @@ func manifest(o s3.Object) bool {
 	return ok
 }
 
-// Delete deletes from the cluster's folder what no kept copy needs, filing each deletion before it; only the controller runs it.
 func (c *Cable) Delete(ctx context.Context) error {
 	place, err := c.place(ctx, "")
 	if err != nil {
@@ -85,7 +81,6 @@ func (c *Cable) Delete(ctx context.Context) error {
 	return nil
 }
 
-// DeleteFolders deletes the data of each stopped folder whose keep has run out by the store's own time since its stop: its copies, log, packs, proofs and filings, every copy's manifest first so none counts once its deletion began. Its markers, history files and fences stay, so the chain of claims and markers stays whole. A folder that holds no "stopped here" marker is never touched; only the controller runs it.
 func (c *Cable) DeleteFolders(ctx context.Context, stopped map[cluster.ClusterID]cluster.Moment) error {
 	store, err := c.store(c.cfg.Store())
 	if err != nil {
@@ -128,7 +123,6 @@ func (c *Cable) DeleteFolders(ctx context.Context, stopped map[cluster.ClusterID
 	return nil
 }
 
-// deletions is what Delete files and then deletes. It keeps the newest copy that counts, the copies taken within keep, the copies waiting for their log, and a copy that never finished until a newer copy counts; the log from the segment the oldest kept copy starts in; and every pack of a kept or unfinished copy or named by a kept copy. Pieces a seal covers go without filing, since the seal holds their log.
 func (l *listing) deletions(now time.Time, keep time.Duration) (filings, keys []string) {
 	newest := l.at(0).Newest
 	if newest.Empty() {
@@ -184,7 +178,6 @@ type firstSegment struct {
 	segment string
 }
 
-// logDeletions is the log before the segment the oldest kept copy starts in, filed by history number, and the pieces a seal covers; the first segment of every history number that has a history file stays, filed never.
 func (l *listing) logDeletions(kept []*entry) (filings, keys []string) {
 	oldest := segmentStart(slices.MinFunc(kept, func(x, y *entry) int { return cmp.Compare(x.copy.Start, y.copy.Start) }).copy.Start)
 	spans := map[cluster.Term]filedRange{}
@@ -217,12 +210,10 @@ func (l *listing) logDeletions(kept []*entry) (filings, keys []string) {
 	return filings, keys
 }
 
-// sealed is whether a piece other than its segment's seal is held by that seal, listed and not filed.
 func (l *listing) sealed(p Piece) bool {
 	return !p.Seal && slices.ContainsFunc(l.pieces, func(h held) bool { return h.Seal && sameSegment(h.Piece, p) && !h.filed })
 }
 
-// packDeletions is every pack no kept copy names whose copy started before the newest copy that counts and is gone or listed by its packs alone; such a copy is filed with them. Nothing goes while a kept copy's manifest is unread.
 func (l *listing) packDeletions(kept []*entry, alive, gone map[cluster.Moment]bool, started cluster.Moment) (filings, keys []string) {
 	named := map[string]bool{}
 	for _, e := range kept {

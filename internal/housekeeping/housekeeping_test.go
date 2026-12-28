@@ -24,7 +24,6 @@ func answer(id cluster.MemberID, m cluster.Membership, role cluster.Role) *clust
 	}
 }
 
-// without is the membership after id's removal, which lists it as removed.
 func without(m cluster.Membership, id cluster.MemberID) cluster.Membership {
 	r, err := cluster.Remove(m, id)
 	if err != nil {
@@ -33,25 +32,21 @@ func without(m cluster.Membership, id cluster.MemberID) cluster.Membership {
 	return r.Change.To
 }
 
-// empty is the answer of a disk that holds no cluster yet.
 func empty(id cluster.MemberID) *cluster.StatusAnswer {
 	return &cluster.StatusAnswer{Status: cluster.Status{Member: id, Role: cluster.Standby}}
 }
 
-// silent leaves the slot's disk and its note, with no answer.
 func silent(k *housekeeping.Knowledge, slot int, note cluster.MemberID) {
 	seat(k, slot, nil)
 	k.Slots[slot].Member = note
 }
 
-// primary is a's answer as primary, reporting the given members as streaming.
 func primary(m cluster.Membership, streaming ...cluster.MemberID) *cluster.StatusAnswer {
 	a := answer("a", m, cluster.Primary)
 	a.Streaming = streaming
 	return a
 }
 
-// seat puts a running pod on a disk in the slot, placed in a domain of its own, with what its agent said, noted on its claim.
 func seat(k *housekeeping.Knowledge, slot int, standing *cluster.StatusAnswer) {
 	k.Slots[slot] = housekeeping.Slot{
 		Disk: disk(slot), Standing: standing,
@@ -62,7 +57,6 @@ func seat(k *housekeeping.Knowledge, slot int, standing *cluster.StatusAnswer) {
 	}
 }
 
-// leave puts the slots' claims and pods among those that leave.
 func leave(k *housekeeping.Knowledge, slots ...int) {
 	for _, slot := range slots {
 		k.Slots[slot].Leaving, k.Slots[slot].Pod.Leaving = true, true
@@ -87,7 +81,6 @@ func remove(id cluster.MemberID, slot int) housekeeping.Take {
 	return t
 }
 
-// Why: removing a lost member before its replacement is admitted, or on a silent slot's word, could cost the majority.
 func TestLostMemberIsRemovedOnlyAfterItsReplacementAndNeverWhileASlotIsSilent(t *testing.T) {
 	abc, abcd := members("a", "b", "c"), members("a", "b", "c", "d")
 	k := whole(3)
@@ -109,7 +102,6 @@ func TestLostMemberIsRemovedOnlyAfterItsReplacementAndNeverWhileASlotIsSilent(t 
 	}
 }
 
-// Why: a shrink removes only the leaving standbys, lowest slot first and never the primary, and erases only what is removed.
 func TestShrinkingRemovesThenErasesAndNeverThePrimary(t *testing.T) {
 	abcde, abc := members("a", "b", "c", "d", "e"), without(members("a", "b", "c", "d"), "d")
 	k := whole(3)
@@ -132,7 +124,6 @@ func TestShrinkingRemovesThenErasesAndNeverThePrimary(t *testing.T) {
 	}
 }
 
-// Why: the disks of a cluster never exceed the desired count plus one, so a replacement in flight must not breed more.
 func TestNeverMoreDisksThanOneAboveDesired(t *testing.T) {
 	abc := members("a", "b", "c")
 	k := whole(3)
@@ -145,7 +136,6 @@ func TestNeverMoreDisksThanOneAboveDesired(t *testing.T) {
 	}
 }
 
-// Why: a Stale Secret may be remade only while no slot has a disk; a Missing or Behind one is always remade.
 func TestStaleSecretsOnlyBeforeADisk(t *testing.T) {
 	abc := members("a", "b", "c")
 	build := func(disks bool, app housekeeping.Secret) housekeeping.Knowledge {
@@ -175,7 +165,6 @@ func TestStaleSecretsOnlyBeforeADisk(t *testing.T) {
 	}
 }
 
-// Why: a member is replaced on silence only with two witnesses, its slot and the primary, and a timer only the controller keeps.
 func TestSilenceNeedsTwoWitnesses(t *testing.T) {
 	abc := members("a", "b", "c")
 	k := whole(3)
@@ -210,7 +199,6 @@ func TestSilenceNeedsTwoWitnesses(t *testing.T) {
 	}
 }
 
-// Why: a removed member's disk that keeps its slot must not count as one of the cluster's disks, or it would block a replacement.
 func TestSeatedLeftoverIsNoDisk(t *testing.T) {
 	abc := without(members("a", "b", "c", "d"), "d")
 	for name, leftover := range map[string]*cluster.StatusAnswer{"silent": nil, "answering": answer("d", abc, cluster.Standby)} {
@@ -228,7 +216,6 @@ func TestSeatedLeftoverIsNoDisk(t *testing.T) {
 	}
 }
 
-// Why: a removed member's disk is never erased on a note; when its slot is needed it is set aside on a removal's yes.
 func TestNeededSlotSetsAsideALeftover(t *testing.T) {
 	abc := without(without(without(members("a", "b", "c", "d", "e", "f"), "d"), "e"), "f")
 	k := whole(3)
@@ -245,7 +232,6 @@ func TestNeededSlotSetsAsideALeftover(t *testing.T) {
 	}
 }
 
-// Why: only a disk that says itself it was let go may be erased, and only while the cluster is whole.
 func TestRemovedMemberAnsweringIsErased(t *testing.T) {
 	abcd := members("a", "b", "c", "d")
 	abc := without(abcd, "d")
@@ -284,7 +270,6 @@ func TestRemovedMemberAnsweringIsErased(t *testing.T) {
 	}
 }
 
-// Why: a removed member's disk is erased only when the primary's log holds all of the disk's log; a diverged or silent disk is kept for a human.
 func TestARemovedDiskIsErasedOnlyWhenThePrimarysLogHoldsIt(t *testing.T) {
 	abc := without(members("a", "b", "c", "d"), "d")
 	build := func(slot3 *cluster.StatusAnswer) housekeeping.Knowledge {
@@ -313,7 +298,6 @@ func TestARemovedDiskIsErasedOnlyWhenThePrimarysLogHoldsIt(t *testing.T) {
 	}
 }
 
-// Why: two silent members of five are replaced one after the other with at most one member above the count, each removal waiting on an admitted replacement.
 func TestTwoSilentMembersOfFive(t *testing.T) {
 	five := members("a", "b", "c", "d", "e")
 	k := whole(5)
@@ -365,7 +349,6 @@ func TestTwoSilentMembersOfFive(t *testing.T) {
 	}
 }
 
-// Why: a member that asks to be replaced is marked leaving, gets its replacement, and is then the one removed, not another standby.
 func TestAskedReplacementRemovesTheAsker(t *testing.T) {
 	abc, abcd := members("a", "b", "c"), members("a", "b", "c", "d")
 	k := whole(3)
@@ -384,7 +367,6 @@ func TestAskedReplacementRemovesTheAsker(t *testing.T) {
 	expect(t, k, remove("b", -1))
 }
 
-// Why: a recovery cuts the declared members off before anything else, then gets its empty disks without any Take, and does nothing without Recover's go.
 func TestRecoveryCutsOffThenAddsDisks(t *testing.T) {
 	abc := members("a", "b", "c")
 	k := whole(3)
@@ -452,7 +434,6 @@ func TestRecoveryCutsOffThenAddsDisks(t *testing.T) {
 	}
 }
 
-// Why: a disk of another cluster must never lead the view or found a recovery, and the cluster's own best disk must never be set aside for it.
 func TestRecoverySourceIsOfTheCluster(t *testing.T) {
 	k := whole(3)
 	k.Declared = []cluster.MemberID{"b", "c"}
@@ -485,7 +466,6 @@ func TestRecoverySourceIsOfTheCluster(t *testing.T) {
 	}
 }
 
-// Why: the old cluster's disks are set aside only once the recovered cluster is whole, and a disk of any other cluster is only waited on.
 func TestOldSurvivorsSetAsideOnceWhole(t *testing.T) {
 	xyz := members("x", "y", "z")
 	k := whole(3)
@@ -514,7 +494,6 @@ func TestOldSurvivorsSetAsideOnceWhole(t *testing.T) {
 	}
 }
 
-// Why: a recovery gets its application Secret made again, also when the members founded without the controller; a refused declaration or a retirement never does.
 func TestStaleSecretsAtARecovery(t *testing.T) {
 	abc := members("a", "b", "c")
 	build := func(r housekeeping.Recovery, secret housekeeping.Secret, cluster2 bool) housekeeping.Knowledge {
@@ -547,7 +526,6 @@ func TestStaleSecretsAtARecovery(t *testing.T) {
 	}
 }
 
-// Why: a declared member is cut off only once it does not serve, retired only once confirmed gone and while the primary cannot name a disk, and never erased while the cluster is not whole.
 func TestDeclaredMemberIsCutOffThenRetired(t *testing.T) {
 	abc := members("a", "b", "c")
 	k := whole(3)
@@ -595,7 +573,6 @@ func TestDeclaredMemberIsCutOffThenRetired(t *testing.T) {
 	}
 }
 
-// Why: a recovery founds from View.Serving and the cut-off goes by View.Serves, so a declared member whose Postgres exits at every start must be not serving to both, or the recovery is refused while the cut-off goes ahead.
 func TestADeclaredMemberThatExitsDoesNotServe(t *testing.T) {
 	abc := members("a", "b", "c")
 	for _, c := range []struct {
@@ -622,7 +599,6 @@ func TestADeclaredMemberThatExitsDoesNotServe(t *testing.T) {
 	}
 }
 
-// rolling is a whole cluster of three, every pod ready and started, carrying the shape have while the config asks for want.
 func rolling(want, have string) housekeeping.Knowledge {
 	abc := members("a", "b", "c")
 	k := whole(3)
@@ -659,7 +635,6 @@ func expect(t *testing.T, k housekeeping.Knowledge, want housekeeping.Change) {
 	}
 }
 
-// Why: a change must never take more than one member out at a time, and the primary, which every write waits on, hands over to its first new member before it stops.
 func TestARollHandsOverToItsFirstNewMember(t *testing.T) {
 	k := rolling("new", "old")
 	k.Whole = false
@@ -687,7 +662,6 @@ func TestARollHandsOverToItsFirstNewMember(t *testing.T) {
 	idle(t, k, "every pod has its shape")
 }
 
-// Why: a handover that did not hold must stop the roll for a human; asking again by itself would roll the cluster over a version that cannot lead, and a changed shape is a new act that ends the stop.
 func TestAHandoverThatDidNotHoldStopsTheRoll(t *testing.T) {
 	k := rolling("new", "old")
 	k.Slots[0].Standing.Status.History.Term = 2
@@ -702,7 +676,6 @@ func TestAHandoverThatDidNotHoldStopsTheRoll(t *testing.T) {
 	expect(t, k, handover("b", "newer"))
 }
 
-// Why: a pod that never ran holds nothing of a member, so it is replaced with no yes; one that did run is stopped only on the yes, and a member the primary does not report is stopped even while the cluster is not whole.
 func TestAPodThatNeverStartedIsReplacedWithNoYes(t *testing.T) {
 	k := rolling("new", "old")
 	k.Slots[1].Pod.Started = false
@@ -734,7 +707,6 @@ func TestAPodThatNeverStartedIsReplacedWithNoYes(t *testing.T) {
 	}
 }
 
-// Why: only the cluster that serves and finds the endpoint nowhere or elsewhere points it, a follower never makes or points anything of it, and a cluster that finds it elsewhere and does not serve changes nothing of it.
 func TestTheEndpointIsPointedOnlyByTheClusterThatServes(t *testing.T) {
 	m, h, e := housekeeping.Missing, housekeeping.Made, housekeeping.EndpointElsewhere
 	for _, c := range []struct {
@@ -771,7 +743,6 @@ func TestTheEndpointIsPointedOnlyByTheClusterThatServes(t *testing.T) {
 	}
 }
 
-// Why: a following ends only when the cluster that follows is deleted, and the lowest slot goes first.
 func TestADeletedFollowerIsUnfollowed(t *testing.T) {
 	abc := members("a", "b", "c")
 	k := whole(3)
@@ -789,7 +760,6 @@ func TestADeletedFollowerIsUnfollowed(t *testing.T) {
 	}
 }
 
-// Why: a Postgres that cannot start is replaced alone only where another member on the config's shape serves and the cause is not a full disk.
 func TestAPostgresThatExitsIsReplacedOnlyWhereItsShapeServes(t *testing.T) {
 	k := rolling("v", "v")
 	for i := range k.Slots[:3] {
@@ -810,7 +780,6 @@ func TestAPostgresThatExitsIsReplacedOnlyWhereItsShapeServes(t *testing.T) {
 	expect(t, k, housekeeping.CreateDisk{Slot: 3})
 }
 
-// Why: an asker, a silent member and the due rebuild are each marked leaving before any disk is made, and only the marked member is removed once the disk is admitted.
 func TestAMemberThatMustBeReplacedIsMarkedLeavingFirst(t *testing.T) {
 	abc, abcd := members("a", "b", "c"), members("a", "b", "c", "d")
 	for name, tc := range map[string]struct {
@@ -851,7 +820,6 @@ func TestAMemberThatMustBeReplacedIsMarkedLeavingFirst(t *testing.T) {
 	}
 }
 
-// seatReplica puts a ready pod on a disk in the replica slot, with what its agent said, noted on its claim.
 func seatReplica(k *housekeeping.Knowledge, slot int, standing *cluster.StatusAnswer, domain string) {
 	k.ReplicaSlots[slot] = housekeeping.Slot{
 		Disk: "replica-" + strconv.Itoa(slot), Standing: standing,
@@ -866,7 +834,6 @@ func replicaAnswer(id cluster.MemberID) *cluster.StatusAnswer {
 	return &cluster.StatusAnswer{Status: cluster.Status{Member: id, Cluster: "c1", Role: cluster.Standby, History: cluster.History{Term: 1, End: 100}, ServesReads: true}}
 }
 
-// Why: a replica disk is erased with no yes, so the erase must follow only a lost replica or a shrink, and a shrink must spread what is left.
 func TestAReplicaDiskIsErasedOnlyWhenLostOrBeyondTheCount(t *testing.T) {
 	setting := func(domains ...string) housekeeping.Knowledge {
 		k := housekeeping.Knowledge{Endpoint: housekeeping.EndpointHere, Shared: housekeeping.Shared{ReplicasService: true, ReadersService: true, App: housekeeping.Made, Authority: true}}
@@ -891,7 +858,6 @@ func TestAReplicaDiskIsErasedOnlyWhenLostOrBeyondTheCount(t *testing.T) {
 	expect(t, k, housekeeping.EraseUnadmitted{Slot: 2, Replica: true, Member: "r2", Why: "the install has more read replicas than the 2 it is set to"})
 }
 
-// Why: a joiner lost before its admission held a slot forever and left the cluster one member short; its disk is erased with no yes, so the erase must never reach a disk a member might hold.
 func TestAJoinerLostBeforeItsAdmissionIsErasedAndReplaced(t *testing.T) {
 	abc := members("a", "b", "c")
 	setting := func(note cluster.MemberID) housekeeping.Knowledge {
@@ -938,7 +904,6 @@ func TestAJoinerLostBeforeItsAdmissionIsErasedAndReplaced(t *testing.T) {
 	}
 }
 
-// Why: one instance has a single writer, so no disk or pod is made for its slot while its pod still exists, even terminating, or its old claim remains.
 func TestOneInstanceNeverMakesASecondWriter(t *testing.T) {
 	for name, slot := range map[string]housekeeping.Slot{
 		"a running pod and its disk gone":         {Pod: housekeeping.Pod{Exists: true}},

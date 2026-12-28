@@ -15,7 +15,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/kube"
 )
 
-// memberPod is a member's pod; old is the image of the older major the founder of a cluster being built upgrades from, which is not part of its shape, so the cluster does not roll once it serves.
 func memberPod(cfg config.Config, slot int, claim string, leaving bool, old string) kube.Pod {
 	return instancePod(cfg, slot, claim, leaving, false, old)
 }
@@ -24,7 +23,7 @@ func replicaPod(cfg config.Config, slot int, claim string) kube.Pod {
 	return instancePod(cfg, slot, claim, false, true, "")
 }
 
-// instancePod shares one process namespace, so the pod's first process reaps what a killed postmaster leaves; a pod made for a leaving claim is born leaving and does not count in the spread.
+// One process namespace, so the pod's first process reaps what a killed postmaster leaves.
 func instancePod(cfg config.Config, slot int, claim string, leaving, replica bool, old string) kube.Pod {
 	no, yes := false, true
 	mode := SecretMode
@@ -125,7 +124,6 @@ func instancePod(cfg config.Config, slot int, claim string, leaving, replica boo
 	}
 }
 
-// copyOld copies the older major's programs, its share and pkglib directories, the libraries the programs and pkglib's own libraries load beyond the C library's own, and its major into OldDir, from its own image, where the programs keep the paths they find their files by; each program runs through a script in OldDir/bin that loads from those libraries alone.
 func copyOld(image string, resources *kube.Resources, mount kube.VolumeMount) kube.Container {
 	script := `set -e
 bin=$(pg_config --bindir)
@@ -147,7 +145,6 @@ pg_config --version | sed 's/^[^0-9]*\([0-9]*\).*/\1/' > "$0/PG_VERSION"`
 	}
 }
 
-// copyBinary copies Matriarch's binary into the pod's bin volume, so it runs in any Postgres image.
 func copyBinary(cfg config.Config, resources *kube.Resources) kube.Container {
 	return kube.Container{
 		Name: "copy", Image: cfg.Kubernetes.Image,
@@ -158,13 +155,11 @@ func copyBinary(cfg config.Config, resources *kube.Resources) kube.Container {
 	}
 }
 
-// The probe pod runs once and briefly, so it asks for little whatever the members get.
 const (
 	probeCPU    = "100m"
 	probeMemory = "128Mi"
 )
 
-// probePod runs the config's Postgres image once to say what the image knows of the config; it has no disk, no Secret and no account token.
 func probePod(cfg config.Config, hash string) kube.Pod {
 	no := false
 	labels := Selector(cfg.Name, ComponentProbe)
@@ -197,7 +192,6 @@ func probePod(cfg config.Config, hash string) kube.Pod {
 	}
 }
 
-// scratchPod proves the newest copy in folder once on the scratch claim and ends; it restarts only on failure, at Kubernetes' back-off, and has no certificate and no account token.
 func scratchPod(cfg config.Config, folder string) kube.Pod {
 	no := false
 	mode := SecretMode
@@ -242,7 +236,6 @@ func scratchPod(cfg config.Config, folder string) kube.Pod {
 	}
 }
 
-// shapeOf is the first 16 hex characters of the SHA-256 of what a change must roll: the pod's spec and labels, the leaving mark aside, and the settings its agent reads once at start: primaryLost, from which its timers follow, the pace of copies, the holding of the log and how long copies are kept.
 func shapeOf(spec kube.PodSpec, labels kube.Labels, cfg config.Config) string {
 	steady := maps.Clone(labels)
 	delete(steady, LabelLeaving)
@@ -261,7 +254,6 @@ func shapeOf(spec kube.PodSpec, labels kube.Labels, cfg config.Config) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// sealing mounts the key Secret, and the store's authority Secret when the config names one, and gives the flags that hand their files in.
 func sealing(cfg config.Config) ([]kube.VolumeMount, []kube.Volume, []string) {
 	mode := SecretMode
 	mounts := []kube.VolumeMount{{Name: "archive-key", MountPath: ArchiveKeyDir, ReadOnly: true}}
@@ -275,13 +267,12 @@ func sealing(cfg config.Config) ([]kube.VolumeMount, []kube.Volume, []string) {
 	return mounts, volumes, flags
 }
 
-// fixed requests exactly what it limits, so Kubernetes gives the pod Guaranteed and evicts it last.
+// Requests equal limits, so Kubernetes gives the pod Guaranteed and evicts it last.
 func fixed(cpu, memory string) *kube.Resources {
 	amounts := map[string]string{"cpu": cpu, "memory": memory}
 	return &kube.Resources{Requests: amounts, Limits: maps.Clone(amounts)}
 }
 
-// restricted and unprivileged meet the Pod Security "restricted" profile; uid is also the group, so mounted Secrets are readable.
 func restricted(uid int64) *kube.PodSecurityContext {
 	yes := true
 	return &kube.PodSecurityContext{RunAsUser: &uid, RunAsGroup: &uid, FSGroup: &uid, RunAsNonRoot: &yes, SeccompProfile: &kube.SeccompProfile{Type: "RuntimeDefault"}}
@@ -300,7 +291,6 @@ func replicaClaim(cfg config.Config, slot int, nonce string) kube.Claim {
 	return instanceClaim(cfg, ComponentReplica, slot, nonce)
 }
 
-// instanceClaim has no owner, so Kubernetes never takes it away by itself.
 func instanceClaim(cfg config.Config, component string, slot int, nonce string) kube.Claim {
 	labels := Selector(cfg.Name, component)
 	labels[LabelManagedBy] = ManagedBy
@@ -319,7 +309,6 @@ func instanceClaim(cfg config.Config, component string, slot int, nonce string) 
 	}
 }
 
-// scratchClaim is the scratch proof's disk, outside every slot, of the size the instance's claim asks now, which a grown disk raised.
 func scratchClaim(cfg config.Config, instance kube.Claim) kube.Claim {
 	claim := instanceClaim(cfg, ComponentScratch, 0, "")
 	claim.Meta.Name = ScratchPodName(cfg.Name)
@@ -350,7 +339,6 @@ func headlessService(cfg config.Config, name, component string) kube.Service {
 	}
 }
 
-// writersService reaches every member's write door, which forwards to the primary; a replica install has none. readersService reaches every instance's read door: the members', or a replica install's read replicas'.
 func writersService(cfg config.Config) kube.Service {
 	return doorService(cfg, WritersService(cfg.Name), cluster.WritePort, "PreferSameZone", Selector(cfg.Name, ComponentMember))
 }
@@ -380,7 +368,6 @@ func doorService(cfg config.Config, name string, door int32, distribution string
 
 type alias struct{ service, target string }
 
-// aliases are the endpoint's two names, each pointing at this cluster's own name; in a replica install the write name points at the home region's write name.
 func aliases(cfg config.Config) []alias {
 	endpointName, ns := cfg.EndpointName(), cfg.Kubernetes.Namespace
 	write := WritersName(cfg.Name, ns)
@@ -390,7 +377,6 @@ func aliases(cfg config.Config) []alias {
 	return []alias{{endpoint.WriteService(endpointName), write}, {endpoint.ReadService(endpointName), ReadersName(cfg.Name, ns)}}
 }
 
-// endpointService carries the endpoint's label and no cluster label, so a cluster's deletion by its label leaves it.
 func endpointService(cfg config.Config, a alias) kube.Service {
 	return kube.Service{
 		TypeMeta: kube.TypeMeta{APIVersion: "v1", Kind: "Service"},
@@ -399,7 +385,7 @@ func endpointService(cfg config.Config, a alias) kube.Service {
 	}
 }
 
-// budget lets Kubernetes evict one of members at a time; the controller's own deletes do not go through it. It counts by minAvailable, since Kubernetes resolves maxUnavailable only for pods whose owner has a scale subresource.
+// minAvailable, since Kubernetes resolves maxUnavailable only for pods whose owner has a scale subresource.
 func budget(cfg config.Config, members int) kube.PodDisruptionBudget {
 	return kube.PodDisruptionBudget{
 		TypeMeta: kube.TypeMeta{APIVersion: "policy/v1", Kind: "PodDisruptionBudget"},

@@ -18,16 +18,13 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/kube"
 )
 
-// Every certificate comes from the config's cert-manager issuer: an ECDSA P-256 key made again at each renewal, two years long, renewed with a year and a half left, so it does not run out while Kubernetes is down.
 const (
 	certificateDuration    = "17520h"
 	certificateRenewBefore = "13140h"
 	certificateGroup       = "cert-manager.io"
-	// annotationCertificate is how cert-manager marks a Secret it keeps with the Certificate's name.
-	annotationCertificate = "cert-manager.io/certificate-name"
+	annotationCertificate  = "cert-manager.io/certificate-name"
 )
 
-// certificate is the Certificate that keeps the holder's Secret of the name, from the config's issuer, bound to the config's namespace and endpoint; labels go on both.
 func certificate(cfg config.Config, h authority.Holder, name string, labels kube.Labels) kube.Certificate {
 	h.Namespace, h.Endpoint = cfg.Kubernetes.Namespace, cfg.EndpointName()
 	usages := []string{"digital signature", "server auth", "client auth"}
@@ -51,7 +48,6 @@ func certificate(cfg config.Config, h authority.Holder, name string, labels kube
 	}
 }
 
-// sameCertificate is whether have asks cert-manager for what want asks; the Secret's labels may hold more than want's.
 func sameCertificate(have, want kube.Certificate) bool {
 	h, w := have.Spec, want.Spec
 	issuer := func(r kube.IssuerRef) kube.IssuerRef {
@@ -89,7 +85,6 @@ func sameSet(a, b []string) bool {
 	return slices.Equal(slices.Compact(a), slices.Compact(b))
 }
 
-// hasLabels is whether have carries every label of want.
 func hasLabels(have, want kube.Labels) bool {
 	for k, v := range want {
 		if have[k] != v {
@@ -99,17 +94,14 @@ func hasLabels(have, want kube.Labels) bool {
 	return true
 }
 
-// owned is whether meta names owner among its owners.
 func owned(meta kube.Meta, owner kube.ObjectRef) bool {
 	return owner.UID == "" || slices.ContainsFunc(meta.OwnerReferences, func(r kube.OwnerReference) bool { return r.UID == owner.UID })
 }
 
-// complete is whether a holder's Secret holds its certificate, its key and its issuer's certificate.
 func complete(secret kube.Secret) bool {
 	return len(secret.Data[KeyCert]) > 0 && len(secret.Data[KeyKey]) > 0 && len(secret.Data[endpoint.KeyAuthorityCert]) > 0
 }
 
-// takeIn gives a Secret cert-manager keeps the labels and the Postgres object as an owner that is not its controller, so it goes with that object as everything else of the database does.
 func takeIn(ctx context.Context, k Kubernetes, owner kube.ObjectRef, secret kube.Secret, labels kube.Labels) error {
 	secret.Meta.Labels = maps.Clone(secret.Meta.Labels)
 	if secret.Meta.Labels == nil {
@@ -125,7 +117,6 @@ func takeIn(ctx context.Context, k Kubernetes, owner kube.ObjectRef, secret kube
 	return nil
 }
 
-// ask makes the Certificate want, or brings have in line with it, when it is not as want asks.
 func ask(ctx context.Context, k Kubernetes, have kube.Certificate, found bool, want kube.Certificate) error {
 	switch {
 	case !found:
@@ -145,7 +136,6 @@ func ask(ctx context.Context, k Kubernetes, have kube.Certificate, found bool, w
 	return nil
 }
 
-// holding is a holder's Certificate as the round wants it, and its Certificate and Secret as the round read them; listed is whether the Secret was among the cluster's own.
 type holding struct {
 	want                   kube.Certificate
 	cert                   kube.Certificate
@@ -156,13 +146,11 @@ type holding struct {
 
 func (h holding) held() bool { return h.secretFound && complete(h.secret) }
 
-// due is whether the Certificate is missing or not as wanted, or the Secret is there and not yet taken in.
 func (h holding) due(owner kube.ObjectRef) bool {
 	taken := h.listed && hasLabels(h.secret.Meta.Labels, h.want.Spec.SecretTemplate.Labels) && owned(h.secret.Meta, owner)
 	return !h.certFound || !sameCertificate(h.cert, h.want) || h.secretFound && !taken
 }
 
-// issuing is why the Secret does not hold the certificate yet, as cert-manager says it; empty once it does.
 func (h holding) issuing() string {
 	if h.held() {
 		return ""
@@ -175,7 +163,6 @@ func (h holding) issuing() string {
 	return fmt.Sprintf("cert-manager has not put it in Secret %s yet", h.want.Spec.SecretName)
 }
 
-// holding reads the Certificate of want and its Secret; one of either not Matriarch's joins k.Foreign, and a Secret cert-manager keeps for the Certificate counts as Matriarch's.
 func (c *Cluster) holding(ctx context.Context, k *housekeeping.Knowledge, want kube.Certificate) (holding, error) {
 	h := holding{want: want}
 	name, secretName := want.Meta.Name, want.Spec.SecretName
@@ -202,7 +189,6 @@ func (c *Cluster) holding(ctx context.Context, k *housekeeping.Knowledge, want k
 	return h, nil
 }
 
-// observeSecrets reads each holder's Certificate and Secret, of every slot with a disk or a pod and a replica install's read replicas', the admin password in the config's Secret, and the application's Secret against them.
 func (c *Cluster) observeSecrets(ctx context.Context, k *housekeeping.Knowledge) error {
 	cfg := c.seen.cfg.Config
 	mark, name, endpointName := c.foundingMark(), c.cfg.Name, c.cfg.EndpointName()
@@ -271,7 +257,6 @@ func (c *Cluster) observeSecrets(ctx context.Context, k *housekeeping.Knowledge)
 	return nil
 }
 
-// password is the admin password in the config's Secret, or why it cannot be used: the Secret holds it, not empty and printable ASCII.
 func (c *Cluster) password(ctx context.Context) (password, why string, err error) {
 	name := c.seen.cfg.App.PasswordSecret
 	secret, found, err := c.getSecret(ctx, name)
@@ -290,7 +275,6 @@ func (c *Cluster) password(ctx context.Context) (password, why string, err error
 	return string(p), "", nil
 }
 
-// makeApp writes the application's Secret: the connection strings with the admin password from the config's Secret, and the certificate the application verifies the endpoint against.
 func (c *Cluster) makeApp(ctx context.Context) error {
 	if c.seen.endpointCA == nil {
 		return errors.New("the application's secret waits for a certificate from cert-manager")
@@ -315,7 +299,6 @@ func (c *Cluster) issue(ctx context.Context, change housekeeping.Issue) error {
 	return c.certify(ctx, HolderSecret(c.cfg.Name, host))
 }
 
-// certify asks cert-manager for the holder's certificate as the round wants it, and takes its Secret in once cert-manager made it.
 func (c *Cluster) certify(ctx context.Context, name string) error {
 	h, ok := c.seen.holdings[name]
 	if !ok {
@@ -330,10 +313,8 @@ func (c *Cluster) certify(ctx context.Context, name string) error {
 	return nil
 }
 
-// ControllerCertificate names the Certificate and Secret of the controller's own certificate for the config.
 func ControllerCertificate(name string) string { return HolderSecret(name, ControllerHolder) }
 
-// keepCertificate asks cert-manager for the controller's own certificate, takes its Secret in, and keeps what the Secret holds once it holds all of it.
 func (c *Controller) keepCertificate(ctx context.Context) error {
 	if c.keeper == nil {
 		return nil
@@ -375,7 +356,6 @@ func (c *Controller) keepCertificate(ctx context.Context) error {
 	return c.keeper.Keep(issued)
 }
 
-// deleteCertificates deletes the Certificates of a cluster that is removed, before its Secrets, so cert-manager does not make them again.
 func (c *Controller) deleteCertificates(ctx context.Context, name string) error {
 	names := []string{ReplicaKeySecret(name)}
 	for i := range housekeeping.Slots {

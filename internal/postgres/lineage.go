@@ -85,13 +85,11 @@ func (p *Postgres) keepLineage(size uint64, lineage cluster.Lineage) error {
 	return atomicfile.SyncDir(p.path("pg_wal"))
 }
 
-// source is where a start's log comes from: the folder at place, the disk's own when empty, up to history number target, the disk's own when zero.
 type source struct {
 	place  string
 	target cluster.Term
 }
 
-// leaveHistories leaves, at every start, a file for every number on the lineage the disk starts on, the target's when it replays up to one, else its own, a placed copy's by its label: a stub for each number the lineage skips, and the history file of each real one, taken where it lacks one from the folder of s, else from the member it follows; one that neither gives is left out, said once and asked for again at the next start.
 func (p *Postgres) leaveHistories(ctx context.Context, s source) error {
 	l, files, lineage, err := p.ownLineage(ctx)
 	if err != nil {
@@ -134,7 +132,6 @@ func (p *Postgres) leaveHistories(ctx context.Context, s source) error {
 	return atomicfile.SyncDir(p.path("pg_wal"))
 }
 
-// taking takes the history file of a number the disk lacks: from the folder of s, through the restore command as Postgres runs it, else over the replication connection from the member the disk follows; where it fetches from is found only once one is missing.
 func (p *Postgres) taking(ctx context.Context, s source, highest cluster.Term) func(walFiles, cluster.Term) error {
 	var fetch, member string
 	found := false
@@ -206,7 +203,6 @@ func (p *Postgres) timelineHistory(ctx context.Context, conninfo string, number 
 	return p.put(content+"\n", "pg_wal", name)
 }
 
-// keepHistories leaves a stub for every term the lineage skips, so Postgres finds every history number up to the disk's own, here and on each disk that streams from it.
 func (p *Postgres) keepHistories(files walFiles, lineage cluster.Lineage) error {
 	logged := map[uint32]bool{}
 	for _, s := range files.segments {
@@ -246,7 +242,6 @@ func (p *Postgres) keepHistories(files walFiles, lineage cluster.Lineage) error 
 	return nil
 }
 
-// Diverged is whether a history above the disk's own, fetched from the stream or the store, leaves the disk's history before end; a disk on it can never follow.
 func (p *Postgres) Diverged(ctx context.Context, end cluster.Position) (bool, error) {
 	_, files, lineage, err := p.ownLineage(ctx)
 	if err != nil || len(lineage) == 0 {

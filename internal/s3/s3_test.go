@@ -11,7 +11,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
-// TestSignMatchesAWSExample pins the signer to the Signature Version 4 example AWS publishes for S3, so a change to signing cannot silently break every request.
 func TestSignMatchesAWSExample(t *testing.T) {
 	req, err := http.NewRequest(http.MethodGet, "https://examplebucket.s3.amazonaws.com/test.txt", nil)
 	if err != nil {

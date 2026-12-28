@@ -33,7 +33,6 @@ const observeSQL = `SELECT json_build_object(
   'matched', (SELECT json_object_agg(name, setting) FROM pg_settings WHERE name = ANY(:'matched'::text[])),
   'lowered', CASE WHEN pg_is_in_recovery() THEN '[]'::json ELSE coalesce((SELECT json_agg(w ORDER BY w) FROM (` + loweredSQL + `) lowered), '[]'::json) END);`
 
-// subscriptionSQL reads the subscriptions of every database a following carries: their slot only when each database has one on its own slot of the same following, applying when all are enabled, and their conflicts summed over every kind the running Postgres counts; null without any.
 const subscriptionSQL = `WITH dbs AS (` + followedDatabases + `),
     subs AS (SELECT dbs.hex, s.oid, s.subslotname::text AS slot, s.subenabled,
         (SELECT sum(c.n::bigint) FROM jsonb_each_text(to_jsonb(t)) AS c(name, n) WHERE c.name LIKE 'confl\_%') AS conflicts
@@ -45,7 +44,6 @@ const subscriptionSQL = `WITH dbs AS (` + followedDatabases + `),
     'conflicts', coalesce(sum(conflicts), 0))
   FROM subs HAVING bool_or(oid IS NOT NULL)`
 
-// loweredSQL names each database and role whose own synchronous_commit is one a commit returns from before the cluster holds it.
 const loweredSQL = `SELECT CASE WHEN s.setrole = 0 THEN 'database ' || d.datname
                 WHEN s.setdatabase = 0 THEN 'role ' || r.rolname
                 ELSE 'role ' || r.rolname || ' in database ' || d.datname END AS w
@@ -78,7 +76,6 @@ type observed struct {
 	Matched map[string]string `json:"matched"`
 }
 
-// Observe reports a postmaster that does not yet accept connections as running, following what its settings file says.
 func (p *Postgres) Observe(ctx context.Context) (cluster.PostgresState, error) {
 	up, err := p.running(ctx)
 	if err != nil || !up {
@@ -138,7 +135,6 @@ func (p *Postgres) followedConninfo() string {
 	return strings.NewReplacer(`\\`, `\`, `''`, `'`).Replace(value)
 }
 
-// Disk is the bytes used and the bytes in all of the filesystem holding the data directory.
 func (p *Postgres) Disk() (used, size uint64, err error) {
 	var fs syscall.Statfs_t
 	if err := syscall.Statfs(p.cfg.Data, &fs); err != nil {

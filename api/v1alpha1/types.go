@@ -1,7 +1,6 @@
-// Package v1alpha1 is the Postgres custom resource: what a user asks for in its spec, and what the operator answers in its status.
+// Package v1alpha1 is the Postgres custom resource.
 package v1alpha1
 
-// The resource's group, version and names.
 const (
 	Group      = "matriarch.moyilmaz.com"
 	Version    = "v1alpha1"
@@ -12,7 +11,7 @@ const (
 	Short      = "pg"
 )
 
-// Postgres is one database: its members, its endpoint and its backups, described once and kept by the operator.
+// Postgres is one database.
 type Postgres struct {
 	APIVersion string         `json:"apiVersion,omitempty"`
 	Kind       string         `json:"kind,omitempty"`
@@ -21,7 +20,6 @@ type Postgres struct {
 	Status     PostgresStatus `json:"status,omitzero"`
 }
 
-// ObjectMeta carries the fields of Kubernetes' object metadata the operator reads.
 type ObjectMeta struct {
 	Name              string            `json:"name,omitempty"`
 	Namespace         string            `json:"namespace,omitempty"`
@@ -34,7 +32,7 @@ type ObjectMeta struct {
 	DeletionTimestamp string            `json:"deletionTimestamp,omitempty"`
 }
 
-// PostgresSpec is the desired state; a field left empty takes the default of config.Default. Sizes are written like 10Gi and durations like 24h.
+// PostgresSpec is the desired state; an empty field takes its default. Sizes are written like 10Gi and durations like 24h.
 type PostgresSpec struct {
 	Image        string            `json:"image,omitempty"`
 	Instances    int               `json:"instances,omitempty"`
@@ -55,17 +53,17 @@ type PostgresSpec struct {
 	Restore    Restore `json:"restore,omitzero"`
 	Recover    Recover `json:"recover,omitzero"`
 	Replica    Replica `json:"replica,omitzero"`
-	// ServiceAccountName is the ServiceAccount the pods that reach the store run as; Matriarch does not make it.
+	// ServiceAccountName is the ServiceAccount of the pods that reach the store; Matriarch does not create it.
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
 }
 
-// Issuer is the cert-manager issuer every certificate of the database comes from; Kind is Issuer or ClusterIssuer, Issuer when empty.
+// Issuer is a cert-manager issuer; Kind is Issuer, the default, or ClusterIssuer.
 type Issuer struct {
 	Name string `json:"name"`
 	Kind string `json:"kind,omitempty"`
 }
 
-// Backup: Credentials, optional, names the Secret of AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, without which the pods and the operator reach the store as their own identity; Key the Secret whose key "key" seals all the store holds, Authority the Secret whose ca.crt a store behind a private authority is checked against.
+// Backup: Credentials, Key and Authority name Secrets; without Credentials the pods and the operator reach the store as their own identity.
 type Backup struct {
 	Store       string `json:"store"`
 	Credentials string `json:"credentials,omitempty"`
@@ -86,26 +84,26 @@ type Timing struct {
 	RebuildEvery string `json:"rebuildEvery,omitempty"`
 }
 
-// Restore founds the database from folders of a store, <store>/<cluster id>, going back to Until, an RFC 3339 moment, when it is set.
+// Restore: From are folders, <store>/<cluster id>; Until is an RFC 3339 time.
 type Restore struct {
 	From  []string `json:"from,omitempty"`
 	Until string   `json:"until,omitempty"`
 }
 
-// Recover declares the members that are gone for good after a majority of disks is lost, and who says so.
+// Recover declares the members lost for good and who says so.
 type Recover struct {
 	Lost []string `json:"lost,omitempty"`
 	By   string   `json:"by,omitempty"`
 }
 
-// Replica makes the database read replicas of the home endpoint Endpoint; WriteName is the home region's write name as this region reaches it.
+// Replica makes the database read replicas of the home region's Endpoint; WriteName is the home write name as this region reaches it.
 type Replica struct {
 	Endpoint  string `json:"endpoint,omitempty"`
 	WriteName string `json:"writeName,omitempty"`
 	Instances int    `json:"instances,omitempty"`
 }
 
-// PostgresStatus is the serving cluster's report as the operator last wrote it; Answer is one of the status package's answers and Config the fingerprint of the spec the report was decided from.
+// PostgresStatus is the last report; Answer is one of the status package's answers and Config the spec's fingerprint.
 type PostgresStatus struct {
 	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 	Answer             string `json:"answer,omitempty"`

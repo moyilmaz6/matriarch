@@ -24,14 +24,12 @@ var (
 
 const promoteWithin = time.Minute
 
-// Round is one round; while a founding decides, the body leaves Postgres as it is at the end.
 func (a *Member) Round(ctx context.Context) error {
 	err := a.round(ctx)
 	a.body.Hold(a.founding.on)
 	return err
 }
 
-// round observes, announces and decides: one instance's disk is refused, the founding first, the member lifecycle when the founding says it decides. While a step runs aside it only announces. Each round publishes the confirmed fact: zero while busy or blind, the founding's while it decides, else the commit rule's.
 func (a *Member) round(ctx context.Context) error {
 	a.refreshTargets(ctx)
 	if a.body.Busy() {
@@ -111,7 +109,6 @@ func (a *Member) round(ctx context.Context) error {
 	return a.decide(ctx, safety.Decide(k, h))
 }
 
-// unserve is a round that does not observe: this member is not ready, does not serve reads and its read door goes to the other members.
 func (a *Member) unserve() {
 	a.body.SetReady(false)
 	a.reads.lag, a.reads.serves = -1, false
@@ -139,7 +136,6 @@ func (a *Member) announce(ctx context.Context) {
 	}
 }
 
-// observe reads the log before Postgres, so the replicas' flushes it reports are no older than the log's end. A Postgres slower than a silent primary is waited for does not answer.
 func (a *Member) observe(ctx context.Context) (safety.Knowledge, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.base.Timers.PrimaryLost)
 	defer cancel()
@@ -194,7 +190,6 @@ func (a *Member) observe(ctx context.Context) (safety.Knowledge, error) {
 	}, nil
 }
 
-// want takes what the config asks now; a changed founding forgets the place, so a declaration is decided on the place as it is read after it.
 func (a *Member) want(w Wanted) {
 	was := a.wanted
 	if !w.Stop {
@@ -237,7 +232,6 @@ func (a *Member) learnAddress(ctx context.Context, s cluster.Status) {
 	}
 }
 
-// forgetAddresses drops the address of an instance the membership does not hold once it is not heard for ReplaceAfter.
 func (a *Member) forgetAddresses(ctx context.Context, k safety.Knowledge) {
 	if k.Marked || k.Unreadable || k.Log.Empty() {
 		return
@@ -289,7 +283,6 @@ func (a *Member) hearsay(k safety.Knowledge) safety.Hearsay {
 	return safety.Hearsay{Peers: peers, PrimaryHeard: a.primaryHeard(k, now)}
 }
 
-// primaryHeard waits for the member a handover in force names: the others count the primary as heard for HandoverWait after it last led, whatever it says since.
 func (a *Member) primaryHeard(k safety.Knowledge, now time.Time) bool {
 	if to := k.Log.HandedTo(); to != "" && to != a.base.Self {
 		return now.Sub(a.primary.seen) < a.cfg.Timers.HandoverWait
@@ -314,7 +307,6 @@ func (a *Member) memberAt(address string) cluster.MemberID {
 	return ""
 }
 
-// status never says Primary while a step runs aside.
 func (a *Member) status(k safety.Knowledge, h safety.Hearsay) cluster.Status {
 	role := cluster.Standby
 	cl := k.Log.Cluster
@@ -349,7 +341,6 @@ func (a *Member) status(k safety.Knowledge, h safety.Hearsay) cluster.Status {
 	}
 }
 
-// decide carries out the round's lifecycle decision; the disk needs replacing only while the decision says so.
 func (a *Member) decide(ctx context.Context, d safety.Decision) error {
 	if !slices.ContainsFunc(d.Steps, func(s safety.Step) bool { _, ok := s.(safety.NeedsReplacing); return ok }) {
 		a.needsReplacing("")
@@ -357,7 +348,6 @@ func (a *Member) decide(ctx context.Context, d safety.Decision) error {
 	return a.carryOut(ctx, d)
 }
 
-// carryOut stops at a step that runs aside; the rounds after it decide again on what it did.
 func (a *Member) carryOut(ctx context.Context, d safety.Decision) error {
 	if err := a.remember(ctx, d.Remember); err != nil {
 		return err
@@ -373,7 +363,6 @@ func (a *Member) carryOut(ctx context.Context, d safety.Decision) error {
 	return nil
 }
 
-// carryOutFirst carries out what an answer depends on; it fails when a step runs aside, so no answer is given before what it says is done.
 func (a *Member) carryOutFirst(ctx context.Context, d safety.Decision) error {
 	if err := a.carryOut(ctx, d); err != nil {
 		return err
@@ -405,7 +394,6 @@ func (a *Member) remember(ctx context.Context, next cluster.VoteMemory) error {
 	return nil
 }
 
-// do runs a step that can take longer than a round aside, and every other within the round's time.
 func (a *Member) do(ctx context.Context, s safety.Step) error {
 	switch s := s.(type) {
 	case safety.Rebuild:
@@ -460,7 +448,6 @@ func (a *Member) doInRound(ctx context.Context, s safety.Step) error {
 	return fmt.Errorf("unknown step %T", s)
 }
 
-// write takes a record that reached the disk but not the round's end as written; the majority confirms it later.
 func (a *Member) write(ctx context.Context, record cluster.Record) error {
 	err := a.pg.Write(ctx, record)
 	switch {
@@ -476,7 +463,6 @@ func (a *Member) write(ctx context.Context, record cluster.Record) error {
 	return nil
 }
 
-// stepDownAside stops Postgres off the round; the member says it does not lead only in its last word, once Postgres is stopped and its streaming standbys hold its last record. The next round starts it as a standby.
 func (a *Member) stepDownAside(ctx context.Context) {
 	a.body.Background(ctx, func(ctx context.Context) func() {
 		err := a.pg.Stop(ctx)
@@ -491,7 +477,6 @@ func (a *Member) stepDownAside(ctx context.Context) {
 	})
 }
 
-// promoteAside promotes off the round and waits for the promotion to take; one that did not take the history number of its term is an error, and the member steps down rather than serve on it.
 func (a *Member) promoteAside(ctx context.Context, term cluster.Term) {
 	a.leaveReads()
 	a.dropReads()
@@ -567,7 +552,6 @@ func (a *Member) campaign(ctx context.Context, ask cluster.AskFirst) error {
 	return a.carryOut(ctx, won(a.ask(ctx, request, func(answers []cluster.Answer) bool { return len(won(answers).Steps) > 0 })))
 }
 
-// yields is whether another member asks first in the round after the primary is lost: of the members heard that could win, the one with the lowest id, so two do not wait for each other's answer.
 func (a *Member) yields(k safety.Knowledge, h safety.Hearsay) bool {
 	lost := a.primary.seen.Add(a.base.Timers.PrimaryLost)
 	if a.primary.ended.After(a.primary.seen) {
@@ -585,7 +569,6 @@ func (a *Member) holdBack(base time.Duration) {
 	}
 }
 
-// ask waits for the answers no longer than they are enough, so a member that is gone does not hold up the vote.
 func (a *Member) ask(ctx context.Context, m cluster.Message, enough func([]cluster.Answer) bool) []cluster.Answer {
 	ctx, cancel := a.body.WithinRound(ctx)
 	defer cancel()
@@ -602,7 +585,6 @@ func answersOf[A cluster.Answer](all []cluster.Answer) []A {
 	return answers
 }
 
-// Receive answers every request, a refusal at once when it will not give the answer, so no asker waits out its window.
 func (a *Member) Receive(ctx context.Context, in cluster.Inbound) {
 	switch m := in.Message.(type) {
 	case cluster.Status:
@@ -673,7 +655,6 @@ func (a *Member) answer(ctx context.Context, m cluster.Message) (cluster.Answer,
 	return nil, fmt.Errorf("unexpected message %T", m)
 }
 
-// yes says yes to an act whose record it writes in the same answer, before a round can act on it.
 func (a *Member) yes(ctx context.Context, k safety.Knowledge, act cluster.Act) (cluster.Answer, error) {
 	answer, _, err := a.settle(ctx, k, func(k safety.Knowledge) (safety.Decision, cluster.Answer, bool) {
 		d, answer := safety.AnswerYes(k, act)
@@ -698,7 +679,6 @@ func (a *Member) vote(ctx context.Context, k safety.Knowledge, q cluster.VoteReq
 	return answer, nil
 }
 
-// settle carries out what an answer needs first and, while the answer is not final, looks again once.
 func (a *Member) settle(ctx context.Context, k safety.Knowledge, answer func(safety.Knowledge) (safety.Decision, cluster.Answer, bool)) (cluster.Answer, bool, error) {
 	for look := 0; ; look++ {
 		d, said, final := answer(k)
@@ -712,7 +692,6 @@ func (a *Member) settle(ctx context.Context, k safety.Knowledge, answer func(saf
 	}
 }
 
-// statusAnswer is what this member knows first-hand as of its last round; it grants nothing and changes nothing, and is answered also while a founding or a step aside runs. A disk built ahead answers as no cluster's, with no membership: its log is its source's.
 func (a *Member) statusAnswer() cluster.StatusAnswer {
 	status := a.announced
 	if status.Member == "" {

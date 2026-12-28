@@ -1,4 +1,4 @@
-// Package disk is what a member remembers beside its data directory: its identity, its vote and the other members' addresses.
+// Package disk is what a member remembers beside its data directory.
 package disk
 
 import (
@@ -46,7 +46,6 @@ type member struct {
 	Vote cluster.VoteMemory `json:"vote"`
 }
 
-// Open returns the identity on the disk, giving an empty disk a new unique one.
 func (d *Disk) Open(ctx context.Context) (cluster.MemberID, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -88,7 +87,7 @@ func (d *Disk) Vote(ctx context.Context) (cluster.VoteMemory, error) {
 	return m.Vote, err
 }
 
-// RememberVote returns only once the memory is durable; it is never reset, also across a rebuild.
+// RememberVote returns only once the memory is durable.
 func (d *Disk) RememberVote(ctx context.Context, memory cluster.VoteMemory) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -106,7 +105,6 @@ func (d *Disk) RememberVote(ctx context.Context, memory cluster.VoteMemory) erro
 	return d.write(memberFile, m)
 }
 
-// Addresses is a cache: a missing or damaged file reads as empty.
 func (d *Disk) Addresses(ctx context.Context) (map[cluster.MemberID]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -201,7 +199,6 @@ func (d *Disk) mustReadMember() (member, error) {
 	return m, err
 }
 
-// read wraps fs.ErrNotExist only when the file is absent and ErrDamaged for any other damage.
 func (d *Disk) read(name string, into any) error {
 	data, err := os.ReadFile(d.path(name))
 	if err != nil {

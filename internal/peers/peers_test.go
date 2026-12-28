@@ -15,7 +15,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Two clusters of one endpoint share a name, so only the identity keeps one from acting on the other's messages.
 func TestAMessageAddressedToAnotherClusterIsRefused(t *testing.T) {
 	cases := []struct {
 		what    string

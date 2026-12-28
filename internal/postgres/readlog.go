@@ -13,7 +13,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// ReadLog reads pg_wal with pg_waldump and never asks Postgres. A directory without a control file, also a copy cut off halfway, and a restored copy not yet started are an empty Log; a log without a term start is an empty Log that carries End and Lineage; files that keep the log from being read are cluster.ErrUnreadable, and any other failure is a plain error.
 func (p *Postgres) ReadLog(ctx context.Context) (cluster.Log, error) {
 	log, err := p.readLog(ctx, 0)
 	if err != nil {
@@ -22,7 +21,6 @@ func (p *Postgres) ReadLog(ctx context.Context) (cluster.Log, error) {
 	return log, nil
 }
 
-// ReadLogUntil is ReadLog folded only from the records that end at or before end on the disk's own lineage, with no fork at or past end in the lineage; its End is end.
 func (p *Postgres) ReadLogUntil(ctx context.Context, end cluster.Position) (cluster.Log, error) {
 	if end == 0 {
 		return cluster.Log{}, nil
@@ -34,7 +32,6 @@ func (p *Postgres) ReadLogUntil(ctx context.Context, end cluster.Position) (clus
 	return log, nil
 }
 
-// Reached is the end of the last whole record this disk holds of history number, read with pg_waldump, while it holds that history's segment where at lies, which a fill's replay keeps once it fetched it; zero otherwise.
 func (p *Postgres) Reached(ctx context.Context, number cluster.Term, at cluster.Position) (cluster.Position, error) {
 	l, err := p.layout(ctx)
 	if err != nil {
@@ -57,7 +54,6 @@ func (p *Postgres) Reached(ctx context.Context, number cluster.Term, at cluster.
 	return end, nil
 }
 
-// LastRecord is the last whole record of history number that ends at or before until, read with pg_waldump from the disk's own pg_wal: where it starts and where it ends.
 func (p *Postgres) LastRecord(ctx context.Context, number cluster.Term, until cluster.Position) (start, end cluster.Position, err error) {
 	l, err := p.layout(ctx)
 	if err != nil {

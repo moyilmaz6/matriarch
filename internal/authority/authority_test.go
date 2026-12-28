@@ -70,7 +70,6 @@ func (i issuer) keeper(t *testing.T, trusts issuer, name, namespace, endpoint st
 	return k
 }
 
-// A member that lets a stranger in, or connects to one, hands it the database's log and its votes.
 func TestAMemberAndAStrangerRefuseEachOther(t *testing.T) {
 	ours, another := newIssuer(t), newIssuer(t)
 	const client, server = x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth
@@ -100,7 +99,6 @@ func TestAMemberAndAStrangerRefuseEachOther(t *testing.T) {
 	}
 }
 
-// handshake is whether the server accepts the client and the client the server.
 func handshake(t *testing.T, server, client *Keeper) (bool, bool) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

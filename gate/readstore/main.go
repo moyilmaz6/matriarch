@@ -1,4 +1,4 @@
-// Command readstore prints the plaintext of one object of a store, opened with a key file and decompressed when its name ends in .zst: readstore -key FILE -store URL KEY. The credentials are the AWS SDK's default chain's, such as AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+// Command readstore prints one object of a store, decrypted: readstore -key FILE -store URL KEY.
 package main
 
 import (

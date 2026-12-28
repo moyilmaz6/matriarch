@@ -14,7 +14,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// fakePostgres is one replication connection of the local Postgres on its socket: it answers IDENTIFY_SYSTEM with timeline 1 and flushed, begins the stream, sends the log just below flushed and a keepalive that asks for a reply, sends on reported the flush position of each status it reads, and closes after the second.
 func fakePostgres(t *testing.T, conn net.Conn, flushed cluster.Position, reported chan<- cluster.Position) {
 	defer conn.Close()
 	send := func(kind byte, body []byte) {
@@ -69,7 +68,6 @@ func fakePostgres(t *testing.T, conn net.Conn, flushed cluster.Position, reporte
 	}
 }
 
-// TestReportsOnlyWhatTheStoreHolds guards the one-instance commit yes: after a reconnect, with Postgres flushed past what the store holds, the stand-in never reports a position the store has not acknowledged.
 func TestReportsOnlyWhatTheStoreHolds(t *testing.T) {
 	dir, err := os.MkdirTemp("", "standin")
 	if err != nil {

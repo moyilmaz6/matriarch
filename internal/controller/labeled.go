@@ -9,7 +9,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/kube"
 )
 
-// labeled is Kubernetes as the controller of one config reaches it: every object it makes or changes carries the config's label, and every listing selects by it, so another config's objects are never its own. Every object but a disk is owned by the Postgres object, so Kubernetes deletes it with that object; disks are kept.
 type labeled struct {
 	Kubernetes
 	config string
@@ -32,7 +31,6 @@ func ownerReference(owner kube.ObjectRef, controller bool) kube.OwnerReference {
 	return r
 }
 
-// stale is whether r names an object of owner's group, kind and name that is not owner: one deleted and made again under another UID.
 func stale(r kube.OwnerReference, owner kube.OwnerReference) bool {
 	group := func(apiVersion string) string {
 		g, _, _ := strings.Cut(apiVersion, "/")
@@ -41,7 +39,6 @@ func stale(r kube.OwnerReference, owner kube.OwnerReference) bool {
 	return r.Kind == owner.Kind && r.Name == owner.Name && group(r.APIVersion) == group(owner.APIVersion) && r.UID != owner.UID
 }
 
-// owners is refs with owner in place of every stale reference to it, and every other owner kept; owner is the controller only while no other owner is.
 func owners(refs []kube.OwnerReference, owner kube.OwnerReference) []kube.OwnerReference {
 	kept := slices.DeleteFunc(slices.Clone(refs), func(r kube.OwnerReference) bool { return stale(r, owner) })
 	if slices.ContainsFunc(kept, func(r kube.OwnerReference) bool { return r.UID == owner.UID }) {
@@ -62,7 +59,6 @@ func (l labeled) label(labels kube.Labels) kube.Labels {
 	return labels
 }
 
-// meta labels m and gives it the owner in place of a Postgres object of the same name deleted since; every other owner m names stays.
 func (l labeled) meta(m kube.Meta) kube.Meta {
 	m.Labels = l.label(m.Labels)
 	if l.owner != nil {
@@ -94,7 +90,6 @@ func (l labeled) ListClaims(ctx context.Context, selector kube.Labels) ([]kube.C
 	return l.Kubernetes.ListClaims(ctx, l.label(selector))
 }
 
-// CreateClaim leaves a member's disk without an owner, so it outlives the Postgres object; a scratch proof's claim, which holds no member's data, goes with it.
 func (l labeled) CreateClaim(ctx context.Context, claim kube.Claim) error {
 	if claim.Meta.Labels[LabelComponent] == ComponentScratch {
 		claim.Meta = l.meta(claim.Meta)
@@ -168,7 +163,6 @@ func (l labeled) UpdateCertificate(ctx context.Context, certificate kube.Certifi
 	return l.Kubernetes.UpdateCertificate(ctx, l.certificate(certificate))
 }
 
-// certificate labels the Certificate and the Secret cert-manager keeps for it, so the Secret is listed among the config's own.
 func (l labeled) certificate(certificate kube.Certificate) kube.Certificate {
 	certificate.Meta = l.meta(certificate.Meta)
 	template := kube.SecretTemplate{}

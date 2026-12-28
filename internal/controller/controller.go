@@ -1,4 +1,4 @@
-// Package controller is the operator: for each Postgres object it reads what Kubernetes, the members and the store say, and makes the one change housekeeping decides on.
+// Package controller is the operator.
 package controller
 
 import (
@@ -32,13 +32,11 @@ import (
 
 var ErrNoYes = errors.New("the cluster did not say yes")
 
-// Members reaches one cluster's members.
 type Members interface {
 	Resolve(ctx context.Context) []string
 	Ask(ctx context.Context, to []string, message cluster.Message) []cluster.Answer
 }
 
-// Kubernetes is every call the controller makes to its database's namespace; kube.Client satisfies it.
 type Kubernetes interface {
 	ListPods(ctx context.Context, selector kube.Labels) ([]kube.Pod, error)
 	CreatePod(ctx context.Context, pod kube.Pod) error
@@ -80,26 +78,18 @@ type Place interface {
 	Sources(ctx context.Context, until cluster.Moment) ([]cluster.Source, error)
 	KeepLoss(ctx context.Context, body []byte) (wrote bool, err error)
 	Reseal(ctx context.Context) error
-	// Folders is every live folder of the store, and every stopped one with the store's own time of its stop.
 	Folders(ctx context.Context) (live []cluster.ClusterID, stopped map[cluster.ClusterID]cluster.Moment, err error)
-	// Folder is the cluster whose folder is the cluster's own: the running one, else the one the founding claim under its config's mark names; empty while none is.
 	Folder(ctx context.Context) (cluster.ClusterID, error)
 	Holds(ctx context.Context, id cluster.ClusterID) (cluster.Holds, error)
-	// Identity reads the identity marker of folder id: the folder it was founded from among it.
 	Identity(ctx context.Context, id cluster.ClusterID) (cluster.Identity, error)
-	// Founded reads the founded marker of folder id; zero while it has none.
 	Founded(ctx context.Context, id cluster.ClusterID) (cluster.Founded, error)
-	// Stop writes the folder's "stopped here" marker once; cluster.ErrTaken when another is there.
 	Stop(ctx context.Context, s cluster.Stopped) error
-	// Stopped reads the folder's "stopped here" marker; zero while it has none.
 	Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error)
-	// Claimed reads the founding claim under mark; zero while none is there.
 	Claimed(ctx context.Context, mark string) (cluster.Identity, error)
 }
 
 type Cable interface {
 	Delete(ctx context.Context) error
-	// DeleteFolders deletes the data of each stopped folder whose keep has run out since its stop: its copies, log, packs, proofs and filings, every copy's manifest first so none counts once its deletion began; its markers, history files and fences stay.
 	DeleteFolders(ctx context.Context, stopped map[cluster.ClusterID]cluster.Moment) error
 	Reseal(ctx context.Context) error
 	OldKeys(ctx context.Context) (first string, old []string, err error)
@@ -117,18 +107,15 @@ type badDay struct {
 	placeRead bool
 }
 
-// exit is a member whose Postgres exits at every start, and Postgres's reason.
 type exit struct {
 	member cluster.MemberID
 	why    string
 }
 
-// Desired is where the controller reads the config handed over every round: the Postgres object's spec, rendered.
 type Desired interface {
 	Config(ctx context.Context) ([]byte, error)
 }
 
-// Cluster is one cluster of the config, kept by the controller one change a round; cfg is its config as the controller first ran it, now its config of the round.
 type Cluster struct {
 	cfg     rendered.Config
 	now     atomic.Pointer[rendered.Config]
@@ -143,13 +130,10 @@ type Cluster struct {
 	watch   watch
 	probes  *probes
 	part    part
-	// heard is the primary the last round heard, nil when none.
-	heard *cluster.StatusAnswer
-	// counted is how the way back's count of the commits it gave up stands, as the last round saw its pod; given is its answer, kept once read, for the folder it counted.
+	heard   *cluster.StatusAnswer
 	counted string
 	given   map[cluster.ClusterID]cluster.GivenUp
-	// owner is the Postgres object: every event of the config's clusters is about it.
-	owner kube.ObjectRef
+	owner   kube.ObjectRef
 }
 
 type disk struct {
@@ -157,41 +141,32 @@ type disk struct {
 	slot       int
 }
 
-// seen is what the round's observe read, kept for act.
 type seen struct {
-	cfg rendered.Config
-	// endpointCA is the authority certificate the application verifies the endpoint against: a member's Secret's, in a replica install its read replicas' Secret's.
-	endpointCA []byte
-	appSecret  kube.Secret
-	// password is the admin password in the config's Secret, empty when it cannot be used.
-	password string
-	// holdings are the round's holders' Certificates and Secrets, by the Certificate's name.
+	cfg           rendered.Config
+	endpointCA    []byte
+	appSecret     kube.Secret
+	password      string
 	holdings      map[string]holding
 	pods          [housekeeping.Slots]kube.Pod
 	replicaPods   [cluster.MaxReplicas]kube.Pod
 	claims        [housekeeping.Slots]kube.Claim
 	replicaClaims [cluster.MaxReplicas]kube.Claim
 	strays        map[string]kube.Claim
-	// disks is every member claim; slot is -1 for one kept outside every slot.
-	disks    []disk
-	cutOff   map[string]bool
-	services map[string]kube.Service
-	secrets  map[string]kube.Secret
-	budget   kube.PodDisruptionBudget
-	// evictable is the member count the budget lets Kubernetes evict one of.
-	evictable int
-	marks     map[string]*marking
-	noPods    error
-	image     imageCheck
-	// probes are the probe pods of the round by name; probe is the config the next probe pod answers for.
-	probes map[string]kube.Pod
-	probe  config.Config
-	// scratchPod and scratchClaim are the scratch proof's, empty when there is none.
-	scratchPod   kube.Pod
-	scratchClaim kube.Claim
+	disks         []disk
+	cutOff        map[string]bool
+	services      map[string]kube.Service
+	secrets       map[string]kube.Secret
+	budget        kube.PodDisruptionBudget
+	evictable     int
+	marks         map[string]*marking
+	noPods        error
+	image         imageCheck
+	probes        map[string]kube.Pod
+	probe         config.Config
+	scratchPod    kube.Pod
+	scratchClaim  kube.Claim
 }
 
-// marking is a claim as read and the annotations the round's timers want on it.
 type marking struct{ read, want kube.Meta }
 
 func (s *seen) claim(slot int, replica bool) kube.Claim {
@@ -208,7 +183,6 @@ func (s *seen) pod(slot int, replica bool) kube.Pod {
 	return s.pods[slot]
 }
 
-// watch is what the controller keeps between rounds: the last moment a primary of each cluster was known, and the place, read off the round.
 type watch struct {
 	lastPrimary map[cluster.ClusterID]time.Time
 
@@ -225,11 +199,9 @@ type watch struct {
 	running     cluster.ClusterID
 	read        placeRead
 	err         error
-	// scratchSeen is the last round that saw the scratch proof's pod or claim; a proof is due again only on a place read begun after it.
 	scratchSeen time.Time
 }
 
-// asked is one round's answers, the Standing of every slot that has a pod, nil for a silent one, and how many rounds had begun to act before they were asked.
 type asked struct {
 	standing []*cluster.StatusAnswer
 	acts     uint64
@@ -249,10 +221,8 @@ func newCluster(cfg rendered.Config, members Members, kube Kubernetes, places Pl
 	return c
 }
 
-// config is the cluster's config of the round, read by its place and cable at each use.
 func (c *Cluster) config() rendered.Config { return *c.now.Load() }
 
-// timers are those of the config read last, else of the one the controller started with.
 func (c *Cluster) timers() rendered.Timers {
 	if c.seen.cfg.Name == "" {
 		return rendered.TimersOf(c.cfg.Timing)
@@ -260,10 +230,8 @@ func (c *Cluster) timers() rendered.Timers {
 	return rendered.TimersOf(c.seen.cfg.Timing)
 }
 
-// roundDeadline is how many rounds one round may take: one primaryLost.
 const roundDeadline = 4
 
-// round makes the one change of the round that the cluster's config asks for.
 func (c *Cluster) round(ctx context.Context, desired rendered.Config) error {
 	c.now.Store(&desired)
 	defer c.readPlace(ctx)
@@ -308,7 +276,6 @@ func (c *Cluster) round(ctx context.Context, desired rendered.Config) error {
 	return err
 }
 
-// countGivenUp runs the way back's count pod, of the newer cluster's image, until its answer is kept, and says the answer once it arrives; a pod lost or deleted before is made again. The pod stays with its answer as long as the cluster runs.
 func (c *Cluster) countGivenUp(ctx context.Context) error {
 	ask := c.part.count
 	if ask == nil {
@@ -365,7 +332,6 @@ func (c *Cluster) countGivenUp(ctx context.Context) error {
 	return nil
 }
 
-// gaveUp says how many commits of folder the way back gave up, and when the first was made.
 func gaveUp(given cluster.GivenUp, folder cluster.ClusterID) string {
 	said := fmt.Sprintf("the way back gave up %d commits of %s", given.Commits, folder)
 	if given.Commits > 0 {
@@ -374,7 +340,6 @@ func gaveUp(given cluster.GivenUp, folder cluster.ClusterID) string {
 	return said
 }
 
-// countPod counts, on the newer cluster's image, the commits of a stopped folder the way back gave up, and ends with them in its termination message; it restarts only on failure, at Kubernetes' back-off, and has no certificate and no account token.
 func countPod(cfg config.Config, ask *counting) kube.Pod {
 	no := false
 	mode := SecretMode
@@ -419,7 +384,6 @@ func countPod(cfg config.Config, ask *counting) kube.Pod {
 	}
 }
 
-// logDelete says once what stopped the last deletion from the store, and the last sealing again under a new key.
 func (c *Cluster) logDelete() {
 	c.watch.mu.Lock()
 	err, resealErr := c.watch.deleteErr, c.watch.resealErr
@@ -585,7 +549,6 @@ func (c *Cluster) observe(ctx context.Context, desired rendered.Config) (houseke
 	return k, day, nil
 }
 
-// observeScratch finds the scratch proof's pod and claim by their name.
 func (c *Cluster) observeScratch(ctx context.Context, k *housekeeping.Knowledge) error {
 	scratch, name := Selector(c.cfg.Name, ComponentScratch), ScratchPodName(c.cfg.Name)
 	pods, err := c.kube.ListPods(ctx, scratch)
@@ -614,7 +577,6 @@ func (c *Cluster) observeScratch(ctx context.Context, k *housekeeping.Knowledge)
 	return nil
 }
 
-// seat puts in each slot the claim its pod mounts, else the oldest, the claims sorted oldest first; it returns the claims left outside every slot.
 func seat(claims []kube.Claim, pods []kube.Pod, seated []kube.Claim) []kube.Claim {
 	open := func(claim kube.Claim) (int, bool) {
 		slot, ok := slotOf(claim.Meta, len(seated))
@@ -666,7 +628,6 @@ func observedPod(pod kube.Pod, spreadOver string, keptClaims map[string]bool) ho
 	return observed
 }
 
-// service is the Service of the name Matriarch manages; one Kubernetes has without Matriarch's label joins k.Foreign.
 func (c *Cluster) service(ctx context.Context, k *housekeeping.Knowledge, name string) (kube.Service, bool, error) {
 	if s, ok := c.seen.services[name]; ok {
 		return s, true, nil
@@ -675,20 +636,17 @@ func (c *Cluster) service(ctx context.Context, k *housekeeping.Knowledge, name s
 	return kube.Service{}, false, notOurs(k, "Service", name, s.Meta, err)
 }
 
-// secret is the Secret of the name Matriarch manages; one Kubernetes has without Matriarch's label joins k.Foreign.
 func (c *Cluster) secret(ctx context.Context, k *housekeeping.Knowledge, name string) (kube.Secret, bool, error) {
 	if s, ok := c.seen.secrets[name]; ok {
 		return s, true, nil
 	}
 	s, err := c.kube.GetSecret(ctx, name)
 	if err == nil && s.Meta.Labels[LabelManagedBy] == ManagedBy {
-		// A Secret of Matriarch's copied in from another config's namespace, as a region's application Secret is, is kept as this config's own.
 		return s, true, nil
 	}
 	return kube.Secret{}, false, notOurs(k, "Secret", name, s.Meta, err)
 }
 
-// notOurs notes an object read by its name that does not carry Matriarch's label; one that does was made since the list and is seen next round.
 func notOurs(k *housekeeping.Knowledge, kind, name string, meta kube.Meta, err error) error {
 	switch {
 	case errors.Is(err, kube.ErrNotFound):
@@ -701,7 +659,6 @@ func notOurs(k *housekeeping.Knowledge, kind, name string, meta kube.Meta, err e
 	return nil
 }
 
-// sameService is whether the Service routes as wanted: its selector, its ports and its traffic distribution.
 func sameService(have, want kube.ServiceSpec) bool {
 	port := func(p kube.Port) kube.Port {
 		return kube.Port{Name: p.Name, Port: p.Port, TargetPort: cmp.Or(p.TargetPort, p.Port)}
@@ -722,7 +679,6 @@ func (c *Cluster) observeBudget(ctx context.Context, k *housekeeping.Knowledge) 
 	return sameBudget(have.Spec, want.Spec), nil
 }
 
-// evictable is the larger of the member pods there are and the members there should be: the membership's, or the config's while no member answers.
 func evictable(k housekeeping.Knowledge) int {
 	pods := 0
 	for _, s := range k.Slots {
@@ -741,7 +697,6 @@ func sameBudget(have, want kube.BudgetSpec) bool {
 	return len(have.MaxUnavailable) == 0 && bytes.Equal(have.MinAvailable, want.MinAvailable) && maps.Equal(have.Selector.MatchLabels, want.Selector.MatchLabels) && len(have.Selector.MatchExpressions) == 0
 }
 
-// observeFollowers reads what the primary says of the followings, each gone once its cluster's members Service is.
 func (c *Cluster) observeFollowers(k *housekeeping.Knowledge) {
 	primary := housekeeping.Look(*k).Primary
 	if primary == nil {
@@ -774,7 +729,6 @@ func postgresState(pod kube.Pod) (started bool, waiting string) {
 	return started, waiting
 }
 
-// shapeSlots gives each slot with a disk the shape the round's config asks for; a config that is invalid, or whose image is not checked clean, asks for none, so no pod is made and none is old.
 func (c *Cluster) shapeSlots(ctx context.Context, k *housekeeping.Knowledge) error {
 	cfg := c.seen.cfg
 	c.seen.noPods = cfg.ValidateKubernetes()
@@ -810,7 +764,6 @@ func (c *Cluster) shapeSlots(ctx context.Context, k *housekeeping.Knowledge) err
 	return nil
 }
 
-// settingsSlots gives each slot the hash of the config's settings its agent must report applied, and names by it each slot whose Postgres says the config's settings wait for a restart, so the roll restarts it; a slot whose agent still reports other settings waits, neither rolled nor in the config's settings. A config that makes no pods rolls none.
 func (c *Cluster) settingsSlots(k *housekeeping.Knowledge) {
 	if c.seen.noPods != nil {
 		return
@@ -829,14 +782,12 @@ func (c *Cluster) settingsSlots(k *housekeeping.Knowledge) {
 	}
 }
 
-// isKept is whether the claim was cut off or set aside: it is outside every slot, whatever its labels say.
 func isKept(claim kube.Claim) bool {
 	_, cutOff := claim.Meta.Annotations[AnnotationCutOff]
 	_, setAside := claim.Meta.Annotations[AnnotationSetAside]
 	return cutOff || setAside
 }
 
-// judgeDay reads the round's answers over time, timed by the annotations on the claims: who is silent, whether the cluster is whole, how a declared recovery stands, and the bad day's question.
 func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time) {
 	if c.cfg.Replicas() {
 		unheard := k.UnheardReplicas()
@@ -982,13 +933,11 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 	day.question, day.exiting = q, exiting
 }
 
-// past is whether the claim's timer has run for the replacement time.
 func (c *Cluster) past(claim kube.Claim, key string, running bool, now time.Time) bool {
 	since := c.timed(claim, key, running, now)
 	return running && now.Sub(since) >= rendered.TimersOf(c.seen.cfg.Timing).ReplaceAfter
 }
 
-// timed is when the claim says the timer started, now when it does not; the claim's annotation is kept to match, and taken off once the timer stops.
 func (c *Cluster) timed(claim kube.Claim, key string, running bool, now time.Time) time.Time {
 	if !running {
 		c.mark(claim, key, "")
@@ -1002,7 +951,6 @@ func (c *Cluster) timed(claim kube.Claim, key string, running bool, now time.Tim
 	return at
 }
 
-// primaryAt is the moment the claim says its member was last known primary, and of which cluster.
 func primaryAt(claim kube.Claim) (time.Time, cluster.ClusterID) {
 	at, of, _ := strings.Cut(claim.Meta.Annotations[AnnotationPrimaryAt], " ")
 	parsed, err := time.Parse(time.RFC3339, at)
@@ -1012,7 +960,6 @@ func primaryAt(claim kube.Claim) (time.Time, cluster.ClusterID) {
 	return parsed, cluster.ClusterID(of)
 }
 
-// mark sets the claim's annotation to value, or takes it off for an empty value, when the round is done.
 func (c *Cluster) mark(claim kube.Claim, key, value string) {
 	if claim.Meta.Name == "" || claim.Meta.Annotations[key] == value {
 		return
@@ -1031,7 +978,6 @@ func (c *Cluster) mark(claim kube.Claim, key, value string) {
 	}
 }
 
-// keepMarks writes the round's timers on the claims; a claim the change touched is written next round.
 func (c *Cluster) keepMarks(ctx context.Context) {
 	for _, m := range c.seen.marks {
 		if err := c.kube.UpdateClaim(ctx, m.read, m.want); err != nil && !errors.Is(err, kube.ErrConflict) && !errors.Is(err, kube.ErrNotFound) {
@@ -1040,7 +986,6 @@ func (c *Cluster) keepMarks(ctx context.Context) {
 	}
 }
 
-// whole is the primary's view that the newest membership is the cluster's, of Members members, each claimed by an answering slot and, the primary aside, streaming from it.
 func whole(k housekeeping.Knowledge, v housekeeping.View, identity cluster.ClusterID) bool {
 	p := v.Primary
 	if p == nil || v.Cluster != identity || v.Membership.Size() != k.Members || !v.Membership.Contains(p.Status.Member) {
@@ -1054,7 +999,6 @@ func whole(k housekeeping.Knowledge, v housekeeping.View, identity cluster.Clust
 	return true
 }
 
-// judgeScratch gives one instance no bad day; its scratch proof is due while it serves, every rebuildEvery since its folder's last proof, or since its disk was made.
 func (c *Cluster) judgeScratch(k *housekeeping.Knowledge, read placeRead, placeKnown bool, places string, running cluster.ClusterID, now time.Time) {
 	w := &c.watch
 	w.mu.Lock()
@@ -1071,7 +1015,6 @@ func (c *Cluster) judgeScratch(k *housekeeping.Knowledge, read placeRead, placeK
 	k.Scratch.Due = k.Whole && placeKnown && running != "" && read.began.After(seen) && !read.place.Holds.Newest.Empty() && now.Sub(since) >= rendered.TimersOf(c.seen.cfg.Timing).RebuildEvery
 }
 
-// rebuildDue is the standby on the oldest disk when every member's disk was made at least every ago, else none.
 func rebuildDue(k housekeeping.Knowledge, v housekeeping.View, every time.Duration, now time.Time) cluster.MemberID {
 	due := cluster.Moment(now.Add(-every).UnixMicro())
 	var oldest cluster.MemberID
@@ -1098,7 +1041,6 @@ func everyDiskLost(k housekeeping.Knowledge) bool {
 	})
 }
 
-// lastKnown is the members last known when every disk is lost: the place's founding membership and the notes of the slots that do not answer as their note.
 func lastKnown(k housekeeping.Knowledge, founded cluster.Membership) cluster.Membership {
 	ids := founded.Members()
 	for _, s := range k.Slots {
@@ -1113,19 +1055,16 @@ func lastKnown(k housekeeping.Knowledge, founded cluster.Membership) cluster.Mem
 	return members
 }
 
-// placesOf names what the place reads: the store, the cluster the members run, the founding mark and the folders to restore from.
 func placesOf(cfg rendered.Config, running cluster.ClusterID) string {
 	return strings.Join(append([]string{cfg.Archive.Store, string(running), rendered.FoundingMark(cfg)}, cfg.Archive.RestoreFrom...), " ")
 }
 
-// Running is the cluster the members run as a round last heard them, the newest answer's, empty while a recovery is declared: the cluster whose folder the place reads unless the founding claim names it or a founding from it.
 func (c *Cluster) Running() cluster.ClusterID {
 	c.watch.mu.Lock()
 	defer c.watch.mu.Unlock()
 	return c.watch.running
 }
 
-// readPlace reads the place off the round, every round with the sources while a bad day may need them, else about twice within report.Recent; only the cluster that serves the endpoint clears the store.
 func (c *Cluster) readPlace(ctx context.Context) {
 	w := &c.watch
 	w.mu.Lock()
@@ -1160,7 +1099,6 @@ func (c *Cluster) readPlace(ctx context.Context) {
 	}()
 }
 
-// deleteFromStore is the one deletion in flight, off the round: what the cluster's own folder no longer needs, then every stopped folder whose keep has run out but its own and the one a cluster built from it is founded from. After it, while the key file holds more than one key and every standing agent answered that it seals with the first, the markers, history files, fences and first segments are sealed again under it and the keys no object needs any more are read. A failure, a round that acted since the answers, or another live folder in the store, whose cluster's writes this controller never hears of, leaves no key free.
 func (c *Cluster) deleteFromStore(ctx context.Context, own, keeps cluster.ClusterID) {
 	err := c.cable.Delete(ctx)
 	live, stopped, foldersErr := c.places.Folders(ctx)
@@ -1209,7 +1147,6 @@ func (c *Cluster) reseal(ctx context.Context, answers *asked) ([]string, error) 
 	return freeKeys(first, unused, answers.standing), nil
 }
 
-// freeKeys are the unused keys of a listing taken after the answers that no agent may still seal with: every agent answered with the listing's first key, and none holds the key in a write in flight.
 func freeKeys(first string, unused []string, standing []*cluster.StatusAnswer) []string {
 	if !allSealWith(first, standing) {
 		return nil
@@ -1219,12 +1156,10 @@ func freeKeys(first string, unused []string, standing []*cluster.StatusAnswer) [
 	})
 }
 
-// allSealWith is whether every standing agent answered, with first as its first key: each opens it.
 func allSealWith(first string, standing []*cluster.StatusAnswer) bool {
 	return !slices.ContainsFunc(standing, func(a *cluster.StatusAnswer) bool { return a == nil || a.FirstKey != first })
 }
 
-// standing is the answer of every slot that has a pod, nil for a silent one.
 func standing(k housekeeping.Knowledge) []*cluster.StatusAnswer {
 	var answers []*cluster.StatusAnswer
 	for _, s := range append(k.Slots[:], k.ReplicaSlots[:]...) {
@@ -1253,7 +1188,6 @@ func dataClaim(pod kube.Pod) string {
 	return ""
 }
 
-// getSecret reads a Secret that is not Matriarch's, the application's own password.
 func (c *Cluster) getSecret(ctx context.Context, name string) (secret kube.Secret, found bool, err error) {
 	secret, err = c.kube.GetSecret(ctx, name)
 	if errors.Is(err, kube.ErrNotFound) {
@@ -1265,7 +1199,6 @@ func (c *Cluster) getSecret(ctx context.Context, name string) (secret kube.Secre
 	return secret, true, nil
 }
 
-// foundingMark is the config's founding mark while it asks for a founding, else empty; the application's Secret carries it in AnnotationFounding. A cluster the controller builds from the one that serves keeps the endpoint's Secrets: it has none.
 func (c *Cluster) foundingMark() string {
 	cfg := c.seen.cfg
 	if cfg.Change.Built || !cfg.New && len(cfg.Recover.Lost) == 0 {
@@ -1274,7 +1207,6 @@ func (c *Cluster) foundingMark() string {
 	return rendered.FoundingMark(cfg)
 }
 
-// claimRuns is whether the founding claim under the config's founding mark names the running cluster, as the place was last read; the founding it marks is then the one that runs.
 func (c *Cluster) claimRuns() bool {
 	w := &c.watch
 	w.mu.Lock()
@@ -1282,7 +1214,6 @@ func (c *Cluster) claimRuns() bool {
 	return w.running != "" && w.read.places == placesOf(c.seen.cfg, w.running) && w.read.place.Claimed == w.running
 }
 
-// judge says how a shared Secret stands against the founding the config asks for; an empty mark judges none Stale.
 func judge(found bool, secret kube.Secret, mark string) housekeeping.Secret {
 	switch {
 	case !found:
@@ -1293,7 +1224,6 @@ func judge(found bool, secret kube.Secret, mark string) housekeeping.Secret {
 	return housekeeping.Made
 }
 
-// observeEndpoint is Elsewhere as soon as one of the endpoint's names is not an alias of this cluster's own, else Here when none is missing; a replica install's write name that points at another name than the config's home write name counts as missing.
 func (c *Cluster) observeEndpoint(ctx context.Context, k *housekeeping.Knowledge) (housekeeping.Endpoint, error) {
 	missing := false
 	for _, a := range aliases(c.seen.cfg.Config) {
@@ -1319,7 +1249,6 @@ func (c *Cluster) observeEndpoint(ctx context.Context, k *housekeeping.Knowledge
 	return housekeeping.EndpointHere, nil
 }
 
-// ask puts each slot's own agent's answer, asked at the slot's name, into its Standing.
 func (c *Cluster) ask(ctx context.Context, k *housekeeping.Knowledge) {
 	var wg sync.WaitGroup
 	for i := range k.Slots {
@@ -1335,7 +1264,6 @@ func (c *Cluster) ask(ctx context.Context, k *housekeeping.Knowledge) {
 	wg.Wait()
 }
 
-// askSlot asks the slot's own agent, at the slot's name, how it stands; nil when it is silent.
 func (c *Cluster) askSlot(ctx context.Context, slot int, replica bool) *cluster.StatusAnswer {
 	name := SlotName(c.cfg.Name, c.cfg.Kubernetes.Namespace, slot)
 	if replica {
@@ -1356,7 +1284,6 @@ func slotOf(meta kube.Meta, limit int) (int, bool) {
 	return slot, err == nil && slot >= 0 && slot < limit
 }
 
-// act carries out one change; a Take goes through take and nothing else. An object that exists already is what the change wanted: the next round sees it.
 func (c *Cluster) act(ctx context.Context, k housekeeping.Knowledge, change housekeeping.Change) error {
 	var err error
 	switch change := change.(type) {
@@ -1470,7 +1397,6 @@ func instance(k housekeeping.Knowledge, slot int, replica bool) housekeeping.Slo
 	return k.Slots[slot]
 }
 
-// notStopped marks a cut-off whose pod Kubernetes had not reported ended or gone.
 const notStopped = "pod not confirmed stopped"
 
 func stopped(pod housekeeping.Pod) bool { return !pod.Exists || pod.Ended }
@@ -1546,7 +1472,6 @@ func leavingCause(k housekeeping.Knowledge, slot int) (cluster.MemberID, string)
 	return member, fmt.Sprintf("the cluster has more members than the %d it is set to", k.Members)
 }
 
-// annotated is the metadata as read with one annotation set.
 func annotated(meta kube.Meta, key, value string) kube.Meta {
 	meta.Labels = maps.Clone(meta.Labels)
 	meta.Annotations = maps.Clone(meta.Annotations)
@@ -1557,7 +1482,6 @@ func annotated(meta kube.Meta, key, value string) kube.Meta {
 	return meta
 }
 
-// keep takes the slot's claim out of every slot with the annotation, then deletes the slot's pod, by force only when asked; the claim goes first, so a crash between leaves a kept pod, which DeletePod clears.
 func (c *Cluster) keep(ctx context.Context, slot int, annotation, value string, force bool) error {
 	claim := c.seen.claims[slot]
 	want := annotated(claim.Meta, annotation, value)
@@ -1581,7 +1505,6 @@ func (c *Cluster) clusterLabels() kube.Labels {
 	return kube.Labels{LabelCluster: c.cfg.Name, LabelManagedBy: ManagedBy}
 }
 
-// put creates a Secret that was missing and updates one that was read; a conflict is for the next round.
 func (c *Cluster) put(ctx context.Context, name string, labels kube.Labels, existing kube.Secret, data map[string][]byte, mark string) error {
 	meta := kube.Meta{Name: name, Namespace: c.cfg.Kubernetes.Namespace, Labels: labels}
 	if mark != "" {
@@ -1595,7 +1518,6 @@ func (c *Cluster) put(ctx context.Context, name string, labels kube.Labels, exis
 	return c.kube.UpdateSecret(ctx, secret)
 }
 
-// setLeaving labels the claim and then the pod, which may not exist; taking the mark off does the reverse, so a crash between leaves the claim's mark, which the next round settles.
 func (c *Cluster) setLeaving(ctx context.Context, change housekeeping.SetLeaving) error {
 	claim, pod := c.seen.claims[change.Slot], c.seen.pods[change.Slot]
 	updates := []func() error{
@@ -1637,7 +1559,6 @@ func withLeaving(labels kube.Labels, leaving bool) kube.Labels {
 	return labels
 }
 
-// domainOf is the pod's value of the label the config spreads over, or its node's name for hosts; empty while the pod is not placed.
 func domainOf(pod kube.Pod, spreadOver string) string {
 	if spreadOver == "kubernetes.io/hostname" {
 		return pod.Spec.NodeName
@@ -1645,14 +1566,12 @@ func domainOf(pod kube.Pod, spreadOver string) string {
 	return pod.Meta.Labels[spreadOver]
 }
 
-// slotOfMember is the slot whose agent answers as the member, else the one whose claim notes it, -1 for none.
 func slotOfMember(k housekeeping.Knowledge, member cluster.MemberID) int {
 	return slices.IndexFunc(k.Slots[:], func(s housekeeping.Slot) bool {
 		return s.Disk != "" && s.Standing != nil && s.Standing.Status.Member == member || s.Standing == nil && s.Member == member
 	})
 }
 
-// sharedServices are the install's Services: its instances' own and their two doors.
 func sharedServices(cfg config.Config) []kube.Service {
 	if cfg.Replicas() {
 		return []kube.Service{replicasService(cfg), readersService(cfg)}
@@ -1660,7 +1579,6 @@ func sharedServices(cfg config.Config) []kube.Service {
 	return []kube.Service{membersService(cfg), writersService(cfg), readersService(cfg)}
 }
 
-// createShared makes each shared object that is missing and updates each of Matriarch's that is not as the config asks; a replica install has no disruption budget.
 func (c *Cluster) createShared(ctx context.Context) error {
 	for _, want := range sharedServices(c.cfg.Config) {
 		have, ok := c.seen.services[want.Meta.Name]
@@ -1690,7 +1608,6 @@ func (c *Cluster) createShared(ctx context.Context) error {
 	return nil
 }
 
-// pointEndpoint creates each of the endpoint's names that is missing and points each that points elsewhere at this cluster's own name.
 func (c *Cluster) pointEndpoint(ctx context.Context) error {
 	for _, a := range aliases(c.seen.cfg.Config) {
 		want := endpointService(c.cfg.Config, a)
@@ -1710,7 +1627,6 @@ func (c *Cluster) pointEndpoint(ctx context.Context) error {
 	return nil
 }
 
-// takeAway does what the yes was for, asking the slot's agent again first; a take with no slot has nothing to do in Kubernetes.
 func (c *Cluster) takeAway(ctx context.Context, take housekeeping.Take) error {
 	if take.Slot < 0 {
 		return nil
@@ -1735,7 +1651,6 @@ const (
 	stopSlot
 )
 
-// onYes is what a take does with its slot by what the slot's agent answers right after the yes: an erase only while the slot answers as the member, a set-aside or a stop unless another identity answers.
 func onYes(take housekeeping.Take, now *cluster.StatusAnswer) slotAct {
 	member := take.Act.Member
 	switch take.Act.Kind {
@@ -1755,7 +1670,6 @@ func onYes(take housekeeping.Take, now *cluster.StatusAnswer) slotAct {
 	return refuseSlot
 }
 
-// stop deletes the slot's pod with the ordinary grace, so the member's agent stops its Postgres; the next round makes the pod again.
 func (c *Cluster) stop(ctx context.Context, take housekeeping.Take) error {
 	pod := c.seen.pods[take.Slot]
 	if pod.Meta.UID == "" {
@@ -1767,7 +1681,6 @@ func (c *Cluster) stop(ctx context.Context, take housekeeping.Take) error {
 	return nil
 }
 
-// erase deletes the slot's pod and then its claim, both by UID; it refuses unless the claim is the one decided for, mounted by a pod that is not being deleted. Unanswered is a disk the membership never held whose agent does not answer: its pod goes by force, also one Kubernetes cannot finish deleting.
 func (c *Cluster) erase(ctx context.Context, slot int, replica bool, disk string, unanswered bool) error {
 	claim, pod, where := c.seen.claim(slot, replica), c.seen.pod(slot, replica), housekeeping.SlotWord(slot, replica)
 	switch {
@@ -1789,7 +1702,6 @@ func (c *Cluster) erase(ctx context.Context, slot int, replica bool, disk string
 	return nil
 }
 
-// eraseUnadmitted asks the slot again and goes on only while it still holds no member of the membership, then erases it.
 func (c *Cluster) eraseUnadmitted(ctx context.Context, k housekeeping.Knowledge, change housekeeping.EraseUnadmitted) error {
 	now := c.askSlot(ctx, change.Slot, change.Replica)
 	if !unadmittedStill(change, now, housekeeping.Look(k).Membership) {
@@ -1798,7 +1710,6 @@ func (c *Cluster) eraseUnadmitted(ctx context.Context, k housekeeping.Knowledge,
 	return c.erase(ctx, change.Slot, change.Replica, c.seen.claim(change.Slot, change.Replica).Meta.Name, now == nil)
 }
 
-// unadmittedStill is whether the slot's fresh answer allows the erase: none, or one of no member the membership holds or removed that is the one the decision saw, or any when it saw none.
 func unadmittedStill(change housekeeping.EraseUnadmitted, now *cluster.StatusAnswer, membership cluster.Membership) bool {
 	if now == nil {
 		return true
@@ -1811,7 +1722,6 @@ func holds(status *cluster.StatusAnswer, member cluster.MemberID) bool {
 	return status != nil && status.Status.Member == member
 }
 
-// Take does one taking-away only on a yes from the highest term answering, asked of the members within wait right before acting; "not yet" means ask again later.
 func Take(ctx context.Context, members Members, wait time.Duration, act cluster.Act) (cluster.YesAnswer, error) {
 	askCtx, cancel := context.WithTimeout(ctx, wait)
 	answers := members.Ask(askCtx, members.Resolve(askCtx), cluster.YesRequest{Act: act})

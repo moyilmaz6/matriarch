@@ -93,7 +93,6 @@ func rule(m cluster.Membership) cluster.CommitRule {
 	return cluster.CommitRule{Primary: "a", Members: m}
 }
 
-// TestOneVotePerTerm guards the root of one primary per term: a member never gives a second vote in a term, also after a restart.
 func TestOneVotePerTerm(t *testing.T) {
 	b := fenced(standby("b", abc, 8, 100))
 	d, yes, final := safety.AnswerVote(b, request("c", 9, cluster.History{Term: 8, End: 100}))
@@ -113,7 +112,6 @@ func TestOneVotePerTerm(t *testing.T) {
 	}
 }
 
-// TestNeverVotesForBehind guards that every confirmed write survives a vote: histories rank by term first, then position.
 func TestNeverVotesForBehind(t *testing.T) {
 	mine := cluster.History{Term: 8, End: 50}
 	for _, c := range []struct {
@@ -134,7 +132,6 @@ func TestNeverVotesForBehind(t *testing.T) {
 	}
 }
 
-// TestYesOnlyAfterStop guards that a voter has stopped following the old primary before its yes counts, also after a crash between saving and stopping.
 func TestYesOnlyAfterStop(t *testing.T) {
 	q := request("c", 9, cluster.History{Term: 8, End: 100})
 	following := standby("b", abc, 8, 100)
@@ -166,7 +163,6 @@ func TestYesOnlyAfterStop(t *testing.T) {
 		t.Fatal("a saved vote granted a yes to a candidate now behind")
 	}
 
-	// A member is stopped only while the cluster is whole without it, so one stop never leaves a second member down.
 	bDown := append(flushed(30, "c"), cluster.Replica{Member: "b", Flushed: 30})
 	for _, c := range []struct {
 		name     string
@@ -186,7 +182,6 @@ func TestYesOnlyAfterStop(t *testing.T) {
 	}
 }
 
-// TestAskFirstChangesNothing guards that a candidate that would lose cannot disturb a working primary.
 func TestAskFirstChangesNothing(t *testing.T) {
 	b := standby("b", abc, 8, 100)
 	q := cluster.AskFirst{Candidate: "c", Term: 9, History: cluster.History{Term: 8, End: 100}}
@@ -206,7 +201,6 @@ func TestAskFirstChangesNothing(t *testing.T) {
 	}
 }
 
-// TestWinNeedsMajority guards one primary per term at every size, including 4 on the way from 3 to 5.
 func TestWinNeedsMajority(t *testing.T) {
 	for size := 3; size <= 5; size++ {
 		var ids []cluster.MemberID
@@ -234,7 +228,6 @@ func TestWinNeedsMajority(t *testing.T) {
 	}
 }
 
-// TestCommitRuleFollowsTheLatestRecord guards that the commit rule is the latest membership record on the disk, at once, whether or not the record is confirmed.
 func TestCommitRuleFollowsTheLatestRecord(t *testing.T) {
 	removing := leader(abcd, 30, flushed(15, "b", "c")...)
 	removing.Log.Change, removing.Log.ChangeAt = withoutD, 20
@@ -261,7 +254,6 @@ func TestCommitRuleFollowsTheLatestRecord(t *testing.T) {
 	}
 }
 
-// TestChangeOrder guards the order that keeps every majority overlapping: tighten before adding, follow the removal record at once, one change at a time.
 func TestChangeOrder(t *testing.T) {
 	k := leader(abc, 30, flushed(30, "b", "c", "d")...)
 	d := safety.Admit(k, "d")
@@ -301,7 +293,6 @@ func TestChangeOrder(t *testing.T) {
 	}
 }
 
-// TestCampaigningGoesByHistory guards that a removed member or a joiner holding the newest log can still be voted in, while one that a member is as advanced as never disturbs the cluster, and that votes count only in the candidate's latest membership.
 func TestCampaigningGoesByHistory(t *testing.T) {
 	removed := fenced(standby("d", abcd, 8, 100))
 	removed.Log.Change, removed.Log.ChangeAt = withoutD, 20
@@ -361,7 +352,6 @@ func TestCampaigningGoesByHistory(t *testing.T) {
 	}
 }
 
-// TestPrimaryLearnsNewerTerm guards that every win is a promotion: a primary that learns of a newer term stops and asks like any member, and an isolated one stops itself.
 func TestPrimaryLearnsNewerTerm(t *testing.T) {
 	k := leader(abc, 30, flushed(30, "b", "c")...)
 	newer := safety.Hearsay{PrimaryHeard: true, Peers: []cluster.Status{{Member: "b", Cluster: "c", Term: 9}}}
@@ -396,7 +386,6 @@ func TestPrimaryLearnsNewerTerm(t *testing.T) {
 	}
 }
 
-// TestYesNeedsConfirmedRecord guards that the controller can never take anything away on the word of a primary alone.
 func TestYesNeedsConfirmedRecord(t *testing.T) {
 	act := cluster.Act{ID: "restart-b", Kind: cluster.StopMember, Member: "b"}
 	k := leader(abc, 30, flushed(30, "b", "c")...)
@@ -444,7 +433,6 @@ func TestYesNeedsConfirmedRecord(t *testing.T) {
 	}
 }
 
-// TestClassifyDisk guards the one way in: only an unconfirmed tail or a lost term's history is rewound, and a disk past rewinding or from another cluster is replaced.
 func TestClassifyDisk(t *testing.T) {
 	primary := cluster.Status{Cluster: "c", Lineage: cluster.Lineage{{Number: 7}, {Number: 8, At: 100}}}
 	on7 := cluster.Lineage{{Number: 7}}
@@ -477,7 +465,6 @@ func TestClassifyDisk(t *testing.T) {
 	}
 }
 
-// TestAdmissionTrigger guards that the primary admits only a follower caught up to its current point that may confirm, never past the configured count plus one, one change at a time.
 func TestAdmissionTrigger(t *testing.T) {
 	k := leader(abc, 30, flushed(30, "b", "c", "d")...)
 	if s, ok := has[safety.SetCommitRule](safety.Decide(k, safety.Hearsay{})); !ok || !s.Rule.Members.Equal(abcd) {
@@ -504,7 +491,6 @@ func TestAdmissionTrigger(t *testing.T) {
 	}
 }
 
-// TestTermStartRepeatsForCopy guards that a copied disk comes to hold a term start, so it can be admitted and vote.
 func TestTermStartRepeatsForCopy(t *testing.T) {
 	k := leader(abc, 30, flushed(30, "b", "c", "d")...)
 	copied := safety.Hearsay{Peers: []cluster.Status{{Member: "d"}}}
@@ -516,7 +502,6 @@ func TestTermStartRepeatsForCopy(t *testing.T) {
 	}
 }
 
-// TestTheTermStartRepeatsTheLastHandover guards that a handover survives in the log: a new primary's term start carries the act and term of the handover its log holds, and a repeat in the same term keeps it.
 func TestTheTermStartRepeatsTheLastHandover(t *testing.T) {
 	past := cluster.PastHandover{Act: "handover-b-old", Term: 6}
 	written := func(d safety.Decision) cluster.PastHandover {
@@ -545,7 +530,6 @@ func TestTheTermStartRepeatsTheLastHandover(t *testing.T) {
 	}
 }
 
-// TestEraseNeedsWhole guards that a disk is erased only once the cluster is whole without it.
 func TestEraseNeedsWhole(t *testing.T) {
 	erase := cluster.Act{ID: "erase-d", Kind: cluster.EraseDisk, Member: "d"}
 	k := leader(abc, 31, append(flushed(31, "b"), cluster.Replica{Member: "c", Flushed: 31})...)
@@ -559,7 +543,6 @@ func TestEraseNeedsWhole(t *testing.T) {
 	}
 }
 
-// TestForeignDiskIsNeverStarted guards that a stopped disk known to belong to another cluster never serves that cluster's data.
 func TestForeignDiskIsNeverStarted(t *testing.T) {
 	k := standby("b", abc, 7, 90)
 	k.Cluster, k.Postgres = "c", cluster.PostgresState{}
@@ -581,7 +564,6 @@ func primaryOf(term cluster.Term, end cluster.Position, lineage cluster.Lineage)
 		History: cluster.History{Term: term, End: end}, Lineage: lineage}
 }
 
-// TestAnUnreadableDiskNeverStartsAndNeverVotes guards that a disk whose log cannot be read counts as lost: it never serves, never votes, and leaves only by a replacement.
 func TestAnUnreadableDiskNeverStartsAndNeverVotes(t *testing.T) {
 	p := primaryOf(9, 200, cluster.Lineage{{Number: 8}, {Number: 9, At: 100}})
 	heard := safety.Hearsay{Peers: []cluster.Status{p}, PrimaryHeard: true}
@@ -618,7 +600,6 @@ func TestAnUnreadableDiskNeverStartsAndNeverVotes(t *testing.T) {
 	}
 }
 
-// TestAMarkedDiskNeverStartsAndVotesByTheLogItKeeps guards that a disk in the middle of a rewind never serves and never campaigns, and still votes by the log it kept, so that a majority of what the cluster holds can elect a primary while the disk is rewound.
 func TestAMarkedDiskNeverStartsAndVotesByTheLogItKeeps(t *testing.T) {
 	p := primaryOf(9, 200, cluster.Lineage{{Number: 8}, {Number: 9, At: 100}})
 	heard := safety.Hearsay{Peers: []cluster.Status{p}, PrimaryHeard: true}
@@ -693,7 +674,6 @@ func diverged(self cluster.MemberID, end cluster.Position, lineage cluster.Linea
 	return k
 }
 
-// TestADivergedDiskWaitsUntilTheMajorityHoldsItsFork guards that a rewind never takes away the last copy a majority keeps of the log up to the disk's fork, and that diverged disks never wait on each other.
 func TestADivergedDiskWaitsUntilTheMajorityHoldsItsFork(t *testing.T) {
 	lineage := cluster.Lineage{{Number: 8}, {Number: 9, At: 100}}
 	primary := leader(abc, 200)
@@ -740,7 +720,6 @@ func TestADivergedDiskWaitsUntilTheMajorityHoldsItsFork(t *testing.T) {
 	}
 }
 
-// TestAnOutsidePrimaryStepsDownOnceSettled guards that a primary its own membership does not contain only hands its log to the members: its own flush confirms nothing, it changes nothing and it leaves once they hold the log.
 func TestAnOutsidePrimaryStepsDownOnceSettled(t *testing.T) {
 	d := leader(abc, 30, flushed(30, "b")...)
 	d.Self, d.Memory.VotedFor, d.Log.Term.Primary = "d", "d", "d"
@@ -777,7 +756,6 @@ func TestAnOutsidePrimaryStepsDownOnceSettled(t *testing.T) {
 	}
 }
 
-// TestARetiredMemberIsNotWaitedFor guards that the platform's word on a gone disk frees a diverged disk to be repaired and changes nothing else: no confirmation, no vote, no repair of a recovery.
 func TestARetiredMemberIsNotWaitedFor(t *testing.T) {
 	lineage := cluster.Lineage{{Number: 8}, {Number: 9, At: 100}}
 	primary := leader(abc, 200)
@@ -841,7 +819,6 @@ func TestARetiredMemberIsNotWaitedFor(t *testing.T) {
 	}
 }
 
-// TestAHandoverIsTheClustersYes guards that a primary hands over only while every member streams, to another member its log knows, and leaves only once the majority holds the handover in its own term.
 func TestAHandoverIsTheClustersYes(t *testing.T) {
 	act := cluster.Act{ID: "handover-b", Kind: cluster.HandOver, Member: "b"}
 	k := leader(abc, 30, flushed(30, "b", "c")...)
@@ -889,7 +866,6 @@ func TestAHandoverIsTheClustersYes(t *testing.T) {
 	}
 }
 
-// TestTheNamedCandidateIsNotRefused guards that the member a handover names can be voted in while the others still hear the primary, only that member, and never one behind.
 func TestTheNamedCandidateIsNotRefused(t *testing.T) {
 	b := standby("b", abc, 8, 100)
 	b.Log.Handover, b.Log.HandoverAt = cluster.Handover{Act: "handover-c", To: "c"}, 50
@@ -910,7 +886,6 @@ func TestTheNamedCandidateIsNotRefused(t *testing.T) {
 	}
 }
 
-// TestOnlyTheServingPrimaryIsFollowed guards the serving primary's side of the seam: a slot is made only for an ask with no position, and an ask with a position is answered only from a slot exactly there.
 func TestOnlyTheServingPrimaryIsFollowed(t *testing.T) {
 	m := members("a", "b", "c")
 	k := leader(m, 100, flushed(100, "b", "c")...)
@@ -982,7 +957,6 @@ func TestOnlyTheServingPrimaryIsFollowed(t *testing.T) {
 	}
 }
 
-// TestABrokenFollowingIsNamed guards that a following that cannot go on is said with its reason, and that the term it began under outlives the log's trimming.
 func TestABrokenFollowingIsNamed(t *testing.T) {
 	m := members("a", "b", "c")
 	k := leader(m, 100, flushed(100, "b", "c")...)
@@ -1034,7 +1008,6 @@ func TestABrokenFollowingIsNamed(t *testing.T) {
 	}
 }
 
-// TestTheSwitchIsTheServingClustersYes guards that the endpoint is handed over only by a confirmed record of the next number, written only while closed and once the taker's majority holds everything.
 func TestTheSwitchIsTheServingClustersYes(t *testing.T) {
 	end := 2 * cluster.CloseBehind
 	k := leader(abc, end, flushed(end, "b", "c")...)
@@ -1134,7 +1107,6 @@ func TestTheSwitchIsTheServingClustersYes(t *testing.T) {
 	}
 }
 
-// TestTheTakerOpensOnlyOnTheYes guards that the taker lets the application in only on the server's yes for a new number, in its order, and only once.
 func TestTheTakerOpensOnlyOnTheYes(t *testing.T) {
 	end := cluster.Position(0x100000)
 	k := leader(abc, end, flushed(end, "b", "c")...)
@@ -1183,7 +1155,6 @@ func TestTheTakerOpensOnlyOnTheYes(t *testing.T) {
 	}
 }
 
-// TestTheClusterIsOpenOnlyWhereItServes guards that the application is let in on one cluster at most: never while it follows, is closed, or has handed over, and not before its own Serving is confirmed.
 func TestTheClusterIsOpenOnlyWhereItServes(t *testing.T) {
 	end := cluster.Position(0x100000)
 	k := leader(abc, end, flushed(end+10, "b", "c")...)

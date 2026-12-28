@@ -15,7 +15,6 @@ import (
 
 const cableSlot = "cable"
 
-// Release lets Postgres remove log before upTo and makes the cable's slot when it is missing or lost; the primary holds the log up to Config.Hold.
 func (p *Postgres) Release(ctx context.Context, upTo cluster.Position) error {
 	return wrap("release", p.release(ctx, upTo))
 }
@@ -38,7 +37,6 @@ func (p *Postgres) release(ctx context.Context, upTo cluster.Position) error {
 	return err
 }
 
-// SegmentSize is the log's segment size, a fact of the database system, read once for each data directory.
 func (p *Postgres) SegmentSize(ctx context.Context) (uint64, error) {
 	if size := p.segment.Load(); size != 0 {
 		return size, nil
@@ -51,7 +49,6 @@ func (p *Postgres) SegmentSize(ctx context.Context) (uint64, error) {
 	return l.segment, nil
 }
 
-// Flushed is how far the primary's log is on its disk.
 func (p *Postgres) Flushed(ctx context.Context) (cluster.Position, error) {
 	out, err := p.query(ctx, "SELECT pg_current_wal_flush_lsn();")
 	if err != nil {
@@ -60,7 +57,6 @@ func (p *Postgres) Flushed(ctx context.Context) (cluster.Position, error) {
 	return cluster.ParsePosition(strings.TrimSpace(out))
 }
 
-// LogBytes reads the log bytes [from, to) from the file of history number in pg_wal; the range lies inside one segment.
 func (p *Postgres) LogBytes(ctx context.Context, number cluster.Term, from, to cluster.Position) ([]byte, error) {
 	size, err := p.SegmentSize(ctx)
 	if err != nil {
@@ -82,7 +78,6 @@ func (p *Postgres) LogBytes(ctx context.Context, number cluster.Term, from, to c
 	return b, nil
 }
 
-// History reads the history file of history number as Postgres wrote it; a stub this agent wrote in its place is fs.ErrNotExist.
 func (p *Postgres) History(ctx context.Context, number cluster.Term) ([]byte, error) {
 	name := fmt.Sprintf("%08X.history", uint64(number))
 	b, err := os.ReadFile(p.path("pg_wal", name))

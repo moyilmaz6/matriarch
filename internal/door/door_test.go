@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// failingOnce is a listener whose first accept fails the way a full table of open files does.
 type failingOnce struct {
 	net.Listener
 	failed atomic.Bool
@@ -22,7 +21,6 @@ func (l *failingOnce) Accept() (net.Conn, error) {
 	return l.Listener.Accept()
 }
 
-// A connection storm must not end the door, which would stop the agent and cause a failover: a failed accept is tried again.
 func TestTheDoorSurvivesAFailedAccept(t *testing.T) {
 	echo, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

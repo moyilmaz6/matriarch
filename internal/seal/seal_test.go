@@ -26,7 +26,6 @@ func parse(t *testing.T, lines ...string) Keys {
 	return k
 }
 
-// TestOpen guards that an object or frame opens only under the name and offset it was sealed for, with a key the file holds, and that a rotated file still opens what the old key sealed.
 func TestOpen(t *testing.T) {
 	a, b := newKey(t), newKey(t)
 	old, rotated, other := parse(t, a), parse(t, b, a), parse(t, b)

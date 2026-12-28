@@ -13,7 +13,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/founding"
 )
 
-// want takes what the config asks now; a changed store or founding forgets the place.
 func (s *Single) want(w Wanted) {
 	was := s.wanted
 	if w.Store != was.Store || w.Founding.Kind != was.Founding.Kind || w.Founding.Until != was.Founding.Until {
@@ -23,7 +22,6 @@ func (s *Single) want(w Wanted) {
 	s.wanted = w
 }
 
-// placeKnown reports whether the place has been read first-hand since the last founding or restore work, when one may concern this disk; it starts a read off the round when it needs one.
 func (s *Single) placeKnown(ctx context.Context, log cluster.Log) bool {
 	if s.began(log) && (s.wanted.Founding.Kind == founding.None || founding.Done(s.place.state)) {
 		return true
@@ -67,7 +65,6 @@ func (s *Single) readPlace(ctx context.Context) {
 	}()
 }
 
-// forget drops the place read, so the next decision reads it again after what was done.
 func (s *Single) forget() {
 	s.place.read = false
 	s.place.asked++
@@ -81,17 +78,14 @@ func (s *Single) foundingKnowledge(log cluster.Log, state cluster.PostgresState)
 	}
 }
 
-// building is whether a move is not done yet: its disk holds the log of the cluster it is built from, maybe of the other mode, until its term start.
 func (s *Single) building() bool {
 	return s.wanted.Founding.Kind == founding.Moving && !founding.Done(s.place.state)
 }
 
-// rebuilds is a founding decision to fill an empty disk from a founded place, which one instance does as its restore.
 func rebuilds(d founding.Decision) bool {
 	return slices.ContainsFunc(d.Steps, func(s founding.Step) bool { _, ok := s.(founding.Rebuild); return ok })
 }
 
-// found carries out a founding decision off the round; the place is read again before the next one.
 func (s *Single) found(ctx context.Context, d founding.Decision) {
 	if !working(d.Steps) {
 		for _, step := range d.Steps {
@@ -191,7 +185,6 @@ func (s *Single) foundStep(ctx context.Context, step founding.Step) error {
 	return fmt.Errorf("one instance takes no founding step %T", step)
 }
 
-// claim mints the cluster's identity at random, like a disk's, and takes the empty place with it.
 func (s *Single) claim(ctx context.Context, id cluster.Identity) error {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -201,7 +194,6 @@ func (s *Single) claim(ctx context.Context, id cluster.Identity) error {
 	return s.places.Claim(ctx, id)
 }
 
-// fill has the cable fill the disk for a founding and checks that the stopped disk's log reaches the source's end; it returns the copy it filled from.
 func (s *Single) fill(ctx context.Context, f founding.Fill) (cluster.Copy, error) {
 	copy, err := s.cable.Fill(ctx, cluster.Fill{Place: f.Source.Place, Highest: f.Source.History.Term, Point: f.Point, Promote: true})
 	if err != nil {
@@ -210,7 +202,6 @@ func (s *Single) fill(ctx context.Context, f founding.Fill) (cluster.Copy, error
 	return copy, s.filledTo(ctx, f.Source, f.Point)
 }
 
-// ahead has the cable fill the empty disk from the source's newest copy, and starts it replaying the source's log as it is shipped; unfit names what the image lacks to upgrade it.
 func (s *Single) ahead(ctx context.Context, step founding.Ahead) (string, error) {
 	if !step.Filled {
 		if _, err := s.cable.Fill(ctx, cluster.Fill{Place: step.Source.Place}); err != nil {
@@ -220,7 +211,6 @@ func (s *Single) ahead(ctx context.Context, step founding.Ahead) (string, error)
 	return s.pg.Ahead(ctx, step.Source.Place, step.Source.History.Term)
 }
 
-// catchUp replays the held disk built ahead to its point and promotes it, and checks the stopped disk begins its history there.
 func (s *Single) catchUp(ctx context.Context, step founding.CatchUp) error {
 	if err := s.pg.CatchUp(ctx, step.Source.Place, step.Source.History.Term, step.Point); err != nil {
 		return err
@@ -232,7 +222,6 @@ func (s *Single) catchUp(ctx context.Context, step founding.CatchUp) error {
 	return founding.Reaches(filled, step.Source, step.Point, 0)
 }
 
-// filledTo checks that the stopped disk's log reaches the source's end.
 func (s *Single) filledTo(ctx context.Context, source cluster.Source, point cluster.Point) error {
 	filled, err := s.pg.ReadLog(ctx)
 	if err != nil {
@@ -253,7 +242,6 @@ func makesDisk(s founding.Step) bool {
 	return false
 }
 
-// source is the store as the restore of one instance fills from it: its own folder, to its end.
 func (s *Single) source() cluster.Source {
 	p := s.place.state
 	return cluster.Source{
@@ -262,7 +250,6 @@ func (s *Single) source() cluster.Source {
 	}
 }
 
-// restore fills the empty disk from the store to its end and promotes it onto the next history number; the next rounds check it against the store before it serves. It waits while the store cannot be reached or holds no copy, and is refused when it cannot reach the log the store holds.
 func (s *Single) restore(ctx context.Context, log cluster.Log) {
 	from := s.source()
 	switch {
@@ -309,7 +296,6 @@ func (s *Single) restoreAside(ctx context.Context, log cluster.Log, from cluster
 	})
 }
 
-// reaches checks a disk this instance did not begin, filled from the store, against the store: unfit says why its log is not on a newer history than the store's begun at the end of the store's last whole record; err is a disk that could not be read.
 func (s *Single) reaches(ctx context.Context, log cluster.Log) (unfit, err error) {
 	if !s.place.state.Reachable {
 		return errors.Join(errStoreUnread, cluster.ErrUnreachable), nil
@@ -324,7 +310,6 @@ func (s *Single) reaches(ctx context.Context, log cluster.Log) (unfit, err error
 
 var errStoreUnread = errors.New("a disk this instance did not begin waits to be checked against the store")
 
-// unfit keeps a disk that is not checked against the store from serving: it waits while the store cannot be read, and is discarded when it does not reach the store's end, so it is restored again, from a newer copy when it fell short.
 func (s *Single) unfit(ctx context.Context, err error) {
 	if errors.Is(err, cluster.ErrUnreachable) {
 		s.founding.waits = err.Error()

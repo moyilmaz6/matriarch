@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 )
 
-// Write puts from at path whole or leaves path as it was, and returns once the file and its directory entry are durable.
 func Write(path string, from io.Reader, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
@@ -34,7 +33,6 @@ func Write(path string, from io.Reader, perm os.FileMode) error {
 	return SyncDir(dir)
 }
 
-// SyncDir makes the entries of dir durable.
 func SyncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {

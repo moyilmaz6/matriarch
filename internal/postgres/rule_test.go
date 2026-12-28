@@ -8,7 +8,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// TestRuleRoundTrip exists because the commit rule is the safety core, and a drift between formatRule and parseRule would silently zero the rule the core reads back.
 func TestRuleRoundTrip(t *testing.T) {
 	for name, c := range map[string]struct {
 		members       []cluster.MemberID

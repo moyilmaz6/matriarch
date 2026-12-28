@@ -16,8 +16,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/report"
 )
 
-// A yes for one member must never erase, set aside or stop a disk that now holds another, and an erase needs the disk's own word that its member was let go.
-// A disk the membership never held is erased, with no yes, only while its agent answers as what the decision saw, no member held or removed, or does not answer.
 func TestHolds(t *testing.T) {
 	members, err := cluster.NewMembership("a", "b", "c", "old")
 	if err != nil {
@@ -96,7 +94,6 @@ func (k *deleteKube) DeleteClaim(_ context.Context, name, _ string) error {
 	return nil
 }
 
-// An erase decided for one claim must never delete another: a slot's pod may mount a newer claim than the one the yes or the rule was for.
 func TestAnEraseRefusesAnotherClaim(t *testing.T) {
 	mounting := func(claim string) kube.Pod {
 		return kube.Pod{Meta: kube.Meta{Name: "db-slot-2", UID: "p"}, Spec: kube.PodSpec{Volumes: []kube.Volume{{Name: "data", PersistentVolumeClaim: &kube.ClaimVolume{ClaimName: claim}}}}}
@@ -154,7 +151,6 @@ func (k *eventKube) CreateEvent(_ context.Context, e kube.Event) error {
 	return nil
 }
 
-// The loss report is the human's record of a bad day: it is said once, when written, never again after a restart, and its Until is the old cluster's last primary.
 func TestLossIsWrittenOnceWithTheOldClustersUntil(t *testing.T) {
 	ids, err := cluster.NewMembership("x", "y", "z")
 	if err != nil {
@@ -200,7 +196,6 @@ func TestLossIsWrittenOnceWithTheOldClustersUntil(t *testing.T) {
 	}
 }
 
-// A member that was silent for a moment and came back must not be replaced at its next moment of silence.
 func TestSilenceIsTimedFromItsLastStart(t *testing.T) {
 	c := newCluster(rendered.Config{}, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler))
 	c.seen.cfg.Timing.ReplaceAfter.Duration = time.Minute
@@ -219,7 +214,6 @@ func TestSilenceIsTimedFromItsLastStart(t *testing.T) {
 	}
 }
 
-// A key reported free is removed from the key file, so it must never be free while an agent may still seal with it.
 func TestNoKeyIsFreeWhileAnAgentMaySealWithIt(t *testing.T) {
 	answer := func(first string, with ...string) *cluster.StatusAnswer {
 		return &cluster.StatusAnswer{FirstKey: first, SealingWith: with}

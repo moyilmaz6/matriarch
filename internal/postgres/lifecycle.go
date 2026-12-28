@@ -49,7 +49,6 @@ func exitCode(err error) int {
 	return -1
 }
 
-// Start returns once the postmaster is launched and can be observed, not once it accepts connections, its log fetched from the folder Folder names; a disk with log of its own takes no history above its own from the store, unless it is a read replica's, which needs no decision of the cluster.
 func (p *Postgres) Start(ctx context.Context) error {
 	return wrap("start", p.held(ctx, func() error { return p.launchStandby(ctx) }))
 }
@@ -90,7 +89,6 @@ func (p *Postgres) launchStandby(ctx context.Context) error {
 	return err
 }
 
-// StartPrimary starts one instance's disk without a standby signal, so Postgres finishes its crash recovery and serves as the primary on its own history; it runs the config's settings a standby must match, as a fresh founding does, unless Postgres refused them at the last start.
 func (p *Postgres) StartPrimary(ctx context.Context) error {
 	return wrap("start as the primary", p.held(ctx, func() error { return p.launchPrimary(ctx) }))
 }
@@ -119,7 +117,6 @@ func (p *Postgres) launchPrimary(ctx context.Context) error {
 	return err
 }
 
-// primarySettings is the settings file a restart of one instance runs in place of the one Postgres last accepted: that one with each setting a standby must match at the config's value, so a restart lowers one the config lowered; empty runs the accepted one. Postgres's judgement makes it the accepted file once it runs; one it refused at start, failed with the last launch running it, is not run again until the config changes, and its reason is kept for the report. A disk with no settings file yet gets the config's at launch.
 func (p *Postgres) primarySettings(failed bool) (string, error) {
 	if _, err := p.putAcceptedBack(); err != nil {
 		return "", err
@@ -183,7 +180,6 @@ func (p *Postgres) launched(ctx context.Context, args []string) (bool, error) {
 	return true, err
 }
 
-// Exited is why Postgres exited the last time Start launched it and it was never seen running; empty otherwise.
 func (p *Postgres) Exited() string {
 	p.start.mu.Lock()
 	defer p.start.mu.Unlock()
@@ -204,7 +200,6 @@ func (p *Postgres) launch(ctx context.Context, fresh bool, signal, listen, run s
 	return p.spawn(ctx, args)
 }
 
-// ready readies the disk for a launch and returns the postmaster's arguments: the settings a standby must match are raised to the disk's own, unless it is fresh, where a primary on a fresh founding runs the config's. A run file is the settings file it runs in place of the accepted one. The disk is left holding a file for every number on its lineage, its log coming from s.
 func (p *Postgres) ready(ctx context.Context, fresh bool, signal, listen, run string, s source, settings ...string) ([]string, error) {
 	if p.cfg.TLS == "" {
 		return nil, errors.New("no certificate directory")
@@ -230,7 +225,6 @@ func (p *Postgres) ready(ctx context.Context, fresh bool, signal, listen, run st
 	return append(append(p.matriarchs(control), "-c", "listen_addresses="+listen), settings...), nil
 }
 
-// spawn runs the postmaster as this process's own child, its output appended to the log, and returns once it can be observed: its lock file names it, or it exited, which is errExited.
 func (p *Postgres) spawn(ctx context.Context, settings []string) error {
 	since := p.logSize()
 	out, err := os.OpenFile(p.logFile(), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -274,7 +268,6 @@ func (p *Postgres) startPrivately(ctx context.Context, fresh bool, signal string
 	return p.await(ctx, primary, since)
 }
 
-// await waits for Postgres to answer, as a primary when asked; a replay it paused while one is awaited is resumed, so Postgres stops on a setting the log raised instead of waiting.
 func (p *Postgres) await(ctx context.Context, primary bool, since int64) error {
 	for {
 		out, err := p.query(ctx, "SELECT CASE WHEN pg_is_in_recovery() THEN pg_get_wal_replay_pause_state() ELSE 'primary' END;")

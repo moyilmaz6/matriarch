@@ -6,7 +6,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// maxDecoded bounds what one frame may decompress to.
 const maxDecoded = 1 << 30
 
 var (
@@ -26,7 +25,6 @@ var (
 	})
 )
 
-// compress is the zstd frame every seal, history file, manifest and pack frame is stored as.
 func compress(plain []byte) []byte { return encoder().EncodeAll(plain, nil) }
 
 func decompress(frame []byte) ([]byte, error) { return decoder().DecodeAll(frame, nil) }

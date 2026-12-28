@@ -13,19 +13,16 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// ref is where a block or block list is stored: a frame of the pack this copy seals as number pack, or with pack -1 a frame the place already holds.
 type ref struct {
 	pack int
 	at   Location
 }
 
-// packed is one frame of the open pack: where it lies sealed and its zstd bytes.
 type packed struct {
 	at    Location
 	frame []byte
 }
 
-// packer packs zstd frames, each sealed at its offset with the copy's keys, into packs of about PackSize, named by the copy's started moment in sequence, and puts each once, a few at a time; every frame is stored once per copy. A put the place refuses stops the copy.
 type packer struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -48,7 +45,6 @@ func newPacker(ctx context.Context, cancel context.CancelCauseFunc, store *seal.
 	}
 }
 
-// add stores the bytes whose hash is hash as one frame, unless this copy stored them already.
 func (p *packer) add(hash [32]byte, plain []byte) ref {
 	p.mu.Lock()
 	r, ok := p.stored[hash]
@@ -74,7 +70,6 @@ func (p *packer) add(hash [32]byte, plain []byte) ref {
 	return r
 }
 
-// seal puts the open pack; it waits for a free upload while holding the packer, so reading never runs far ahead of the store.
 func (p *packer) seal() {
 	body, frames := p.pack, p.frames
 	pack := Pack{Copy: p.copy, Seq: uint32(len(p.sealed))}
@@ -92,7 +87,6 @@ func (p *packer) seal() {
 	})
 }
 
-// put files a pack if absent; a pack already there counts as filed when each of its frames opens to this pack's frame at the same place, and is ErrDiffers otherwise.
 func (p *packer) put(key string, body []byte, frames []packed) error {
 	err := p.store.PutRaw(p.ctx, key, body, s3.IfAbsent)
 	if !errors.Is(err, s3.ErrExists) {
@@ -119,7 +113,6 @@ func (p *packer) put(key string, body []byte, frames []packed) error {
 	return nil
 }
 
-// flush seals the open pack and waits until every sealed pack is in the place.
 func (p *packer) flush() error {
 	p.mu.Lock()
 	if len(p.pack) > 0 {
@@ -130,7 +123,6 @@ func (p *packer) flush() error {
 	return context.Cause(p.ctx)
 }
 
-// location is where r is stored, once its pack is sealed.
 func (p *packer) location(r ref) Location {
 	p.mu.Lock()
 	defer p.mu.Unlock()

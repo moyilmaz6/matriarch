@@ -31,7 +31,6 @@ func (r rounds) Round(ctx context.Context) error {
 }
 func (rounds) LastWord(context.Context) {}
 
-// A close that hangs holds up no round, and once its stop is called off it never says where a later stop ended.
 func TestACloseThatWasCalledOffNeverCounts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

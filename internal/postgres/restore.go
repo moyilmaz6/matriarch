@@ -16,12 +16,10 @@ import (
 
 var controlFile = filepath.Join("global", "pg_control")
 
-// Empty empties the data directory for a fill; it refuses one that holds a log.
 func (p *Postgres) Empty(ctx context.Context) error {
 	return wrap("empty", p.held(ctx, func() error { return p.emptyData(ctx) }))
 }
 
-// Placed makes a filled data directory a stopped standby that follows nothing, writing control, its control file, last.
 func (p *Postgres) Placed(ctx context.Context, control []byte) error {
 	return wrap("place a copy", p.held(ctx, func() error { return p.placed(ctx, control) }))
 }
@@ -39,7 +37,6 @@ func (p *Postgres) placed(ctx context.Context, control []byte) error {
 	return atomicfile.Write(p.path(controlFile), bytes.NewReader(control), 0o600)
 }
 
-// Replay recovers a placed copy privately with the log of place up to point, taking no history above highest, promotes it onto the next history number and stops it; with hold, the cable's slot is made first, at the copy's own start, so the disk keeps its log from before the fork until the cable has shipped it; where the log raises a setting a standby must match, it starts again with the raised value, Postgres's own refusal otherwise.
 func (p *Postgres) Replay(ctx context.Context, place string, highest cluster.Term, point cluster.Point, hold bool) error {
 	return wrap("replay from "+place, p.held(ctx, func() error {
 		if hold {
@@ -51,7 +48,6 @@ func (p *Postgres) Replay(ctx context.Context, place string, highest cluster.Ter
 	}))
 }
 
-// holdFrom starts a placed copy privately as a standby paused where its recovery first reaches a consistent state, makes the cable's slot there and stops it; the slot reserves the log from that position, which lies before any fork a replay of the copy promotes at.
 func (p *Postgres) holdFrom(ctx context.Context, place string, highest cluster.Term) error {
 	if p.cfg.FetchLog == "" {
 		return errors.New("no command to fetch log with")
@@ -101,7 +97,6 @@ func (p *Postgres) awaitPaused(ctx context.Context, since int64) error {
 	}
 }
 
-// untilMatching runs start again at each raise of a setting a standby must match that stopped it; any other failure is its own.
 func (p *Postgres) untilMatching(ctx context.Context, start func() error) error {
 	for {
 		before, err := p.control(ctx)
@@ -159,7 +154,6 @@ func (p *Postgres) replay(ctx context.Context, place string, highest cluster.Ter
 	return p.stop(ctx)
 }
 
-// targetTimeline names the highest history a recovery takes, since history numbers skip and Postgres looks for the latest only while they do not.
 func targetTimeline(highest cluster.Term) (string, error) {
 	if highest == 0 {
 		return "", errors.New("no history named to replay up to")
@@ -198,7 +192,6 @@ func (p *Postgres) ahead(ctx context.Context, place string, highest cluster.Term
 	return p.startPrivately(ctx, false, standbySignal, false, source{place: place, target: highest}, "-c", "restore_command="+fetch, "-c", target)
 }
 
-// CatchUp stops the disk built ahead, replays the log of place to point, taking no history above highest, promotes it onto the next history number and stops it.
 func (p *Postgres) CatchUp(ctx context.Context, place string, highest cluster.Term, point cluster.Point) error {
 	return wrap("catch up from "+place, p.held(ctx, func() error {
 		if err := p.stop(ctx); err != nil {
@@ -208,7 +201,6 @@ func (p *Postgres) CatchUp(ctx context.Context, place string, highest cluster.Te
 	}))
 }
 
-// StartForMembers starts the founder's database closed to the application, then listening, so the members follow it from its term start; one that listens already is left as it is.
 func (p *Postgres) StartForMembers(ctx context.Context) error {
 	return wrap("start for the members", p.held(ctx, func() error {
 		if up, err := p.running(ctx); err != nil {
@@ -239,7 +231,6 @@ func (p *Postgres) StartForMembers(ctx context.Context) error {
 	}))
 }
 
-// insufficientSettings is how Postgres stops a replay at a primary's raise of a setting a standby must match; it keeps the raised values in the control file first.
 const insufficientSettings = "recovery aborted because of insufficient parameter settings"
 
 func rose(before, after map[string]int64) bool {
@@ -251,13 +242,11 @@ func rose(before, after map[string]int64) bool {
 	return false
 }
 
-// initdbArgs make every data directory Matriarch creates, and the one an upgrade writes, alike.
 var initdbArgs = []string{
 	"--username=" + superuser, "--auth=trust", "--no-instructions",
 	"--encoding=UTF8", "--locale=C", "--locale-provider=builtin", "--builtin-locale=C.UTF-8",
 }
 
-// Create runs initdb on an empty data directory and starts it privately on history number 1.
 func (p *Postgres) Create(ctx context.Context) error {
 	return wrap("create", p.held(ctx, func() error { return p.create(ctx) }))
 }
@@ -272,7 +261,6 @@ func (p *Postgres) create(ctx context.Context) error {
 	return p.startPrivately(ctx, true, "", true, source{})
 }
 
-// PromotePrivately starts a surviving disk privately as a standby that follows nothing and promotes it onto the next history number.
 func (p *Postgres) PromotePrivately(ctx context.Context) error {
 	return wrap("promote privately", p.held(ctx, func() error { return p.promotePrivately(ctx) }))
 }
@@ -294,7 +282,6 @@ func (p *Postgres) promotePrivately(ctx context.Context) error {
 	return p.await(ctx, true, since)
 }
 
-// StartPrivately starts a founder's unpublished disk again on its own socket only, so an interrupted founding can write its term start; as the primary of a fresh founding it runs the config's settings, not its copy's.
 func (p *Postgres) StartPrivately(ctx context.Context) error {
 	return wrap("start privately", p.held(ctx, func() error {
 		if err := p.stop(ctx); err != nil {
@@ -304,7 +291,6 @@ func (p *Postgres) StartPrivately(ctx context.Context) error {
 	}))
 }
 
-// Discard stops Postgres and empties the data directory.
 func (p *Postgres) Discard(ctx context.Context) error {
 	return wrap("discard", p.held(ctx, func() error {
 		if err := p.stop(ctx); err != nil {
