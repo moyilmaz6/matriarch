@@ -1,49 +1,7 @@
 #!/usr/bin/env python3
-"""The Docker gate: real members, a real S3 server, and Matriarch doing everything from day one.
+"""The Docker gate, run from the repository root: python3 gate/gate.py [dayone SCENARIO...]
 
-Day one by the product: three empty members found the cluster through S3, start as standbys and vote. Everything is encrypted: each member
-has a certificate of the cluster's own authority (made by gate/issue, standing in for cert-manager) and the application's password in a file, laid down as Kubernetes lays
-down a Secret; the client is admin, in the database gate it creates, verify-full. All S3 holds is sealed with the run's key file, also laid
-down as a Secret: a stored byte flipped and an agent with another key are refused. Then, on that cluster:
-  password  the password changed in its file reaches Postgres by itself; the old one refused, writes go on with the new
-  kill      the primary killed while a client writes; a new one voted in, the old one back as a standby
-  cutoff    the primary cut off; it stops itself, a new one is voted in, the old one rewinds and returns
-  replace   a disk lost for good; a new member rebuilds from S3 and is admitted, the old one removed and erased on the cluster's yes
-  s3down    a shipped piece deleted inside an unfinished segment, so the shipped end stops at it; S3 stopped; writes go on, a lost member is
-            copied from a live one and admitted; shipping resumes when S3 returns and fills the deleted piece's log from the primary's disk
-  resize    3 to 5 members and back by changing the desired count, one change at a time
-  relay     the primary's Postgres stopped and started under its running agent; a primary is voted in, no receiver stays on a standby
-  rewind    the cut-off primary is rewound once; one rewound while its source is killed waits marked, never runs, and votes by the log it keeps
-  restore   restores from S3 into new clusters, to the end and to a moment; each its own identity, refusing an old member; a restore across a missing piece refused
-  recover   two of three members lost, a config with recover.lost and a new store copied in: the survivor founds a new cluster with two new members, which holds its rows
-  retire    the primary cut off with writes of its own, another voted in, the third member's disk removed: the old primary is not rewound until `take retire`, then it is
-  outside   four members, two standbys paused, a removal only the removed member receives, the primary removed: the removed member leads under a full majority, then steps down
-  follow    a second cluster, built ahead from the first cluster's folder to follow it, is refused before it claims while something cannot be
-            carried, then claims, asks for the first cluster's slot and is founded from it, its switch held by a large object; the first cluster's
-            schema frozen; a failover in the follower keeps following, one in the first cluster breaks it; the following ended by unfollow
-  switch    the second cluster takes the endpoint by itself under load once no large object holds the switch back: the cluster that hands over keeps
-            the application out and stops at the switch, its folder's "stopped here" marker written; the sequences and users are carried, nothing
-            confirmed is missing or doubled
-  switchkill  the first cluster's primary killed once its switch record is held, green opens on the new primary's yes; the first cluster stops at
-            the switch
-  switchopen  green's primary killed as soon as the record is confirmed, the new one opens; killed after it serves, a new one serves
-  replica   a read replica in an install of its own, naming the cluster's endpoint, fills from the store and replays its log from there, never
-            reaching the primary and outside the commit rule, and serves reads judged against the store; its certificate, which may only serve,
-            is refused for replication; with the store stopped it stops serving reads, and serves again once the store is back
-
-Nine runs, run from the repository root with the scenarios by name; each scenario runs on its own after day one:
-  python3 gate/gate.py dayone password kill cutoff replace s3down resize
-  python3 gate/gate.py dayone restore recover
-  python3 gate/gate.py dayone settings relay rewind retire outside
-  python3 gate/gate.py dayone follow
-  python3 gate/gate.py dayone switch
-  python3 gate/gate.py dayone switchkill
-  python3 gate/gate.py dayone switchopen
-  python3 gate/gate.py dayone replica
-  python3 gate/gate.py dayone single
-With no names it runs the first.
-Everything it creates in Docker is named mtr-gate-<run id>-* and labelled with its owner; it is removed at the end, also after a failure or Ctrl-C,
-and what a run that no longer exists left is removed at the start; runs may go side by side.
+Scenarios are in SCENARIOS; no names runs FIRST_RUN. Runs may go side by side; each removes what it created.
 """
 
 import base64
@@ -105,7 +63,6 @@ READSTORE = "/usr/local/bin/readstore"
 ISSUE = "/usr/local/bin/issue"
 PASSWORD_SECRET = "gate-password"
 ISSUER = "gate-issuer"
-# NAMESPACE is the namespace every certificate of the Docker gate names: its agents run outside Kubernetes, and only the endpoint tells their databases apart.
 NAMESPACE = "gate"
 SEGMENT = 16 << 20
 SEALED = len(b"MTR1") + 8 + 12 + 16
@@ -120,9 +77,6 @@ subnet = ""
 
 results = []
 everyone = []
-
-
-# ---------------------------------------------------------------- plumbing
 
 
 def say(text):
@@ -188,9 +142,6 @@ class Stopwatch:
         return f"{time.monotonic() - self.at:.1f}s"
 
 
-# ---------------------------------------------------------------- S3
-
-
 def s3_url():
     return "http://" + docker("port", S3, "7070/tcp").stdout.split()[0]
 
@@ -216,38 +167,32 @@ def readstore(cluster, name):
 
 
 def read_store(cluster, name):
-    """The plaintext of one object of the cluster's store, opened with the run's key by readstore in the client; None when it is absent or does not open."""
     p = in_container(CLIENT, readstore(cluster, name), check=False)
     return p.stdout if p.returncode == 0 else None
 
 
 def claims_of(cluster):
-    """Every founding claim in the cluster's store, each the identity it claims with."""
     code, body = s3("GET", f"{BUCKET}?list-type=2&prefix={cluster.prefix}/foundings/")
     keys = [c.split("</Key>")[0] for c in body.split("<Key>")[1:]] if code == 200 else []
     return [json.loads(b) for k in keys if (b := read_store(cluster, k[len(cluster.prefix) + 1:]))]
 
 
 def folder(cluster):
-    """The cluster's live folder in its store, its identity: of the folders the founding claims name, the one that holds its identity marker and no "stopped here" marker."""
     claimed = {c.get("Cluster", "") for c in claims_of(cluster)}
     live = [c for c in claimed if c and read_store(cluster, f"{c}/identity.json") and read_store(cluster, f"{c}/stopped.json") is None]
     return live[0] if len(live) == 1 else ""
 
 
 def folder_url(cluster):
-    """The cluster's folder as archive.restoreFrom names it."""
     return f"{cluster.place}/{folder(cluster)}"
 
 
 def place_doc(cluster, name):
-    """A marker in the cluster's folder."""
     body = read_store(cluster, f"{folder(cluster)}/{name}")
     return json.loads(body) if body is not None else None
 
 
 def s3_raw(key):
-    """An object's bytes as the store holds them."""
     p = subprocess.run(["curl", "-s", "-f", "--aws-sigv4", "aws:amz:us-east-1:s3", "--user", f"{ACCESS}:{SECRET}",
                         "-H", "x-amz-content-sha256: UNSIGNED-PAYLOAD", f"{s3_url()}/{key}"], capture_output=True, timeout=10)
     return p.stdout if p.returncode == 0 else None
@@ -264,7 +209,6 @@ def listed(cluster, prefix):
 
 
 def listed_sizes(cluster, prefix):
-    """The keys under prefix in the cluster's folder with the bytes each object holds, as one listing gives them."""
     code, body = s3("GET", f"{BUCKET}?list-type=2&prefix={cluster.prefix}/{folder(cluster)}/{prefix}")
     if code != 200:
         return []
@@ -273,8 +217,6 @@ def listed_sizes(cluster, prefix):
 
 
 def shipped_history(cluster):
-    """The newest history number with a piece in the store and where its shipped log ends, as one listing reads it: the end of the run that holds the
-    segment the newest copy that counts starts in, or of its first run, so a hole after that copy is where it ends."""
     numbers = {int(k.split("/")[-2], 16) for k in listed(cluster, "log/") if ".history-" not in k}
     term = max(numbers, default=0)
     runs = log_runs(cluster, term)
@@ -286,7 +228,6 @@ def shipped_history(cluster):
 
 
 def log_runs(cluster, number):
-    """The stretches of one history number's log the store holds without a hole, [from, to), first first."""
     runs = []
     for _, start, end in sorted(log_spans(cluster, number), key=lambda s: s[1]):
         if runs and start <= runs[-1][1]:
@@ -297,7 +238,6 @@ def log_runs(cluster, number):
 
 
 def newest_counting(cluster, number, runs):
-    """The manifest key of the newest copy of one history number whose log one run holds from its first segment's start to its end; None when none does."""
     copies = sorted((k for k in copy_keys(cluster) if copy_term(k) == number), key=lambda k: k.split("/")[-1].split("-")[4])
     held = [k for k in copies if any(r[0] <= copy_start(k) // SEGMENT * SEGMENT and copy_end(k) <= r[1] for r in runs)]
     return held[-1] if held else None
@@ -308,7 +248,6 @@ def shipped_end(cluster):
 
 
 def copy_keys(cluster):
-    """The manifest keys of the place's copies: copies/<started>/manifest-<T>-<START>-<END>-<taken>.zst, written last."""
     return [k for k in listed(cluster, "copies/") if k.split("/")[-1].startswith("manifest-")]
 
 
@@ -329,7 +268,6 @@ def full_copies(cluster):
 
 
 def log_keys(cluster, number):
-    """The file names of the pieces and seals of one history number, as <segment>-<from>.raw and <segment>.zst are kept, and its history file's."""
     return [k.split("/")[-1] for k in listed(cluster, f"log/{number:08X}/")]
 
 
@@ -338,8 +276,6 @@ def segment_number(name):
 
 
 def log_spans(cluster, number):
-    """The pieces and seals of one history number as one listing places them, (name, from, to): a seal holds its segment, and a piece runs from
-    where its name says over the log its size holds, the size less what sealing adds."""
     spans = []
     for key, size in listed_sizes(cluster, f"log/{number:08X}/"):
         name = key.split("/")[-1]
@@ -359,9 +295,6 @@ def wait_shipped(cluster, primary, why):
     if not target:
         return False
     return bool(wait_until(why, lambda: shipped_end(cluster) >= lsn(target), 30))
-
-
-# ---------------------------------------------------------------- members and clusters
 
 
 class Member:
@@ -394,7 +327,6 @@ class Cluster:
         self.write_config()
 
     def endpoint(self):
-        """The endpoint the cluster serves, which its certificates name as cert-manager's do."""
         return self.config.get("endpoint", self.name)
 
     def config_file(self):
@@ -422,7 +354,6 @@ def as_root(container, command, timeout=15):
 
 
 def issue(pki, holder, name, endpoint, dns=(), serves_only=False):
-    """gate/issue in the client, standing in for cert-manager: the authority of `pki` is made when missing; the certificate of one holder, bound to the gate's namespace and the endpoint as cert-manager's are, lands in its own directory."""
     out = f"{PKI}/{pki}/{holder}"
     flags = f" -dns {','.join(dns)}" if dns else ""
     flags += " -serves-only" if serves_only else ""
@@ -431,7 +362,6 @@ def issue(pki, holder, name, endpoint, dns=(), serves_only=False):
 
 
 def lay_down(m, holder="", pki=""):
-    """The member's certificate, of the cluster's authority unless another pki is named, the application's password, the archive's credentials and the key file, root:postgres 0440 in 0750 directories, as a mounted Secret is."""
     c = m.cluster
     src = issue(pki or c.authority, m.name, holder or f"slot-{m.number}", c.endpoint(), [m.name, c.name])
     lay_certificate(m, src, TLS_DIR)
@@ -444,7 +374,6 @@ def lay_down(m, holder="", pki=""):
 
 
 def lay_certificate(m, src, into):
-    """A certificate directory issued in the client, laid down in the member's container at into, root:postgres 0440 in a 0750 directory."""
     here = os.path.join(m.cluster.binaries, os.path.basename(into) + "-" + m.name)
     os.makedirs(here)
     docker("cp", f"{CLIENT}:{src}/.", here)
@@ -454,7 +383,6 @@ def lay_certificate(m, src, into):
 
 
 def write_password(m, password):
-    """Replaces the password file whole, so a reader never sees it half written."""
     as_root(m.name, f"umask 0227; printf %s {quote(password)} > {PASSWORD_FILE}.new && chown root:postgres {PASSWORD_FILE}.new && mv {PASSWORD_FILE}.new {PASSWORD_FILE}")
 
 
@@ -465,7 +393,6 @@ def controller_tls(cluster):
 
 
 def add_member(cluster):
-    """A new, empty member: its own container, run with an init that reaps a killed postmaster; its agent mints its identity."""
     m = Member(cluster)
     script = f"until [ -e {READY} ]; do sleep 0.2; done; echo $$ > {PIDFILE}; exec {agent_command(m)}"
     docker("create", "--init", *owned(), "--name", m.name, "--network", NETWORK, "--ip", m.ip, "--network-alias", cluster.name,
@@ -489,20 +416,17 @@ def member_file(member):
 
 
 def member_sql(member, sql, timeout=5, db="postgres"):
-    """Ask a member's own Postgres over its socket, the only way in for the superuser; None when it does not answer."""
     p = in_container(member.name, f"timeout {timeout} {BIN}/psql -h {DATA} -U postgres -d {db} -XAtq -c {quote(sql)}",
                      timeout=timeout + 5, check=False)
     return p.stdout.strip() if p.returncode == 0 else None
 
 
 def member_session(member):
-    """A psql of a member's own Postgres over its socket that reads its input from a pipe and ends at the end of it."""
     return subprocess.Popen(["docker", "exec", "-i", member.name, f"{BIN}/psql", "-h", DATA, "-U", "postgres", "-d", "postgres", "-XAtq"],
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
 
 
 def read_log(member):
-    """What the agent reads from the member's disk: end, cluster, term and membership."""
     p = in_container(member.name, f"{READLOG} -data {PGDATA}", check=False, timeout=30)
     try:
         return json.loads(p.stdout)
@@ -536,14 +460,12 @@ def rule_of(primary):
 
 
 def rule_shape(primary):
-    """The count and the names of the commit rule as Postgres holds it: `ANY n ("a", "b", ...)`."""
     text = rule_of(primary)
     count = re.match(r"ANY (\d+) \(", text)
     return (int(count.group(1)) if count else 0), set(re.findall(r'"([^"]+)"', text))
 
 
 def rule_holds(primary, members, outside=False):
-    """The rule lists every member of its membership, the primary's own name included when it is one; it asks one fewer than a majority of them, a full majority for an outside primary."""
     count, names = rule_shape(primary)
     return names == {m.identity for m in members} and count == len(members) // 2 + 1 - (0 if outside else 1)
 
@@ -569,12 +491,10 @@ def one_primary_followed(cluster):
 
 
 def founded_primary(cluster):
-    """One primary followed by the other members, looked for once the founding is published: until then a follower's founder runs out of recovery, followed by the members built ahead."""
     return one_primary_followed(cluster) if place_doc(cluster, "founded.json") else None
 
 
 def settled(primary, cluster):
-    """Nothing of the primary's is left to confirm: its last membership change is finished by a term start, and every other member holds that term start."""
     log = read_log(primary)
     if "termAt" not in log or lsn(log["changeAt"]):
         return False
@@ -587,7 +507,6 @@ def rows(member):
 
 
 def unanswered(member):
-    """Why a member gave no rows, asked once more: Postgres's own words, or its replay position and row count when it answers now."""
     q = "SELECT pg_last_wal_replay_lsn() || ' ' || (SELECT count(*) FROM gate_writes)"
     p = in_container(member.name, f"timeout 5 {BIN}/psql -h {DATA} -U postgres -d {DB} -XAtq -c {quote(q)}", timeout=10, check=False)
     return f"asked again: {p.stdout.strip()}" if p.returncode == 0 else f"asked again: {first_line(p.stderr)}"
@@ -609,7 +528,6 @@ def caught_up(member, primary):
 
 
 def take(cluster, kind, member, act, timeout=60, quiet=False):
-    """The cluster's yes for one taking-away, asked of the members the way the controller asks; asked again until it is given. An unfollow names the following's slot in place of a member."""
     who, name = (["-follower", member], member) if kind == "unfollow" else (["-member", member.identity], member.name)
 
     def ask():
@@ -620,7 +538,6 @@ def take(cluster, kind, member, act, timeout=60, quiet=False):
 
 
 def remove_for_good(cluster, member, why):
-    """Removed with the cluster's yes, then erased with its yes, and only then is the disk gone."""
     refused = not take(cluster, "erase", member, f"erase-{member.identity}", timeout=3, quiet=True)
     removed = take(cluster, "remove", member, f"remove-{member.identity}")
     erased = removed and take(cluster, "erase", member, f"erase-{member.identity}")
@@ -633,7 +550,6 @@ def remove_for_good(cluster, member, why):
 
 
 def admitted(cluster, new, primary, why):
-    """A new member follows the primary, the commit rule tightens to it, and its admission is in the primary's log."""
     started = time.monotonic()
     following = wait_until(f"{new.name} follows the primary", lambda: follows(new, primary), 90)
     followed_at = time.monotonic()
@@ -648,11 +564,7 @@ def admitted(cluster, new, primary, why):
     return bool(admission)
 
 
-# ---------------------------------------------------------------- the client
-
-
 def client_sql(cluster, sql, timeout=8, password=None, verbose=False, read=False, db=DB):
-    """One connection as admin through the cluster's name to a member's write door, or its read door, to the database db; the server is verified by name; verbose errors carry their SQLSTATE."""
     conn = (f"host={cluster.name} port={READ_DOOR if read else WRITE_DOOR} user={ADMIN} dbname={db} password={password or cluster.password} "
             f"sslmode=verify-full sslrootcert={cluster.ca} connect_timeout=2{'' if read else ' target_session_attrs=read-write'}")
     flags = ["-v", "VERBOSITY=verbose"] if verbose else []
@@ -662,8 +574,6 @@ def client_sql(cluster, sql, timeout=8, password=None, verbose=False, read=False
 
 
 class Writer(threading.Thread):
-    """Writes rows one at a time; a write is confirmed only when its commit returned success with no warning. With another cluster on the endpoint, a write the cluster refuses as closed is tried on the other, which it then keeps writing to."""
-
     def __init__(self, cluster):
         super().__init__(daemon=True)
         self.cluster = cluster
@@ -711,7 +621,6 @@ class Writer(threading.Thread):
 
 
 def hold_confirmed(cluster, writer, why):
-    """Every write confirmed so far is on every member, once each has replayed past the primary's position."""
     confirmed = set(writer.confirmed)
     primary = wait_until("one primary, followed by the others", lambda: one_primary_followed(cluster), 30)
     if not primary:
@@ -723,15 +632,11 @@ def hold_confirmed(cluster, writer, why):
                  "; ".join(bad) or f"{len(confirmed)} confirmed")
 
 
-# ---------------------------------------------------------------- encryption and strangers
-
-
 def in_client(argv, timeout):
     return docker("exec", CLIENT, *argv, timeout=timeout + 5, check=False)
 
 
 def psql_as(ca, host, user, sql="SELECT 1", password=None, ssl="verify-full", cert=None, replication=False, timeout=10, via=in_client):
-    """One connection from the client to one member by name; the server is verified against the authority's certificate in `ca` unless ssl is disable."""
     parts = [f"host={host}", "port=5432", f"user={user}", "dbname=postgres", "connect_timeout=3", f"sslmode={ssl}"]
     if ssl != "disable":
         parts.append(f"sslrootcert={ca}")
@@ -746,7 +651,6 @@ def psql_as(ca, host, user, sql="SELECT 1", password=None, ssl="verify-full", ce
 
 
 def peers_request(ca, host, certificate=None, via=in_client):
-    """One request to a member's peers port the way a member sends it; the status line that comes back, empty when none comes."""
     request = "'POST /v1/exchange HTTP/1.1\\r\\nHost: x\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\n{}'"
     if certificate:
         command = (f"(printf {request}; sleep 1) | timeout 8 openssl s_client -connect {host}:{PEERS_PORT} -quiet -CAfile {ca} "
@@ -766,11 +670,7 @@ def check_strangers(cluster, primary):
     common.check_strangers(check, psql, cluster.password, issue("stranger", "slot-9", "slot-9", cluster.endpoint()), issue(cluster.name, "probe", "slot-8", cluster.endpoint()))
 
 
-# ---------------------------------------------------------------- set-up and day one
-
-
 def remove_leftovers():
-    """What a run that no longer exists left in Docker: its containers, then its network."""
     containers = docker("ps", "-a", "--filter", f"label={common.OWNER}", "--format", f'{{{{.Names}}}}\t{{{{.Label "{common.OWNER}"}}}}').stdout
     left = [f[0] for f in (line.split("\t") for line in containers.splitlines()) if len(f) == 2 and common.gone(f[1])]
     if left:
@@ -782,7 +682,6 @@ def remove_leftovers():
 
 
 def create_network():
-    """The run's own network, on the first /24 of 10.231.0.0/16 no other network holds, tried in a random order so runs side by side seldom meet."""
     global subnet
     for n in random.sample(range(256), 256):
         p = docker("network", "create", *owned(), "--subnet", f"10.231.{n}.0/24", NETWORK, check=False)
@@ -795,7 +694,6 @@ def create_network():
 
 
 def find_bin():
-    """Postgres's programs are where the image's own pg_config says."""
     global BIN
     BIN = docker("run", "--rm", "--pull=never", "--entrypoint", "pg_config", IMAGE, "--bindir", timeout=60).stdout.strip()
     say(f"{IMAGE} keeps Postgres's programs in {BIN}")
@@ -820,7 +718,6 @@ def start_client(binaries):
 
 
 def day_one(binaries):
-    """Three empty members and a config that says new: one claims the place, founds privately and publishes; all rebuild from S3 and vote."""
     watch = Stopwatch()
     cluster = Cluster("db", binaries)
     docker("cp", cluster.config_file(), f"{CLIENT}:/tmp/{cluster.name}.json")
@@ -866,7 +763,6 @@ def day_one(binaries):
 
 
 def check_record_origin(cluster, primary):
-    """A database made from template0 lets PUBLIC write a record until Matriarch revokes it there; a record written from it in that moment changes nothing the agents read."""
     before = read_log(primary)
     made = client_sql(cluster, "CREATE DATABASE gate_zero TEMPLATE template0", db="postgres")
     wrote = client_sql(cluster, "SELECT pg_logical_emit_message(true, 'mtr/serving', '{\"Number\": 99}')", db="gate_zero")
@@ -886,7 +782,6 @@ def check_record_origin(cluster, primary):
 
 
 def check_sealed(cluster, primary):
-    """All the store holds is sealed with the run's key: a marker's bytes are not its plaintext, a segment whose stored bytes are altered is refused by fetch-log, and an agent with another key refuses the store."""
     raw = s3_raw(f"{BUCKET}/{cluster.prefix}/{folder(cluster)}/identity.json") or b""
     plain = read_store(cluster, f"{folder(cluster)}/identity.json") or ""
     check("dayone: the identity marker is stored sealed: its bytes are not its plaintext, which the key opens",
@@ -903,12 +798,10 @@ def check_sealed(cluster, primary):
 
 
 def finished_seals(cluster, term):
-    """The seals of the finished segments of one history number: log/<T>/<segment>.zst, the whole segment, written once and never changed."""
     return [k for k in log_keys(cluster, term) if ".history-" not in k and k.endswith(".zst")]
 
 
 def check_tamper(cluster, primary):
-    """A finished segment's seal with one byte flipped is refused by fetch-log; the seal is put back whatever happens."""
     member_sql(primary, "SELECT pg_switch_wal()")
     term = wait_until("a finished segment is sealed in the store", lambda: (t := shipped_history(cluster)[0]) and finished_seals(cluster, t) and t, 30)
     seal = finished_seals(cluster, term)[0] if term else ""
@@ -931,9 +824,6 @@ def check_tamper(cluster, primary):
           f"before exit {before.returncode}, altered {took}, after exit {after.returncode}: {first_line(after.stderr)}, put back {restored}")
 
 
-# ---------------------------------------------------------------- kill and cut off (step 2, unchanged)
-
-
 def failover(cluster, label, old, old_term, writer, lost_at):
     def new_primary():
         found = [m for m in primaries(cluster) if m is not old]
@@ -954,7 +844,6 @@ def failover(cluster, label, old, old_term, writer, lost_at):
 
 
 def scenario_password(cluster, writer):
-    """The password changed in its file on every member: the primary puts it into Postgres by itself, the old one is refused, writes go on."""
     old, new = cluster.password, secrets.token_urlsafe(18)
     changed = time.monotonic()
     for m in cluster.members:
@@ -974,7 +863,6 @@ def scenario_password(cluster, writer):
 
 
 def scenario_settings(cluster, writer):
-    """A setting Postgres reloads reaches every member; a value Postgres refuses is reported by every member, which keeps the last it accepted; one that needs a restart is reported by every member; a setting Matriarch runs on is refused at parse; the probe names a setting the image does not know; a lowered synchronous_commit is in the primary's answer."""
     def live():
         return [m for m in cluster.members if running(m)]
 
@@ -1046,7 +934,6 @@ def scenario_settings(cluster, writer):
 
 
 def rewind_mark(member):
-    """A rewind leaves backup_label.old behind; its time tells a rewind now from an earlier one."""
     return in_container(member.name, f"stat -c %Y {PGDATA}/backup_label.old 2>/dev/null || echo none").stdout.strip()
 
 
@@ -1069,8 +956,6 @@ def scenario_kill(cluster, writer):
 
 
 class Stranded(threading.Thread):
-    """One write through the cut-off primary's own socket; confirmed only on success with no warning."""
-
     def __init__(self, member, n):
         super().__init__(daemon=True)
         self.member, self.n = member, n
@@ -1135,17 +1020,12 @@ def scenario_cutoff(cluster, writer):
 
 
 def postgres_pid(member, title):
-    """The pid of the member's Postgres process whose title starts with title, such as startup or walreceiver."""
     out = in_container(member.name, f"for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '^postgres: {title}' && echo ${{p#/proc/}}; done",
                        check=False).stdout.split()
     return out[0] if out else ""
 
 
 def lost_history(cluster, writer):
-    """A term won and lost before anyone holds its log: a standby's replay is held, the primary killed, the winner killed before anything
-    reaches the standby, and the old primary voted in again past it. The lost term's primary rewinds on its return. The standby is then
-    handed the lost term's real history file, as Postgres keeps one fetched from a lost primary or the archive; its agent rewinds it the
-    ordinary way: the file becomes a stub, Postgres starts again and follows the primary."""
     primary, held = a_standby(cluster)
     winner = next(m for m in cluster.members if m not in (primary, held))
     startup = postgres_pid(held, "startup")
@@ -1192,8 +1072,6 @@ def lost_history(cluster, writer):
 
 
 def compare_end_of_log(member, primary):
-    """Postgres's end of the last record it replayed against the end of the log the code reads, with following stopped and Postgres stopped.
-    The agent is paused meanwhile and stops following the way it does; resumed, it starts Postgres as a standby again."""
     in_container(member.name, f"kill -STOP $(cat {PIDFILE})")
     in_container(member.name, f"printf \"primary_conninfo = ''\\n\" > {PGDATA}/matriarch-follow.conf && {BIN}/pg_ctl -D {PGDATA} reload >/dev/null")
     stopped = wait_until("the standby stops receiving", lambda: member_sql(member, "SELECT count(*) FROM pg_stat_wal_receiver") == "0", 15)
@@ -1208,9 +1086,6 @@ def compare_end_of_log(member, primary):
     in_container(member.name, f"kill -CONT $(cat {PIDFILE})")
     back = wait_until("the member follows again", lambda: follows(member, primary), 30)
     check("cutoff: its agent starts it again as a standby that follows the primary", bool(back))
-
-
-# ---------------------------------------------------------------- a disk lost and replaced
 
 
 def a_standby(cluster):
@@ -1244,13 +1119,7 @@ def one_primary_followed_or_any(cluster, *gone):
     return found[0] if found else None
 
 
-# ---------------------------------------------------------------- S3 down
-
-
 def hole_in_the_log(cluster, primary):
-    """One piece in the middle of an unfinished segment after the newest copy that counts, deleted from the store while the primary's disk still
-    holds its log: the shipped end stops at it. Its history number and the log it held, None when the store holds no such piece."""
-
     def pieces_after_copy():
         term = shipped_history(cluster)[0]
         runs = log_runs(cluster, term)
@@ -1314,9 +1183,6 @@ def scenario_s3down(cluster, writer):
          "a fresh one is ordered when log was let go or a hole follows the newest copy")
 
 
-# ---------------------------------------------------------------- 3 to 5 and back
-
-
 def scenario_resize(cluster, writer):
     cluster.set_members(5)
     say("the desired count is 5")
@@ -1342,11 +1208,7 @@ def scenario_resize(cluster, writer):
     hold_confirmed(cluster, writer, "resize back at 3")
 
 
-# ---------------------------------------------------------------- the primary's Postgres bounced
-
-
 def relays(cluster):
-    """The members whose receiver streams from a server that is itself in recovery, or from one that is no member."""
     found = []
     for m in cluster.members:
         if not running(m):
@@ -1383,11 +1245,7 @@ def scenario_relay(cluster, writer):
     hold_confirmed(cluster, writer, "relay")
 
 
-# ---------------------------------------------------------------- rewinds and the mark
-
-
 def watch_rewinds(member):
-    """pg_rewind in this member is wrapped: each real run is counted in REWINDS, and waits while the file HOLD exists; a dry run passes straight through."""
     real = f"{BIN}/pg_rewind"
     if in_container(member.name, f"test -e {real}.real", check=False).returncode == 0:
         return
@@ -1414,7 +1272,6 @@ def mark_appears(member, timeout):
 
 
 def peers_exchange(cluster, member, kind, body, identity=None):
-    """One message to a member's peers port as the controller sends it, addressed to an identity when one is given; the answer's body, None when none comes. Asked over HTTP/1.0, so an answer is never chunked."""
     payload = json.dumps({"cluster": cluster.name, "kind": kind, "body": body} | ({"identity": identity} if identity else {}))
     request = f"POST /v1/exchange HTTP/1.0\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\nConnection: close\r\n\r\n{payload}"
     tls = controller_tls(cluster)
@@ -1436,7 +1293,6 @@ def member_status(cluster, member):
 
 
 def says_yes_to_first(cluster, member, candidate):
-    """The question a candidate asks before it campaigns, in a term well past the member's own; True only when the member answers yes."""
     log = read_log(candidate)
     body = {"Candidate": candidate.identity, "Term": term_of(member) + 5, "History": {"Term": log.get("history", 0), "End": lsn(log.get("end") or "0/0")}}
     answer = peers_exchange(cluster, member, "ask_first", body)
@@ -1444,8 +1300,6 @@ def says_yes_to_first(cluster, member, candidate):
 
 
 def cut_off_with_tail(cluster, writer, old, label, first_id):
-    """The old primary ends its segment (pg_switch_wal, so the fork lies on a segment boundary) and is cut off; three writes through its own socket are never confirmed.
-    Returns the new primary, the stranded writes and the moment of the cut."""
     watch_rewinds(old)
     old_term = term_of(old)
     writer.hold()
@@ -1546,9 +1400,6 @@ def scenario_rewind(cluster, writer):
     writer.resume()
 
 
-# ---------------------------------------------------------------- retire and an outside primary
-
-
 def the_primary(cluster):
     found = primaries(cluster)
     return found[0] if len(found) == 1 else None
@@ -1559,7 +1410,6 @@ def status_answer(cluster, member):
 
 
 def scenario_retire(cluster, writer):
-    """The old primary holds writes of its own and a member's disk is gone, so the new primary cannot name a disk to rewind it from: it waits for the platform's word, `take retire`."""
     first = one_primary_followed(cluster)
     new, stranded = cut_off_with_tail(cluster, writer, first, "retire", STRANDED + 300)
     if not new:
@@ -1618,7 +1468,6 @@ def scenario_retire(cluster, writer):
 
 
 def scenario_outside(cluster, writer):
-    """Four members; two standbys paused; the removal of a third reaches only that member; the primary is gone. The removed member holds the newest log and leads under a full majority."""
     if len(cluster.members) != 3:
         check("outside: the scenario starts from three members", False, f"{len(cluster.members)} members")
         return
@@ -1688,9 +1537,6 @@ def scenario_outside(cluster, writer):
     on = {m: rows(m) for m in cluster.members}
     bad = [f"{m.name}: {missing(confirmed, on[m])}" for m in cluster.members if on[m] is None or not confirmed <= on[m]]
     check("outside: no row confirmed before the pause is missing on any member", not bad, "; ".join(bad) or f"{len(confirmed)} confirmed")
-
-
-# ---------------------------------------------------------------- restore and going back in time
 
 
 def server_moment(primary):
@@ -1783,7 +1629,6 @@ def scenario_restore(cluster, writer):
 
 
 def restore_across_a_hole(cluster):
-    """One shipped piece deleted between the newest copy and the last piece, with the first cluster's primary stopped so its cable cannot take a fresh copy past the hole: a restore to the end refuses rather than promote a short history."""
     primary = one_primary_followed(cluster)
     if not check("restore: the first cluster has one primary, followed, before the hole is made", bool(primary)):
         return
@@ -1831,14 +1676,10 @@ def refuse_across_a_hole(cluster):
           restores == 1 and reported, f"{restores} restores refused, reason reported {reported}")
 
 
-# ---------------------------------------------------------------- a majority of disks lost
-
-
 RECOVER_ROW = 3_000_000
 
 
 def scenario_recover(cluster, writer):
-    """Two of the cluster's three members are lost and the disk of the third is kept. A config copied in declares the two lost and restores from the old cluster's folder, the store kept: the survivor founds a new cluster in a new folder and two new members join it."""
     kept = one_primary_followed(cluster)
     if not kept:
         check("recover: one primary, followed, before the loss", False)
@@ -1912,14 +1753,10 @@ def scenario_recover(cluster, writer):
           f"followers {replicas}, members {members}, rule {rule}")
 
 
-# ---------------------------------------------------------------- a cluster that follows
-
-
 SECOND_DB = "gate_two"
 
 
 def second_database(cluster, label):
-    """A second database admin makes, with a sequence-fed table, so a following carries more than one."""
     made = [(r[0] or "already exists" in r[2], r[1], r[2]) for r in [client_sql(cluster, f"CREATE DATABASE {SECOND_DB}", db="postgres")]]
     made += [client_sql(cluster, sql, db=SECOND_DB) for sql in ("CREATE TABLE IF NOT EXISTS gate_two_seq (n bigserial PRIMARY KEY, v int)",
                                                                  "INSERT INTO gate_two_seq (v) SELECT g FROM generate_series(1, 5) g")]
@@ -1934,8 +1771,6 @@ FOLLOWINGS_LEFT = ("SELECT (SELECT count(*) FROM pg_publication WHERE pubname LI
 
 
 def scenario_follow(cluster, writer):
-    """A second cluster, green, is built ahead from the first cluster's folder to follow it with its authority, password and place, while the client writes to the first.
-    Refused before it claims while something cannot be carried; once it is gone it claims, asks for the slot and founds; the first cluster's schema frozen; green's failover keeps following, the first cluster's breaks it; unfollow ends it."""
     if not second_database(cluster, "follow"):
         return
     user, password = "gate_follow_user", secrets.token_urlsafe(12)
@@ -2039,11 +1874,7 @@ def scenario_follow(cluster, writer):
           f"create database {first_line(database[2]) if not database[0] else 'passed'}")
 
 
-# ---------------------------------------------------------------- the switch
-
-
 def hold_switch(cluster, green):
-    """Started before green's members are added: the large object that holds green's switch back, made once green's primary subscribed and before it applies."""
     return common.holding_switch(lambda: list(green.members), member_sql, member_session, lambda sql: client_sql(cluster, sql), wait_until)
 
 
@@ -2060,7 +1891,6 @@ def release_switch(cluster):
 
 
 def green_follows(cluster, label):
-    """Green, built ahead from the first cluster's folder to follow it with its authority, password and place, as in follow, its switch held back by a large object; it and its one primary, or None."""
     green = Cluster(f"green-{label}", cluster.binaries, archive={"restoreFrom": [folder_url(cluster)]})
     green.config.update({"endpoint": cluster.config.get("endpoint", cluster.name), "change": {"follows": cluster.name, "followsMembers": cluster.name}})
     green.write_config()
@@ -2077,7 +1907,6 @@ def green_follows(cluster, label):
 
 
 def reconfigure(cluster, **changes):
-    """The config changed on every running member; a change to None removes the key."""
     for key, value in changes.items():
         if value is None:
             cluster.config.pop(key, None)
@@ -2105,7 +1934,6 @@ def primary_rows(cluster):
 
 
 def counted_rows(cluster):
-    """The rows and the distinct rows on the cluster's primary."""
     primary = the_primary(cluster)
     return ((member_sql(primary, "SELECT count(*) || ' ' || count(DISTINCT n) FROM gate_writes", db=DB) if primary else None) or "0 -1").split()
 
@@ -2120,7 +1948,6 @@ def logged(member, line):
 
 
 def held_on(cluster, writer, label, why):
-    """With writes held, every confirmed row is on the cluster's primary exactly once."""
     writer.hold()
     confirmed = set(writer.confirmed)
     on, counted = primary_rows(cluster), counted_rows(cluster)
@@ -2130,7 +1957,6 @@ def held_on(cluster, writer, label, why):
 
 
 def stopped_here(cluster, label):
-    """The first cluster stops at the switch: its folder holds its "stopped here" marker, naming it."""
     member = next((m for m in cluster.members if read_log(m).get("cluster")), None)
     folder = read_log(member).get("cluster") if member else None
     marker = folder and wait_until(f"{cluster.name}'s folder holds its stopped here marker", lambda: read_store(cluster, f"{folder}/stopped.json"), 60)
@@ -2139,7 +1965,6 @@ def stopped_here(cluster, label):
 
 
 def switched_to(old, new, writer, label, since, user, password):
-    """The switch from old to new under load: new serves and old does not; old keeps admin and a role it made out; the role and the sequences of both databases are right on new; new's schema is not frozen."""
     up = wait_until(f"{new.name} serves and {old.name} does not", lambda: serves(new) and not serves(old), 90)
     check(f"{label}: {new.name} serves the endpoint, {old.name} does not", bool(up), f"after {time.monotonic() - since:.1f}s")
     if not up:
@@ -2167,7 +1992,6 @@ def switched_to(old, new, writer, label, since, user, password):
 
 
 def scenario_switch(cluster, writer):
-    """Green takes the endpoint by itself while the client writes, refused while a large object exists; the first cluster keeps admin out and stops at the switch; green takes over the sequences of both databases and the roles admin made."""
     if not second_database(cluster, "switch"):
         return
     made = [client_sql(cluster, sql) for sql in ("CREATE TABLE gate_seq (n bigserial PRIMARY KEY, v int)", "INSERT INTO gate_seq (v) SELECT g FROM generate_series(1, 5) g")]
@@ -2193,7 +2017,6 @@ def scenario_switch(cluster, writer):
 
 
 def scenario_switchkill(cluster, writer):
-    """The first cluster's primary killed once a majority holds the switch record, green's primary paused meanwhile: green opens on the new primary's yes, and the first cluster stops at the switch."""
     green, primary = green_follows(cluster, "switchkill")
     if not primary:
         return
@@ -2231,7 +2054,6 @@ def scenario_switchkill(cluster, writer):
 
 
 def scenario_switchopen(cluster, writer):
-    """(c) Green's primary killed as soon as the first cluster's record is confirmed: the new primary opens. (d) Green's primary killed after it serves: a new one serves and nothing is lost."""
     green, primary = green_follows(cluster, "switchopen")
     if not primary:
         return
@@ -2265,11 +2087,7 @@ def scenario_switchopen(cluster, writer):
     docker("start", g.name)
 
 
-# ---------------------------------------------------------------- a read replica in another region
-
-
 def add_replica(cluster):
-    """A read replica of the cluster's endpoint in an install of its own, as another region runs it: its own container and config, a certificate named replica-0 of the install's own authority, and its Postgres's certificate of the cluster's authority, which may only serve, as cert-manager gives it from the home issuer; the write name is never reached here."""
     install = PREFIX + "eu"
     endpoint = cluster.config.get("endpoint", cluster.name)
     config = {"name": install, "members": install, "archive": {"store": cluster.place, "key": "gate-key", "credentials": "gate-s3"},
@@ -2302,7 +2120,6 @@ def write_replica_config(replica, config):
 
 
 def replica_read(cluster, replica, sql):
-    """One connection as admin to the replica's own read door; None when it is not served."""
     conn = (f"host={replica.name} port={READ_DOOR} user={ADMIN} dbname={DB} password={cluster.password} "
             f"sslmode=verify-full sslrootcert={cluster.ca} connect_timeout=2")
     p = docker("exec", CLIENT, "timeout", "8", "psql", conn, "-XAtq", "-c", sql, timeout=13, check=False)
@@ -2352,17 +2169,12 @@ def scenario_replica(cluster, writer):
           f"{len(confirmed)} confirmed, missing {sorted(confirmed - (rows(replica) or set()))[:10]}, lag {status().get('Lag')} µs")
 
 
-# ---------------------------------------------------------------- one instance
-
-
 def standin_flush(member):
-    """How far Matriarch's stand-in told Postgres the log is held, as the one synchronous standby; None when it is not streaming as one."""
     out = member_sql(member, "SELECT flush_lsn FROM pg_stat_replication WHERE application_name = 'store' AND sync_state = 'sync'")
     return lsn(out) if out else None
 
 
 def held_by_store(one, member, label):
-    """The stand-in never reports a position the store does not hold: its flush, read first, is at most the shipped end read after it."""
     flushed = standin_flush(member)
     end = shipped_end(one)
     check(f"single: {label}: the stand-in reports no log the store does not hold", flushed is not None and flushed <= end,
@@ -2374,7 +2186,6 @@ def single_serves(one, member, why, timeout):
 
 
 def scenario_single(cluster, writer):
-    """One instance on a folder of its own: a commit gets its yes only once the store holds its log, it waits while S3 is down, the instance restarts on its disk, and with the disk gone it is restored from the store with every confirmed write."""
     one = Cluster("one", cluster.binaries, members=1)
     docker("cp", one.config_file(), f"{CLIENT}:/tmp/{one.name}.json")
     m = add_member(one)
@@ -2449,9 +2260,6 @@ def scenario_single(cluster, writer):
     check("single: writes are confirmed again after the restore", bool(resumed))
     held_by_store(one, new, "after the restore")
     w.stop.set()
-
-
-# ---------------------------------------------------------------- cleanup
 
 
 def agent_warnings():

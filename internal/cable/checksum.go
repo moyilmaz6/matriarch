@@ -25,7 +25,6 @@ var checksumBaseOffsets = [32]uint32{
 	0x9FBF8C76, 0x15CA20BE, 0xF2CA9FD3, 0x959BD756,
 }
 
-// checksumPage is Postgres's pg_checksum_page over a page of a little-endian disk.
 func checksumPage(page []byte, block uint32) uint16 {
 	sums := checksumBaseOffsets
 	mix := func(j int, v uint32) {
@@ -68,7 +67,6 @@ func allZero(b []byte) bool {
 	return true
 }
 
-// pageFails is why a page fails its check, empty when it passes or is not checked: all zeros, never initialized (pd_upper 0), or written at or after start.
 func pageFails(page []byte, block uint32, start cluster.Position) string {
 	if allZero(page) || binary.LittleEndian.Uint16(page[14:]) == 0 || pageLSN(page) >= start {
 		return ""
@@ -82,7 +80,6 @@ func pageFails(page []byte, block uint32, start cluster.Position) string {
 
 var relationFile = regexp.MustCompile(`^[0-9]+(_(fsm|vm|init))?(\.([0-9]+))?$`)
 
-// segmentOf is the segment number of a relation file Postgres checksums, false for any other file.
 func segmentOf(dir, name string) (uint64, bool) {
 	if dir != "global" && !databaseDir.MatchString(dir) {
 		return 0, false
@@ -98,7 +95,6 @@ func segmentOf(dir, name string) (uint64, bool) {
 	return n, err == nil
 }
 
-// blockOf is the block number Postgres gives the page at offset of a file of segment segno.
 func blockOf(segno uint64, offset int64) uint64 {
 	return segno*relationSegment + uint64(offset)/pageSize
 }

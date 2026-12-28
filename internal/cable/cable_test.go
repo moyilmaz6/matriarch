@@ -19,7 +19,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// TestFetchLogRefusesBeforeTheStore exists because a disk takes no history above its own from the store, and a bad name must never reach it.
 func TestFetchLogRefusesBeforeTheStore(t *testing.T) {
 	c := New(Config{}, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const noPlace = "not a place, so reaching the store is an error of another kind"
@@ -42,7 +41,6 @@ func TestFetchLogRefusesBeforeTheStore(t *testing.T) {
 	}
 }
 
-// TestFetchLogKeepsAStandbyOffAShortSegment guards that a standby never gets a segment whose pieces end before its history number begins: Postgres then stops at every start, and with every standby stopped no write is confirmed again.
 func TestFetchLogKeepsAStandbyOffAShortSegment(t *testing.T) {
 	server := s3test.NewServer()
 	defer server.Close()
@@ -93,7 +91,6 @@ var day0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func day(n int) cluster.Moment { return moment(day0.AddDate(0, 0, n)) }
 
-// sizes is the size of each object a test names, as the store lists it.
 var sizes = map[string]int64{}
 
 func pieceIn(number cluster.Term, from, to cluster.Position) string {
@@ -102,7 +99,6 @@ func pieceIn(number cluster.Term, from, to cluster.Position) string {
 	return pieceKey(p)
 }
 
-// logOf is history 1's log from from to to: a seal for each whole segment and a piece for each part of one.
 func logOf(from, to cluster.Position) []string {
 	var keys []string
 	for at := from; at < to; {
@@ -123,7 +119,6 @@ func (c testCopy) key() string {
 	return manifestKey(momentName(c.started), 1, c.start, c.end, c.started+1)
 }
 
-// listOf settles one listing of keys, each finished copy's manifest naming the packs of copies.
 func listOf(copies []testCopy, keys ...[]string) listing {
 	var objects []s3.Object
 	for _, key := range slices.Concat(keys...) {
@@ -147,7 +142,6 @@ func listOf(copies []testCopy, keys ...[]string) listing {
 	return l
 }
 
-// TestCounts exists because a fill trusts the listing alone, so a copy whose packs or log the place does not hold from its first segment must never count.
 func TestCounts(t *testing.T) {
 	pack := Pack{Copy: day(1)}
 	c := testCopy{started: day(1), start: seg + 0x100, end: seg + 0x2000, packs: []Pack{pack}}
@@ -168,7 +162,6 @@ func TestCounts(t *testing.T) {
 	}
 }
 
-// TestDeletes exists because a deletion cannot be undone: it must never take what the newest copy that counts or a copy still being taken needs, nor a marker or history file, and it must file what it deletes first.
 func TestDeletes(t *testing.T) {
 	oldPack, shared, newestPack, runningPack := Pack{Copy: day(1)}, Pack{Copy: day(1), Seq: 1}, Pack{Copy: day(20)}, Pack{Copy: day(25)}
 	old := testCopy{started: day(1), start: seg + 0x100, end: seg + 0x2000, packs: []Pack{oldPack, shared}}
@@ -217,7 +210,6 @@ func filed(key string, filings []string) bool {
 	return false
 }
 
-// TestAListingWithAHoleShipsOnlyToTheHole exists because the listing never says log is shipped, or a copy counts, when the store cannot serve that log.
 func TestAListingWithAHoleShipsOnlyToTheHole(t *testing.T) {
 	pack, across := Pack{Copy: day(1)}, Pack{Copy: day(2)}
 	newest := testCopy{started: day(1), start: seg + 0x100, end: seg + 0x2000, packs: []Pack{pack}}
@@ -244,7 +236,6 @@ func TestAListingWithAHoleShipsOnlyToTheHole(t *testing.T) {
 	}
 }
 
-// TestDeletionKeepsEveryLogAKeptCopyNeeds exists because a kept copy's log is never deleted.
 func TestDeletionKeepsEveryLogAKeptCopyNeeds(t *testing.T) {
 	const log1 = cluster.Position(1) << 32
 	pack := Pack{Copy: day(1)}

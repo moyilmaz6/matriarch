@@ -12,32 +12,26 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/s3"
 )
 
-// Store seals every object it puts and opens every object it gets, by its key relative to the store path; packs go raw, sealed frame by frame by the caller. A store seen from a folder takes and lists keys inside it, and seals them by their name in the store.
 type Store struct {
 	client *s3.Client
 	keys   func() (Keys, error)
 	folder string
 }
 
-// New takes keys as a function so the key file is read as it is at each use.
 func New(client *s3.Client, keys func() (Keys, error)) *Store {
 	return &Store{client: client, keys: keys}
 }
 
-// Once is the store making one attempt at each request.
 func (s *Store) Once() *Store { return &Store{client: s.client.Once(), keys: s.keys, folder: s.folder} }
 
-// With is the store sealing and opening with keys as given, not as the key file is at each use.
 func (s *Store) With(keys Keys) *Store {
 	return &Store{client: s.client, keys: func() (Keys, error) { return keys, nil }, folder: s.folder}
 }
 
-// In is the store seen from folder, a key prefix inside the store path.
 func (s *Store) In(folder string) *Store {
 	return &Store{client: s.client, keys: s.keys, folder: s.Name(folder)}
 }
 
-// Name is key as the store path names it, the name every seal is made with.
 func (s *Store) Name(key string) string {
 	if s.folder == "" {
 		return key
@@ -56,7 +50,6 @@ func (s *Store) Put(ctx context.Context, key string, plain []byte, cond s3.Condi
 	return s.client.Put(ctx, name, keys.Seal(name, plain), cond)
 }
 
-// Get is the plaintext of key and the key that sealed it; that key's id comes with ErrNotOurKey too.
 func (s *Store) Get(ctx context.Context, key string) ([]byte, KeyID, error) {
 	plain, id, _, err := s.get(ctx, s.Name(key))
 	return plain, id, err
@@ -72,7 +65,6 @@ func (s *Store) get(ctx context.Context, name string) ([]byte, KeyID, string, er
 	return plain, id, etag, err
 }
 
-// Open is the plaintext of an object read raw, with the keys as they are now.
 func (s *Store) Open(key string, sealed []byte) ([]byte, KeyID, error) {
 	return s.open(s.Name(key), sealed)
 }
@@ -89,12 +81,10 @@ func (s *Store) PutRaw(ctx context.Context, key string, body []byte, cond s3.Con
 	return s.client.Put(ctx, s.Name(key), body, cond)
 }
 
-// GetRaw is the body of key as the store holds it, not opened.
 func (s *Store) GetRaw(ctx context.Context, key string) (io.ReadCloser, error) {
 	return s.client.Get(ctx, s.Name(key))
 }
 
-// GetRange is length raw bytes of key from offset; fewer when the object ends before.
 func (s *Store) GetRange(ctx context.Context, key string, offset, length int64) ([]byte, error) {
 	return s.getRange(ctx, s.Name(key), offset, length)
 }
@@ -116,7 +106,6 @@ func readAll(key string, body io.ReadCloser, err error) ([]byte, error) {
 	return b, nil
 }
 
-// GetFrame is the plaintext of the frame of pack key at offset, length bytes sealed, and the key that sealed it.
 func (s *Store) GetFrame(ctx context.Context, key string, offset, length int64) ([]byte, KeyID, error) {
 	keys, err := s.keys()
 	if err != nil {
@@ -133,7 +122,6 @@ func (s *Store) GetFrame(ctx context.Context, key string, offset, length int64) 
 	return keys.OpenFrame(name, uint64(offset), sealed)
 }
 
-// List is every object under prefix, its key inside the folder.
 func (s *Store) List(ctx context.Context, prefix string) ([]s3.Object, error) {
 	objects, err := s.client.List(ctx, s.Name(prefix))
 	if err != nil || s.folder == "" {
@@ -145,7 +133,6 @@ func (s *Store) List(ctx context.Context, prefix string) ([]s3.Object, error) {
 	return objects, nil
 }
 
-// First is the first object under prefix whose key sorts after after, its key inside the folder.
 func (s *Store) First(ctx context.Context, prefix, after string) (s3.Object, error) {
 	o, err := s.client.First(ctx, s.Name(prefix), s.Name(after))
 	if err == nil && s.folder != "" {
@@ -154,14 +141,12 @@ func (s *Store) First(ctx context.Context, prefix, after string) (s3.Object, err
 	return o, err
 }
 
-// Now is the store's own time.
 func (s *Store) Now(ctx context.Context) (time.Time, error) { return s.client.Now(ctx) }
 
 func (s *Store) Delete(ctx context.Context, key string) error {
 	return s.client.Delete(ctx, s.Name(key))
 }
 
-// Reseal writes key again under the first key, only over the object it read; false when the first key sealed it already.
 func (s *Store) Reseal(ctx context.Context, key string) (bool, error) {
 	keys, err := s.keys()
 	if err != nil {
@@ -191,7 +176,6 @@ func (s *Store) Reseal(ctx context.Context, key string) (bool, error) {
 	return true, nil
 }
 
-// KeyOf is the key that sealed an object, or a pack's first frame, read from its head alone.
 func (s *Store) KeyOf(ctx context.Context, key string) (KeyID, error) {
 	keys, err := s.keys()
 	if err != nil {

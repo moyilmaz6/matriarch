@@ -23,7 +23,6 @@ func (p *Postgres) machine() settings.Machine {
 	return settings.Machine{Port: p.cfg.Port, Socket: p.cfg.Socket, TLS: p.cfg.TLS, Extensions: p.extensionPath(), Replication: p.cfg.Replication, Hold: p.cfg.Hold, Major: p.cfg.Major}
 }
 
-// matriarchs are Matriarch's own settings as the command line of every Postgres it starts, matched by the disk's control file.
 func (p *Postgres) matriarchs(control map[string]int64) []string {
 	var args []string
 	for _, s := range settings.Match(settings.Own(p.machine()), control) {
@@ -34,10 +33,9 @@ func (p *Postgres) matriarchs(control map[string]int64) []string {
 	return args
 }
 
-// controlNames are pg_controldata's names of the settings a standby must match, where they differ from Postgres's.
+// pg_controldata's names, where they differ from Postgres's.
 var controlNames = map[string]string{"max_prepared_transactions": "max_prepared_xacts", "max_locks_per_transaction": "max_locks_per_xact"}
 
-// control is the disk's own value of each setting a standby must match, from its control file.
 func (p *Postgres) control(ctx context.Context) (map[string]int64, error) {
 	fields, err := p.controlData(ctx)
 	if err != nil {
@@ -55,7 +53,6 @@ func (p *Postgres) control(ctx context.Context) (map[string]int64, error) {
 	return control, nil
 }
 
-// rendered is the settings file, the sized settings and yours as the config says now matched by the disk's control file, and the hash of yours.
 func (p *Postgres) rendered(control map[string]int64) (file, hash string, err error) {
 	if p.cfg.Settings == nil {
 		return "", settings.Hash(nil), nil
@@ -77,7 +74,6 @@ func render(all []settings.Setting) string {
 	return b.String()
 }
 
-// parsed is a settings file as render writes it.
 func parsed(file string) []settings.Setting {
 	var all []settings.Setting
 	for line := range strings.Lines(file) {
@@ -90,10 +86,8 @@ func parsed(file string) []settings.Setting {
 	return all
 }
 
-// acceptedFile keeps the settings file Postgres last accepted while a new one waits for its judgement, so one it never judged does not outlive a crash.
 const acceptedFile = "matriarch-settings.accepted"
 
-// matchSettings puts back the settings file Postgres last accepted in place of one it never judged, writes a new disk's first settings file from the config, and raises the settings a standby must match in the file Postgres last accepted to the disk's own; every other change is Postgres's to accept, while it runs.
 func (p *Postgres) matchSettings(control map[string]int64) error {
 	if _, err := p.putAcceptedBack(); err != nil {
 		return err
@@ -115,7 +109,6 @@ func (p *Postgres) matchSettings(control map[string]int64) error {
 	return nil
 }
 
-// accept writes file as the settings file Postgres accepts.
 func (p *Postgres) accept(file string) error {
 	if err := p.put(file, acceptedFile); err != nil {
 		return err
@@ -123,7 +116,6 @@ func (p *Postgres) accept(file string) error {
 	return p.put(file, settingsFile)
 }
 
-// putAcceptedBack puts the settings file Postgres last accepted back in place of another, and says whether it did.
 func (p *Postgres) putAcceptedBack() (bool, error) {
 	accepted, err := os.ReadFile(p.path(acceptedFile))
 	if os.IsNotExist(err) {
@@ -142,7 +134,6 @@ func (p *Postgres) putAcceptedBack() (bool, error) {
 	return true, p.put(string(accepted), settingsFile)
 }
 
-// putBackAtStart puts back the settings file Postgres last accepted when the agent starts, for a running Postgres too.
 func (p *Postgres) putBackAtStart(ctx context.Context) error {
 	back, err := p.putAcceptedBack()
 	if err != nil || !back {
@@ -156,7 +147,6 @@ func (p *Postgres) putBackAtStart(ctx context.Context) error {
 	return p.reload(ctx)
 }
 
-// kept is how the settings file stands: the hash of the settings Postgres last accepted, the file it accepted and the one it refused, with its reason, and the file a primary start ran that Postgres refused at start, with its reason.
 type kept struct {
 	mu                  sync.Mutex
 	applied, refusedWhy string
@@ -170,7 +160,6 @@ func (k *kept) state() (applied, refusedWhy string) {
 	return k.applied, cmp.Or(k.refusedWhy, k.atStartWhy)
 }
 
-// KeepSettings keeps a running Postgres's settings file as the config says until ctx ends: Postgres judges each new file, reloading what it can and leaving the rest for a restart, and a file it refuses is put back to the last it accepted.
 func (p *Postgres) KeepSettings(ctx context.Context) error {
 	if err := p.held(ctx, func() error { return p.putBackAtStart(ctx) }); err != nil && ctx.Err() == nil {
 		p.log.Warn("the settings file Postgres last accepted is not put back yet; it is at the next start", "err", err)
@@ -271,7 +260,6 @@ func (p *Postgres) reload(ctx context.Context) error {
 	return err
 }
 
-// putBack puts the settings file back as it was accepted, unless it is so already.
 func (p *Postgres) putBack(ctx context.Context, file string) error {
 	have, err := os.ReadFile(p.path(settingsFile))
 	if err == nil && string(have) == file {
@@ -283,16 +271,13 @@ func (p *Postgres) putBack(ctx context.Context, file string) error {
 	return p.reload(ctx)
 }
 
-// judgeSQL reads the settings files as Postgres would apply them, then which settings wait for a restart: reading them marks each setting whose new value waits for one.
 const judgeSQL = `SELECT coalesce(json_agg(json_build_object('name', name, 'error', error, 'line', sourceline)), '[]'::json) AS errors
   FROM pg_file_settings WHERE error IS NOT NULL \gset
 SELECT json_build_object('errors', :'errors'::json,
   'restart', coalesce((SELECT json_agg(name) FROM pg_settings WHERE pending_restart), '[]'::json));`
 
-// waitsForRestart is how Postgres names a setting taken out of the file that it can drop only at a restart.
 var waitsForRestart = regexp.MustCompile(`^parameter "([^"]+)" cannot be changed without restarting the server$`)
 
-// judge is Postgres's reason for refusing the settings files, empty when it accepts them; a setting that waits for a restart is no refusal.
 func (p *Postgres) judge(ctx context.Context) (string, error) {
 	out, err := p.query(ctx, judgeSQL)
 	if err != nil {

@@ -8,7 +8,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// store is how fresh the replay was against the store when it was last read off the round, while this instance did not stream; read is false while that is unknown, a reading begins at most once per PrimaryLost after the last began, and each stream seen starts a new era, so a reading begun before it is dropped and the next begins at once.
 type store struct {
 	mu        sync.Mutex
 	reading   bool
@@ -18,7 +17,6 @@ type store struct {
 	freshness cluster.Freshness
 }
 
-// Judge is how many microseconds this instance judges itself behind, -1 when it cannot tell, and whether it is within maxLag: a primary is never behind and never serves reads; a standby that streams is as far behind as Postgres says, and one that does not is as far behind the store's shipped end, along its own lineage, as the store's own time at the last reading says against its time of the first piece the replay lacked then.
 func (a *Agent) Judge(ctx context.Context, state cluster.PostgresState, lineage cluster.Lineage, maxLag time.Duration) (lag int64, fresh bool) {
 	switch {
 	case !state.Running:
@@ -63,7 +61,6 @@ func (a *Agent) readStore(ctx context.Context, era int, replayed cluster.Positio
 	}
 }
 
-// forgetStore drops the last reading, so a stream that breaks is judged on a reading taken after it.
 func (a *Agent) forgetStore() {
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()

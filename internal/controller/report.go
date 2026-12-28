@@ -33,10 +33,8 @@ const (
 	noReads        = "no standby serves reads, so the read name refuses every connection"
 )
 
-// shippedWithin is how long the store may lag the primary's log before the report says the primary does not ship it; the cable ships every second.
 const shippedWithin = time.Minute
 
-// diskSpan is how far back a disk's growth is measured, and diskEvery how often a sample is kept.
 const (
 	diskSpan  = 24 * time.Hour
 	diskEvery = 10 * time.Minute
@@ -47,7 +45,6 @@ type diskSample struct {
 	used uint64
 }
 
-// reporting is what the controller keeps between rounds for its report; staleAfter is two rounds' deadlines of the config read last.
 type reporting struct {
 	mu         sync.Mutex
 	latest     report.Report
@@ -140,12 +137,10 @@ func (c *Cluster) report(k housekeeping.Knowledge, change housekeeping.Change, d
 	return c.reports.latest
 }
 
-// settled is whether the round leaves nothing to do for the config: the controller asks nothing of the config's other clusters, the cluster is whole, its one change is to wait with nothing to do, nothing is checked or waited for, and no setting waits for a restart.
 func (c *Cluster) settled(k housekeeping.Knowledge, change housekeeping.Change, doing string, restart []string) bool {
 	return c.part.settles && k.Whole && change == housekeeping.Change(housekeeping.Wait{Why: housekeeping.Idle}) && doing == "" && len(restart) == 0
 }
 
-// resolved is every setting the config gives an instance of the major, Matriarch's as Matriarch sets them in its pod; one a standby must match that runs higher stays at that value: by the primary until a blue-green change, by a read replica as long as its primary runs it.
 func resolved(cfg config.Config, major int, runs map[string]string) []status.Setting {
 	tls := TLSDir
 	if cfg.Replicas() {
@@ -173,7 +168,6 @@ func resolved(cfg config.Config, major int, runs map[string]string) []status.Set
 	return all
 }
 
-// unread names the slots whose member has not read yet whether this cluster stopped here; empty when every one has.
 func unread(k housekeeping.Knowledge) string {
 	var slots []string
 	for i, s := range k.Slots {
@@ -187,7 +181,6 @@ func unread(k housekeeping.Knowledge) string {
 	return fmt.Sprintf("%s cannot lead until the store says whether this cluster was stopped", strings.Join(slots, " and "))
 }
 
-// waitsForRestart is every setting a member's or a read replica's Postgres says waits for a restart.
 func waitsForRestart(k housekeeping.Knowledge) []string {
 	var names []string
 	for _, s := range slices.Concat(k.Slots[:], k.ReplicaSlots[:]) {
@@ -199,7 +192,6 @@ func waitsForRestart(k housekeeping.Knowledge) []string {
 	return slices.Compact(names)
 }
 
-// replicaReport is a replica install's report: whole while as many read replicas as it is set to serve reads.
 func (c *Cluster) replicaReport(k housekeeping.Knowledge, change housekeeping.Change) report.Report {
 	now := time.Now()
 	doing, why := describe(change)
@@ -245,7 +237,6 @@ func (c *Cluster) replicaReport(k housekeeping.Knowledge, change housekeeping.Ch
 	return c.reports.latest
 }
 
-// replicasRun is, by name, the highest value the read replicas run of each setting a standby must match.
 func replicasRun(k housekeeping.Knowledge) map[string]string {
 	runs := map[string]string{}
 	for _, s := range k.ReplicaSlots {
@@ -260,7 +251,6 @@ func replicasRun(k housekeeping.Knowledge) map[string]string {
 	return runs
 }
 
-// checking is why no pod is made while the config's image is being checked.
 func (c *Cluster) checking() (string, bool) {
 	if c.seen.image.image == "" || c.seen.image.answer != nil {
 		return "", false
@@ -279,7 +269,6 @@ func notMatriarchs(k housekeeping.Knowledge) []string {
 	return []string{fmt.Sprintf("%s carries a name of this cluster's but is not Matriarch's. Rename or delete it.", strings.Join(k.Foreign, ", "))}
 }
 
-// password says why the admin password cannot be used; the application's Secret waits for it, and the members' pods mount it.
 func password(k housekeeping.Knowledge) []string {
 	if k.Shared.Password == "" {
 		return nil
@@ -287,7 +276,6 @@ func password(k housekeeping.Knowledge) []string {
 	return []string{fmt.Sprintf("The admin password cannot be used: %s. Put it in the Secret named in password, under the key %s.", k.Shared.Password, endpoint.KeyPassword)}
 }
 
-// question is the bad day's question, with the members whose Postgres exits at every start among those that may be gone.
 func question(day badDay) string {
 	q := day.question
 	if day.outcome.Verdict != founding.Ask {
@@ -308,7 +296,6 @@ func question(day badDay) string {
 	return ""
 }
 
-// describe says what the change does; a routine change leaves the answer alone, and a wait that has nothing to wait for is not one.
 func describe(change housekeeping.Change) (doing, why string) {
 	switch change := change.(type) {
 	case housekeeping.Wait:
@@ -375,7 +362,6 @@ func kept(disks []disk) []string {
 	return names
 }
 
-// seated lists the slots whose disk holds a removed member: it answers as one, or it is silent and its note is one.
 func seated(k housekeeping.Knowledge, v housekeeping.View) []string {
 	var slots []string
 	for i, s := range k.Slots {
@@ -390,7 +376,6 @@ func seated(k housekeeping.Knowledge, v housekeeping.View) []string {
 	return slots
 }
 
-// foreign is the disks of another cluster, which only a human sorts out; the cluster being recovered from is expected until it is set aside.
 func foreign(k housekeeping.Knowledge, own cluster.ClusterID) []string {
 	var asks []string
 	for i, s := range k.Slots {
@@ -401,7 +386,6 @@ func foreign(k housekeeping.Knowledge, own cluster.ClusterID) []string {
 	return asks
 }
 
-// unrepairable is the disks the primary cannot rewind while a member of the newest membership does not serve and is not retired.
 func unrepairable(k housekeeping.Knowledge, v housekeeping.View) []string {
 	primary := v.Primary
 	if primary == nil || len(primary.Status.CannotRewind) == 0 {
@@ -437,7 +421,6 @@ func filling(k housekeeping.Knowledge) []string {
 	return asks
 }
 
-// refusedSettings is each member and read replica whose Postgres refused the config's settings, with Postgres's reason; it keeps the settings it last accepted.
 func refusedSettings(k housekeeping.Knowledge) []string {
 	var asks []string
 	for _, slots := range [][]housekeeping.Slot{k.Slots[:], k.ReplicaSlots[:]} {
@@ -450,7 +433,6 @@ func refusedSettings(k housekeeping.Knowledge) []string {
 	return asks
 }
 
-// exiting is the members whose Postgres exits at every start, in Postgres's own words, and that no replacement answers: no other member runs on this version and settings.
 func exiting(k housekeeping.Knowledge, v housekeeping.View) []string {
 	var asks []string
 	for i, s := range k.Slots {
@@ -473,7 +455,6 @@ func stoppedRoll(k housekeeping.Knowledge, v housekeeping.View) []string {
 	return []string{fmt.Sprintf("The handover to %s in slot %d did not hold: %s leads. The rollout is stopped. Set the config back, or change it to try again.", member, slot, v.Primary.Status.Member)}
 }
 
-// unopened is an object in the store where the primary ships its log from that does not open: no log ships past it until a human acts.
 func unopened(primary *cluster.StatusAnswer) []string {
 	if primary == nil || primary.Unopened == "" {
 		return nil
@@ -481,7 +462,6 @@ func unopened(primary *cluster.StatusAnswer) []string {
 	return []string{fmt.Sprintf("The store holds %s where the log ships from, and it does not open with your keys, so no log ships past it. Hand in the key that sealed it, or delete it so the cable files that log again from the primary's disk.", primary.Unopened)}
 }
 
-// followedGone is the cluster this one follows being deleted while this one does not serve: it covers a taker deleted after the record was confirmed.
 func followedGone(k housekeeping.Knowledge, primary *cluster.StatusAnswer) []string {
 	if primary == nil || primary.Serves || !k.FollowsGone {
 		return nil
@@ -526,7 +506,6 @@ func names(ids []cluster.MemberID) string {
 	return strings.Join(parts, ", ")
 }
 
-// numbers reads the promises off the round; one it cannot read is left unknown.
 func (r *reporting) numbers(k housekeeping.Knowledge, primary *cluster.StatusAnswer, day badDay, now time.Time) report.Numbers {
 	var n report.Numbers
 	if k.Whole {
@@ -558,7 +537,6 @@ func (r *reporting) numbers(k housekeeping.Knowledge, primary *cluster.StatusAns
 	return n
 }
 
-// lag is the instance's own judgment of how far behind it is; a negative one could not be judged and is unknown.
 func lag(micros int64, now time.Time) report.Reading[time.Duration] {
 	if micros < 0 {
 		return report.Reading[time.Duration]{}
@@ -573,7 +551,6 @@ func provenAt(p cluster.Moment) time.Time {
 	return time.UnixMicro(int64(p))
 }
 
-// diskLeft is the shortest time before a disk, a member's or a read replica's, reaches cluster.DiskFull at the rate it has grown over the last day; a disk not growing has all the time there is.
 func (r *reporting) diskLeft(k housekeeping.Knowledge, now time.Time) report.Reading[time.Duration] {
 	heard := map[cluster.MemberID][]diskSample{}
 	left, any := time.Duration(math.MaxInt64), false
@@ -604,7 +581,6 @@ func (r *reporting) diskLeft(k housekeeping.Knowledge, now time.Time) report.Rea
 	return report.Reading[time.Duration]{Value: left, At: now}
 }
 
-// current is the latest report as it stands now: one older than two rounds' deadlines is no longer believed.
 func (c *Cluster) current(now time.Time, why string) report.Report {
 	c.reports.mu.Lock()
 	defer c.reports.mu.Unlock()
@@ -615,7 +591,6 @@ func (c *Cluster) say(ctx context.Context, event report.Event) {
 	tell(ctx, c.kube, c.owner, event, c.log)
 }
 
-// tell writes the event about the Postgres object owner.
 func tell(ctx context.Context, k Kubernetes, owner kube.ObjectRef, event report.Event, log *slog.Logger) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	e := kube.Event{
@@ -637,7 +612,6 @@ func tell(ctx context.Context, k Kubernetes, owner kube.ObjectRef, event report.
 	}
 }
 
-// keepLoss writes the loss report into the store once a recovery has founded the serving folder: only a recovery's claim records the members declared lost. It says the loss only when this call wrote it. Until is the last moment a primary of the old cluster was known, by this controller or by the claims; Since is when the source place last shipped, unknown for a surviving disk.
 func (c *Cluster) keepLoss(ctx context.Context, k housekeeping.Knowledge) error {
 	c.reports.mu.Lock()
 	kept := c.reports.lossKept
@@ -706,12 +680,10 @@ func (c *Cluster) keepLoss(ctx context.Context, k housekeeping.Knowledge) error 
 	return nil
 }
 
-// recovered is whether the folder was founded by a recovery, whose claim records the members declared lost.
 func recovered(place cluster.PlaceState) bool {
 	return len(place.Identity.Declared) > 0 && place.Identity.FromCluster != "" && founding.Done(place)
 }
 
-// cut is where the founder's log forks into the founding term: the history number it left and where it left it; zero when the founder is not heard.
 func cut(k housekeeping.Knowledge, state cluster.PlaceState) cluster.History {
 	for _, s := range k.Slots {
 		if s.Standing == nil || s.Standing.Status.Member != state.Identity.Founder {
@@ -725,7 +697,6 @@ func cut(k housekeeping.Knowledge, state cluster.PlaceState) cluster.History {
 	return cluster.History{}
 }
 
-// setAside lists each kept claim with who cut it off or why it was set aside, as the claim says.
 func setAside(claims []kube.Claim) []string {
 	var lines []string
 	for _, claim := range claims {

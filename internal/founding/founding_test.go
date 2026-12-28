@@ -82,7 +82,6 @@ func claimed(founder cluster.MemberID, from string) cluster.PlaceState {
 	return p
 }
 
-// TestFounderChoice guards that exactly one member founds, and only from the disks the design allows.
 func TestFounderChoice(t *testing.T) {
 	recovering := func(self cluster.MemberID, log cluster.Log, sources []cluster.Source, peers ...cluster.Status) founding.Knowledge {
 		k := knowledge(self, founding.Recovering, peers...)
@@ -127,7 +126,6 @@ func TestFounderChoice(t *testing.T) {
 	}
 }
 
-// TestClaimGrants guards that hearsay only starts a founding and the marker on the place decides who acts.
 func TestClaimGrants(t *testing.T) {
 	other := knowledge("a", founding.DayOne, empty("b"), empty("c"))
 	other.Place = claimed("b", "")
@@ -171,7 +169,6 @@ func founder(log cluster.Log, running bool, copy cluster.Copy) founding.Knowledg
 	return k
 }
 
-// TestResume guards that a founding interrupted at any point resumes without founding twice or publishing a broken seed.
 func TestResume(t *testing.T) {
 	if got := steps(t, founder(created(), true, cluster.Copy{})); !reflect.DeepEqual(got, []founding.Step{founding.Discard{}, founding.Create{}}) {
 		t.Errorf("nothing shipped: %#v", got)
@@ -204,7 +201,6 @@ func writeOf(t *testing.T, got []founding.Step) cluster.TermStart {
 	return w.Record
 }
 
-// TestAccessBeforeTermStart guards that day one, a restore, a recovery and a resumed founding all make access right before the term start is written.
 func TestAccessBeforeTermStart(t *testing.T) {
 	restoring := founder(created(), true, copy1)
 	restoring.Intent.Kind = founding.Restoring
@@ -234,7 +230,6 @@ func TestAccessBeforeTermStart(t *testing.T) {
 	}
 }
 
-// TestFounderOrder guards the order that makes the seed fillable: the first copy in the place before the term start, published last, the term equal to the history number.
 func TestFounderOrder(t *testing.T) {
 	if got := steps(t, founder(cluster.Log{}, false, cluster.Copy{})); !reflect.DeepEqual(got, []founding.Step{founding.Create{}}) {
 		t.Fatalf("first round: %#v", got)
@@ -269,7 +264,6 @@ func TestFounderOrder(t *testing.T) {
 	}
 }
 
-// TestDone guards that a place is founded for good once its own founded marker is written, whatever the store holds later.
 func TestDone(t *testing.T) {
 	founded := claimed("a", "")
 	founded.Founded = cluster.Founded{Cluster: "new", Term: 1, At: 0x2180, Copy: "base"}
@@ -286,7 +280,6 @@ func TestDone(t *testing.T) {
 	}
 }
 
-// TestEmptyDiskRebuilds guards that an empty disk rebuilds from the founding only while no primary is heard.
 func TestEmptyDiskRebuilds(t *testing.T) {
 	k := knowledge("b", founding.DayOne)
 	k.Place = claimed("a", "")
@@ -301,7 +294,6 @@ func TestEmptyDiskRebuilds(t *testing.T) {
 	}
 }
 
-// TestChoose guards that a founding starts from the highest term, and going back in time never reads a later copy.
 func TestChoose(t *testing.T) {
 	far, newer := place("s3://far", 7, 900), place("s3://newer", 8, 10)
 	if got, _ := founding.Choose([]cluster.Source{far, newer}, 0); got.Place != "s3://newer" {
@@ -313,7 +305,6 @@ func TestChoose(t *testing.T) {
 	}
 }
 
-// TestRecover guards that recovery after a bad day never proceeds without the human's one fact.
 func TestRecover(t *testing.T) {
 	b := founding.BadDay{
 		Membership: members("a", "b", "c"),
@@ -333,7 +324,6 @@ func TestRecover(t *testing.T) {
 	}
 }
 
-// TestRecoverAsksWhileAMissingMemberIsUndeclared guards that a recovery never drops a disk nobody declared: a silent member may hold writes the source lacks.
 func TestRecoverAsksWhileAMissingMemberIsUndeclared(t *testing.T) {
 	b := founding.BadDay{
 		Membership: members("a", "b", "c", "d", "e"),
@@ -350,7 +340,6 @@ func TestRecoverAsksWhileAMissingMemberIsUndeclared(t *testing.T) {
 	}
 }
 
-// TestShortRestoreWaitsForANewerCopy guards that a restore short of the source's end is not downloaded and restored again every round, and is tried again on a newer full copy.
 func TestShortRestoreWaitsForANewerCopy(t *testing.T) {
 	k := founder(cluster.Log{End: 0x9000, Lineage: cluster.Lineage{{Number: 7}, {Number: 8, At: 0x7000}}}, false, cluster.Copy{})
 	k.Intent.Kind = founding.Restoring
@@ -365,7 +354,6 @@ func TestShortRestoreWaitsForANewerCopy(t *testing.T) {
 	}
 }
 
-// TestFounderTakesTheLowestEmptyDisks guards that more empty disks than needed never stall a founding, and a disk that cannot be read is never taken for an empty one.
 func TestFounderTakesTheLowestEmptyDisks(t *testing.T) {
 	claimOf := func(k founding.Knowledge) cluster.Identity {
 		t.Helper()
@@ -390,7 +378,6 @@ func TestFounderTakesTheLowestEmptyDisks(t *testing.T) {
 	}
 }
 
-// TestQuestionSaysGoneSilentAndUnreadable guards that the one question tells the human which missing member is which.
 func TestQuestionSaysGoneSilentAndUnreadable(t *testing.T) {
 	q := founding.Question{
 		Gone: []cluster.MemberID{"a"}, Silent: []cluster.MemberID{"b", "d"}, Unreadable: []cluster.MemberID{"c"},
@@ -403,7 +390,6 @@ func TestQuestionSaysGoneSilentAndUnreadable(t *testing.T) {
 	}
 }
 
-// TestRecoverCountsServing guards that a disk that answers but cannot be read neither holds back the question nor refuses the declaration.
 func TestRecoverCountsServing(t *testing.T) {
 	b := founding.BadDay{Membership: members("a", "b", "c"), Sources: []cluster.Source{place("s3://old", 7, 50)}}
 	if o := founding.Recover(b); o.Verdict != founding.Ask {
@@ -423,7 +409,6 @@ func TestRecoverCountsServing(t *testing.T) {
 	}
 }
 
-// TestASurvivorFoundsOnlyWithItsEmptyDisks guards that a declaration never takes a serving primary out of its work before the platform has added the empty disks.
 func TestASurvivorFoundsOnlyWithItsEmptyDisks(t *testing.T) {
 	k := knowledge("b", founding.Recovering, empty("d"))
 	k.Log, k.Sources = oldLog(7, 100), []cluster.Source{disk("b", 7, 100)}
@@ -436,7 +421,6 @@ func TestASurvivorFoundsOnlyWithItsEmptyDisks(t *testing.T) {
 	only[founding.Claim](t, steps(t, k))
 }
 
-// TestAFollowerIsFoundedFromTheSlotOfTheClusterThatServes guards the seam: the founder's disk ends exactly at the slot it was given, in the term it was given, and nothing is filled or subscribed on any other answer.
 func TestAFollowerIsFoundedFromTheSlotOfTheClusterThatServes(t *testing.T) {
 	const old cluster.ClusterID = "0123456789abcdef0123456789abcdef"
 	slot := cluster.FollowAnswer{From: "x", Cluster: old, Term: 7, Address: "10.0.0.9", Slot: "mtr_green_a", At: 0x5000}
@@ -552,7 +536,6 @@ func refusal(got []founding.Step) string {
 	return ""
 }
 
-// TestReaches exists because Postgres promotes silently when a piece is missing, so a disk filled short of its source must never found a cluster.
 func TestReaches(t *testing.T) {
 	s := cluster.Source{Place: "s3://old", Cluster: "old", History: cluster.History{Term: 7, End: 0x9000}, Last: 0x8000}
 	for name, c := range map[string]struct {
@@ -575,7 +558,6 @@ func TestReaches(t *testing.T) {
 	}
 }
 
-// TestPublishNeedsAWholeSeed exists because a founding published over a gap after its copy's start leaves a place no member can fill from.
 func TestPublishNeedsAWholeSeed(t *testing.T) {
 	holed := func(log cluster.Log, gap cluster.Gap) founding.Knowledge {
 		k := founder(log, true, cluster.Copy{})

@@ -9,19 +9,16 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// StopPlace reads and writes a folder's "stopped here" marker, and what the folder holds.
 type StopPlace interface {
 	Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error)
 	Holds(ctx context.Context, id cluster.ClusterID) (cluster.Holds, error)
 	Stop(ctx context.Context, s cluster.Stopped) error
 }
 
-// StopLog reads where the last whole record of a history that ends at or before until starts and ends, from the disk's own log.
 type StopLog interface {
 	LastRecord(ctx context.Context, number cluster.Term, until cluster.Position) (start, end cluster.Position, err error)
 }
 
-// Stopping is a cluster's stop as its agent knows it: once its own folder holds its "stopped here" marker, read or written by this agent, the cluster never lets the application in again, whatever the config says. One read or write runs at a time, off the round.
 type Stopping struct {
 	body  *Agent
 	place StopPlace
@@ -34,7 +31,6 @@ type Stopping struct {
 	closing *closing
 }
 
-// closing is one close of the cluster to the application for its stop; at is where the log ended once it is done.
 type closing struct {
 	cancel context.CancelFunc
 	done   bool
@@ -45,7 +41,6 @@ func NewStopping(body *Agent, place StopPlace, log StopLog, wait time.Duration) 
 	return &Stopping{body: body, place: place, log: log, wait: wait}
 }
 
-// Stopped is whether the folder of cluster id holds its marker, and whether that is known: the marker is read once for each cluster this agent runs, and this agent's own write is known at once.
 func (s *Stopping) Stopped(ctx context.Context, id cluster.ClusterID) (stopped, known bool) {
 	switch {
 	case id == "":
@@ -68,7 +63,6 @@ func (s *Stopping) Stopped(ctx context.Context, id cluster.ClusterID) (stopped, 
 	return false, false
 }
 
-// Close is where the log ended once the cluster was closed to the application for its stop, and whether it was: do closes it once, off the round, and again next round when it fails.
 func (s *Stopping) Close(ctx context.Context, do func(context.Context) (cluster.Position, error)) (at cluster.Position, closed bool) {
 	if s.closing != nil {
 		return s.closing.at, s.closing.done
@@ -99,7 +93,6 @@ func (s *Stopping) Close(ctx context.Context, do func(context.Context) (cluster.
 	return 0, false
 }
 
-// CallOff forgets the close, one still running too: the next stop closes the cluster again and never counts what this one did.
 func (s *Stopping) CallOff() {
 	if s.closing != nil {
 		s.closing.cancel()
@@ -107,7 +100,6 @@ func (s *Stopping) CallOff() {
 	}
 }
 
-// Here writes the marker of cluster id's folder once the store holds its log through through, what names: every write that got its yes is in the folder by then. The marker names the last whole record the store holds of that history, as the disk's own log says where it starts and ends, and handedTo, the cluster a switch handed the endpoint to, empty for every other stop. Whether the folder holds the marker is read again if the stop is called off after this.
 func (s *Stopping) Here(ctx context.Context, id cluster.ClusterID, through cluster.History, handedTo cluster.ClusterID, what string) {
 	if s.stopped == id || s.on {
 		return
@@ -137,7 +129,6 @@ func (s *Stopping) Here(ctx context.Context, id cluster.ClusterID, through clust
 	}, "stop here")
 }
 
-// run does one read or write of the marker off the round, and delivers its outcome to the round.
 func (s *Stopping) run(ctx context.Context, do func(context.Context) (bool, error), done func(bool), what string) {
 	if s.on {
 		return

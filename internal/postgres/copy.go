@@ -23,7 +23,6 @@ var sourceLost = []string{
 	"source server must not be in recovery mode",
 }
 
-// Settle stops Postgres and finishes its crash recovery.
 func (p *Postgres) Settle(ctx context.Context) error {
 	return wrap("settle", p.held(ctx, func() error {
 		if err := p.stop(ctx); err != nil {
@@ -33,7 +32,6 @@ func (p *Postgres) Settle(ctx context.Context) error {
 	}))
 }
 
-// Rewind never starts Postgres and leaves no log file the primary's lineage gives to another number; a lost source, or a context that ended, is a plain error, and anything else pg_rewind refuses is cluster.ErrCannotRewind. Afterwards the member follows nothing until Follow.
 func (p *Postgres) Rewind(ctx context.Context, from cluster.Upstream, primary cluster.Lineage) error {
 	if err := p.held(ctx, func() error { return p.rewind(ctx, from, primary) }); err != nil {
 		return fmt.Errorf("rewind from %s: %w", from.Member, err)
@@ -55,7 +53,6 @@ func (p *Postgres) rewind(ctx context.Context, from cluster.Upstream, primary cl
 	return p.keepLineage(l.segment, primary)
 }
 
-// DryRewind runs pg_rewind without changing the disk, and fails as Rewind does.
 func (p *Postgres) DryRewind(ctx context.Context, from cluster.Upstream) error {
 	if err := p.pgRewind(ctx, from, "--dry-run"); err != nil {
 		return fmt.Errorf("dry rewind from %s: %w", from.Member, err)
@@ -75,7 +72,6 @@ func (p *Postgres) pgRewind(ctx context.Context, from cluster.Upstream, extra ..
 	return nil
 }
 
-// Clone fills a data directory that has no control file yet; afterwards the member follows nothing until Follow. Its log stream carries no member name, so the commit rule never counts a copy in progress.
 func (p *Postgres) Clone(ctx context.Context, from cluster.Upstream) error {
 	if err := p.held(ctx, func() error { return p.clone(ctx, from) }); err != nil {
 		return fmt.Errorf("clone from %s: %w", from.Member, err)

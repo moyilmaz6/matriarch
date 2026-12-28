@@ -1,4 +1,4 @@
-// Package peers carries messages between members, and from the controller to them, over mutual TLS.
+// Package peers carries messages between members over mutual TLS.
 package peers
 
 import (
@@ -13,7 +13,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Config names the cluster every exchange must be addressed to, the port every member listens on, and the name that lists every member, used only to refresh addresses. TLS is mutual and required: both sides present a certificate from the cluster's authority, else the exchange is refused.
 type Config struct {
 	Name    string
 	Port    int
@@ -31,7 +30,6 @@ type Network struct {
 	sending  sync.WaitGroup
 }
 
-// New refuses a Config without TLS.
 func New(cfg Config, log *slog.Logger) (*Network, error) {
 	if cfg.TLS == nil {
 		return nil, errNoTLS
@@ -47,7 +45,6 @@ func New(cfg Config, log *slog.Logger) (*Network, error) {
 	}, nil
 }
 
-// Identify sets the cluster identity every exchange is sealed with and, once set, checked against; with none the name alone decides.
 func (n *Network) Identify(id cluster.ClusterID) { n.identity.Store(id) }
 
 func (n *Network) address() address {
@@ -55,7 +52,6 @@ func (n *Network) address() address {
 	return address{name: n.cfg.Name, identity: id}
 }
 
-// Resolve looks the name up; it returns nothing when the name cannot be resolved, which is never fatal.
 func (n *Network) Resolve(ctx context.Context) []string {
 	if n.cfg.Members == "" {
 		return nil
@@ -69,7 +65,6 @@ func (n *Network) Resolve(ctx context.Context) []string {
 	return hosts
 }
 
-// Announce sends this member's status to each address without waiting for any answer; Wait waits for what it sent.
 func (n *Network) Announce(ctx context.Context, to []string, status cluster.Status) error {
 	env, err := n.address().seal(status)
 	if err != nil {
@@ -85,15 +80,12 @@ func (n *Network) Announce(ctx context.Context, to []string, status cluster.Stat
 	return nil
 }
 
-// Wait returns once every announcement under way has arrived or failed, so a member's last word is not lost when its process ends.
 func (n *Network) Wait() { n.sending.Wait() }
 
-// Ask sends message to each address and returns the answers that arrived before ctx ended.
 func (n *Network) Ask(ctx context.Context, to []string, message cluster.Message) []cluster.Answer {
 	return n.AskUntil(ctx, to, message, func([]cluster.Answer) bool { return false })
 }
 
-// AskUntil is Ask that returns as soon as the answers are enough.
 func (n *Network) AskUntil(ctx context.Context, to []string, message cluster.Message, enough func([]cluster.Answer) bool) []cluster.Answer {
 	env, err := n.address().seal(message)
 	if err != nil {
@@ -127,7 +119,6 @@ func (n *Network) AskUntil(ctx context.Context, to []string, message cluster.Mes
 	return answers
 }
 
-// ask drops an answer addressed to another cluster.
 func (n *Network) ask(ctx context.Context, to string, env envelope) (cluster.Answer, error) {
 	out, err := n.client.send(ctx, to, env)
 	if err != nil || out == nil {

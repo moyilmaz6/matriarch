@@ -19,17 +19,14 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/report"
 )
 
-// The operator lists the Postgres objects every listEvery, each listing within listWait; a status is written within statusWait.
 const (
 	listEvery  = 2 * time.Second
 	listWait   = 10 * time.Second
 	statusWait = 10 * time.Second
 )
 
-// Reach makes the Connect of one database from the Secrets the user hands it and the keeper of the controller's own certificate for it.
 type Reach func(secrets *Secrets, keeper *authority.Keeper, log *slog.Logger) Connect
 
-// Manager runs one Controller for every Postgres object of its namespaces, every namespace when it names none, and stops it once the object is gone; each runs on its own, so one failing stops no other.
 type Manager struct {
 	client     *kube.Client
 	image      string
@@ -44,7 +41,6 @@ type Manager struct {
 	stopping map[string]chan struct{}
 }
 
-// NewManager is the operator: image is the Matriarch image every database's pods copy the binary from, and listen where it serves the metrics of every database and the status of each.
 func NewManager(client *kube.Client, image string, namespaces []string, listen string, reach Reach, log *slog.Logger) *Manager {
 	return &Manager{
 		client: client, image: image, namespaces: namespaces, listen: listen, reach: reach,
@@ -53,7 +49,6 @@ func NewManager(client *kube.Client, image string, namespaces []string, listen s
 	}
 }
 
-// Run lists the Postgres objects every listEvery and serves until ctx ends, then waits for every controller to stop.
 func (m *Manager) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -76,7 +71,6 @@ func (m *Manager) Run(ctx context.Context) error {
 
 func key(namespace, name string) string { return namespace + "/" + name }
 
-// list starts a controller for each Postgres object that has none, and stops the controller of each that is gone, deleted, or made again under another UID; a namespace that cannot be listed leaves its controllers as they are.
 func (m *Manager) list(ctx context.Context) {
 	scopes := m.namespaces
 	if len(scopes) == 0 {
@@ -154,7 +148,6 @@ func (m *Manager) start(ctx context.Context, p v1alpha1.Postgres) *database {
 	return d
 }
 
-// wait waits for every controller, running or stopping, to stop.
 func (m *Manager) wait() {
 	m.mu.Lock()
 	var done []chan struct{}
@@ -169,7 +162,6 @@ func (m *Manager) wait() {
 	}
 }
 
-// databases are the databases kept now, by namespace and name.
 func (m *Manager) databases() []*database {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -180,7 +172,6 @@ func (m *Manager) databases() []*database {
 	return all
 }
 
-// serve exposes every database's metrics on endpoint.PathMetrics, labeled with its namespace and name, and each one's status on endpoint.PathStatus/<namespace>/<name>, over plain HTTP, until ctx ends.
 func (m *Manager) serve(ctx context.Context) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+endpoint.PathStatus+"/{namespace}/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +212,6 @@ func (m *Manager) serve(ctx context.Context) error {
 	return nil
 }
 
-// database is one Postgres object and the controller that keeps it: the object as last listed, or as its status was last written.
 type database struct {
 	namespace, name, uid string
 	image                string
@@ -233,10 +223,9 @@ type database struct {
 	mu         sync.Mutex
 	object     v1alpha1.Postgres
 	controller *Controller
-	// rendered is the fingerprint of the spec last rendered and the generation it was rendered from; refused is the report of a spec refused before the controller ran; logged is the last failure to write the status.
-	rendered rendering
-	refused  report.Report
-	logged   string
+	rendered   rendering
+	refused    report.Report
+	logged     string
 }
 
 type rendering struct {
@@ -254,7 +243,6 @@ func (d *database) set(p v1alpha1.Postgres) {
 	d.object = p
 }
 
-// Config is the desired state: the Postgres object's spec as last listed, rendered as the config it describes.
 func (d *database) Config(ctx context.Context) ([]byte, error) {
 	d.mu.Lock()
 	p := d.object
@@ -269,7 +257,6 @@ func (d *database) Config(ctx context.Context) ([]byte, error) {
 	return data, nil
 }
 
-// run starts the controller once the spec can be run, saying until then why it cannot, and runs it until ctx ends; a controller that stops with an error is started again after a wait that doubles up to restartMost.
 func (d *database) run(ctx context.Context, reach Reach) {
 	defer close(d.done)
 	wait := restartFirst
@@ -298,13 +285,11 @@ func (d *database) run(ctx context.Context, reach Reach) {
 	}
 }
 
-// A controller that stops with an error starts again after restartFirst, then after twice the last wait, at most restartMost.
 const (
 	restartFirst = time.Second
 	restartMost  = time.Minute
 )
 
-// runnable is the config of the spec once it can be run, saying until then why it cannot; false once ctx ends.
 func (d *database) runnable(ctx context.Context) (config.Config, bool) {
 	said := ""
 	for {
@@ -337,7 +322,6 @@ func (d *database) runnable(ctx context.Context) (config.Config, bool) {
 	}
 }
 
-// current is the controller's report as it stands now, else the spec's refusal, else an empty one that is no longer believed.
 func (d *database) current(now time.Time) report.Report {
 	d.mu.Lock()
 	c, r := d.controller, d.refused
@@ -351,7 +335,6 @@ func (d *database) current(now time.Time) report.Report {
 	return report.Stale(report.Report{}, now, 0, report.NoReport)
 }
 
-// report writes r into the Postgres object's status when it says something else than the status, or the status was written longer than report.Recent ago; observedGeneration is the generation the report's spec was rendered from. An object that changed since it was listed is written after the next listing.
 func (d *database) report(ctx context.Context, r report.Report) {
 	at := r.At
 	if at.IsZero() {
@@ -396,7 +379,6 @@ func (d *database) report(ctx context.Context, r report.Report) {
 	}
 }
 
-// sameStatus is whether the status written says what want says, and was written within report.Recent of it.
 func sameStatus(have, want v1alpha1.PostgresStatus) bool {
 	written, err := time.Parse(time.RFC3339, have.At)
 	now, _ := time.Parse(time.RFC3339, want.At)

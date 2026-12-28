@@ -6,7 +6,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Closed is a primary run's memory of the one switch it closed the cluster for.
 type Closed struct {
 	Act               string
 	At                cluster.Position
@@ -21,7 +20,6 @@ func switchConfirmed(k Knowledge) bool {
 	return at == 0 || confirmedAt(k, at)
 }
 
-// Open says whether the application is let into its database.
 func Open(k Knowledge) bool {
 	return k.Postgres.Primary && !lost(k) && !k.Log.Empty() && k.Log.Serves() && !k.Closed.closed() && switchConfirmed(k)
 }
@@ -74,7 +72,6 @@ func decidedSwitch(k Knowledge, act cluster.Act, refuse refusal) (Decision, clus
 	return d, cluster.YesAnswer{From: k.Self, Term: k.Memory.Term, Act: act, Yes: true, Switch: yes}
 }
 
-// OpenOn opens the taker on the server's yes: the sequences and users, then its own Serving record.
 func OpenOn(k Knowledge, q cluster.OpenRequest) (Decision, cluster.OpenAnswer) {
 	var answer cluster.OpenAnswer
 	number, n := k.Log.Number(), q.Yes.Number

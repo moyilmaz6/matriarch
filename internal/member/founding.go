@@ -13,7 +13,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/safety"
 )
 
-// placeKnown reports whether the place has been read first-hand since the last founding work, when a founding may concern this member; it starts a read off the round when it needs one.
 func (a *Member) placeKnown(ctx context.Context, log cluster.Log) bool {
 	if !log.Empty() && (a.wanted.Founding.Kind == founding.None || founding.Done(a.place.state)) {
 		return true
@@ -57,7 +56,6 @@ func (a *Member) readPlace(ctx context.Context) {
 	}()
 }
 
-// building is whether a founding from another cluster is not done yet: the disks hold the log of the cluster it is built from, maybe of the other mode, until the founder's term start.
 func (a *Member) building() bool {
 	k := a.wanted.Founding.Kind
 	return (k == founding.Moving || k == founding.Following) && !founding.Done(a.place.state)
@@ -83,7 +81,6 @@ func (a *Member) foundingKnowledge(k safety.Knowledge, h safety.Hearsay) foundin
 	}
 }
 
-// found carries out a founding decision off the round, asking the cluster it follows on the round; the place, and that cluster's answer, are read again before the next one.
 func (a *Member) found(ctx context.Context, d founding.Decision) {
 	d.Steps = slices.DeleteFunc(slices.Clone(d.Steps), func(s founding.Step) bool {
 		ask, ok := s.(founding.AskToFollow)
@@ -154,7 +151,6 @@ func (a *Member) found(ctx context.Context, d founding.Decision) {
 	})
 }
 
-// working reports whether a founding decision holds work beyond waiting and refusing.
 func working(steps []founding.Step) bool {
 	for _, s := range steps {
 		switch s.(type) {
@@ -205,7 +201,6 @@ func (a *Member) foundStep(ctx context.Context, s founding.Step) error {
 	return fmt.Errorf("unknown founding step %T", s)
 }
 
-// claim mints the cluster's identity at random, like a disk's, and takes the empty place with it.
 func (a *Member) claim(ctx context.Context, id cluster.Identity) error {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -215,7 +210,6 @@ func (a *Member) claim(ctx context.Context, id cluster.Identity) error {
 	return a.places.Claim(ctx, id)
 }
 
-// fill has the cable fill the disk for a founding and checks that the stopped disk's log reaches the source's end; it returns the copy it filled from.
 func (a *Member) fill(ctx context.Context, s founding.Fill) (cluster.Copy, error) {
 	copy, err := a.cable.Fill(ctx, cluster.Fill{Place: s.Source.Place, Highest: s.Source.History.Term, Point: s.Point, Promote: true})
 	if err != nil {
@@ -224,7 +218,6 @@ func (a *Member) fill(ctx context.Context, s founding.Fill) (cluster.Copy, error
 	return copy, a.reaches(ctx, s.Source, s.Point)
 }
 
-// reaches checks that the stopped disk's log reaches the source's end.
 func (a *Member) reaches(ctx context.Context, source cluster.Source, point cluster.Point) error {
 	filled, err := a.pg.ReadLog(ctx)
 	if err != nil {
@@ -237,7 +230,6 @@ func (a *Member) reaches(ctx context.Context, source cluster.Source, point clust
 	return founding.Reaches(filled, source, point, reached)
 }
 
-// ahead has the cable fill the empty disk from the source's newest copy, and starts it replaying the source's log as it is shipped, up to the source's history, unless built says it does already; unfit names what the image lacks to upgrade it, and uncarried, for a follower, what following cannot carry once the disk, replaying up to the source's history as it is now, replayed the source's log past its last piece.
 func (a *Member) ahead(ctx context.Context, s founding.Ahead, built, follows bool) (unfit, uncarried string, err error) {
 	if !built {
 		if !s.Filled {
@@ -255,7 +247,6 @@ func (a *Member) ahead(ctx context.Context, s founding.Ahead, built, follows boo
 	return "", uncarried, err
 }
 
-// catchUp replays the held disk built ahead to its point and promotes it, and checks the stopped disk begins its history there.
 func (a *Member) catchUp(ctx context.Context, s founding.CatchUp) error {
 	if err := a.pg.CatchUp(ctx, s.Source.Place, s.Source.History.Term, s.Point); err != nil {
 		return err
@@ -267,7 +258,6 @@ func (a *Member) catchUp(ctx context.Context, s founding.CatchUp) error {
 	return founding.Reaches(filled, s.Source, s.Point, 0)
 }
 
-// followFounder starts the disk built ahead as a standby that follows the founder; its log is fetched only from its own new folder, at its own history number, so it crosses into the founder's history only by streaming from it.
 func (a *Member) followFounder(ctx context.Context, s founding.FollowFounder) error {
 	if err := a.pg.Follow(ctx, s.Founder); err != nil {
 		return err
@@ -275,7 +265,6 @@ func (a *Member) followFounder(ctx context.Context, s founding.FollowFounder) er
 	return a.pg.Start(ctx)
 }
 
-// makesDisk is a step that creates or fills the founder's disk.
 func makesDisk(s founding.Step) bool {
 	switch s.(type) {
 	case founding.Create, founding.Fill, founding.Promote, founding.CatchUp:

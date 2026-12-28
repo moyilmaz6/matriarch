@@ -1,4 +1,4 @@
-// Package kube is the part of the Kubernetes API the operator uses, without Kubernetes' own client library.
+// Package kube is the part of the Kubernetes API the operator uses.
 package kube
 
 import (
@@ -24,11 +24,9 @@ import (
 
 var (
 	ErrNotFound = errors.New("not found")
-	// ErrConflict says the object exists already, or changed since it was read.
 	ErrConflict = errors.New("conflict")
 )
 
-// In-cluster authentication: the service account's files and the API server's address from the environment.
 const (
 	TokenFile     = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	AuthorityFile = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
@@ -54,14 +52,12 @@ const (
 	certificateGroup = "cert-manager.io/v1"
 )
 
-// Client reaches one namespace, or every namespace when its namespace is empty. The operator polls: it lists what it keeps every round, so no watch is kept.
 type Client struct {
 	base      string
 	namespace string
 	http      *http.Client
 }
 
-// InCluster reads the token again on every request, so a rotated token is picked up.
 func InCluster() (*Client, error) {
 	host, port := os.Getenv(HostEnv), os.Getenv(PortEnv)
 	if host == "" || port == "" {
@@ -94,21 +90,18 @@ func InCluster() (*Client, error) {
 
 func (c *Client) Namespace() string { return c.namespace }
 
-// In is the client reaching namespace, with the same transport and token; an empty namespace reaches every one.
 func (c *Client) In(namespace string) *Client {
 	in := *c
 	in.namespace = namespace
 	return &in
 }
 
-// ListPostgres lists the Postgres objects of the client's namespace, of every namespace when it is empty.
 func (c *Client) ListPostgres(ctx context.Context) ([]v1alpha1.Postgres, error) {
 	var list struct{ Items []v1alpha1.Postgres }
 	err := c.do(ctx, http.MethodGet, c.collection(postgresGroup, postgresPath), nil, "", nil, &list)
 	return list.Items, err
 }
 
-// UpdatePostgresStatus writes p's status as read at its resourceVersion and returns the object as written; it fails with ErrConflict when the object changed since it was read.
 func (c *Client) UpdatePostgresStatus(ctx context.Context, p v1alpha1.Postgres) (v1alpha1.Postgres, error) {
 	p.APIVersion, p.Kind = v1alpha1.APIVersion, v1alpha1.Kind
 	in := c.In(p.Metadata.Namespace)
@@ -128,7 +121,6 @@ func (c *Client) CreateCertificate(ctx context.Context, certificate Certificate)
 	return c.do(ctx, http.MethodPost, c.collection(certificateGroup, certificatesPath), nil, "", certificate, nil)
 }
 
-// UpdateCertificate fails with ErrConflict when the Certificate changed since it was read.
 func (c *Client) UpdateCertificate(ctx context.Context, certificate Certificate) error {
 	certificate.TypeMeta = TypeMeta{APIVersion: certificateGroup, Kind: "Certificate"}
 	return c.do(ctx, http.MethodPut, c.object(certificateGroup, certificatesPath, certificate.Meta.Name), nil, "", certificate, nil)
@@ -149,7 +141,6 @@ func (c *Client) CreatePod(ctx context.Context, pod Pod) error {
 	return c.do(ctx, http.MethodPost, c.collection(coreGroup, podsPath), nil, "", pod, nil)
 }
 
-// DeletePod deletes exactly the pod with this UID, never a newer one under the same name; now deletes it with no grace period.
 func (c *Client) DeletePod(ctx context.Context, name, uid string, now bool) error {
 	options := map[string]any{"preconditions": map[string]string{"uid": uid}}
 	if now {
@@ -158,7 +149,6 @@ func (c *Client) DeletePod(ctx context.Context, name, uid string, now bool) erro
 	return c.remove(ctx, coreGroup, podsPath, name, options)
 }
 
-// UpdatePod turns the pod's labels and annotations from what was read into want; it fails with ErrConflict when the pod changed since it was read.
 func (c *Client) UpdatePod(ctx context.Context, read, want Meta) error {
 	return c.patchMeta(ctx, podsPath, read, want)
 }
@@ -174,17 +164,14 @@ func (c *Client) CreateClaim(ctx context.Context, claim Claim) error {
 	return c.do(ctx, http.MethodPost, c.collection(coreGroup, claimsPath), nil, "", claim, nil)
 }
 
-// DeleteClaim deletes exactly the claim with this UID.
 func (c *Client) DeleteClaim(ctx context.Context, name, uid string) error {
 	return c.remove(ctx, coreGroup, claimsPath, name, map[string]any{"preconditions": map[string]string{"uid": uid}})
 }
 
-// UpdateClaim turns the claim's labels and annotations from what was read into want; it fails with ErrConflict when the claim changed since it was read.
 func (c *Client) UpdateClaim(ctx context.Context, read, want Meta) error {
 	return c.patchMeta(ctx, claimsPath, read, want)
 }
 
-// patchMeta carries the resourceVersion read, so the server refuses the patch when the object changed since; want's owners replace the ones read when it names any.
 func (c *Client) patchMeta(ctx context.Context, resource string, read, want Meta) error {
 	meta := map[string]any{
 		"resourceVersion": read.ResourceVersion,
@@ -202,12 +189,10 @@ func sameOwner(a, b OwnerReference) bool {
 	return a.APIVersion == b.APIVersion && a.Kind == b.Kind && a.Name == b.Name && a.UID == b.UID && same(a.Controller, b.Controller) && same(a.BlockOwnerDeletion, b.BlockOwnerDeletion)
 }
 
-// Resource is a kind of object the controller makes, by its API group and path.
 type Resource struct{ group, path string }
 
 func (r Resource) String() string { return r.path }
 
-// Every kind of object the controller makes; a Postgres object owns each of them but its member disks.
 var (
 	Pods         = Resource{coreGroup, podsPath}
 	Claims       = Resource{coreGroup, claimsPath}
@@ -219,7 +204,6 @@ var (
 	Made         = []Resource{Pods, Claims, Services, Secrets, ConfigMaps, Budgets, Certificates}
 )
 
-// ListMeta lists the metadata of every object of r the selector selects.
 func (c *Client) ListMeta(ctx context.Context, r Resource, selector Labels) ([]Meta, error) {
 	var list struct {
 		Items []struct {
@@ -236,7 +220,6 @@ func (c *Client) ListMeta(ctx context.Context, r Resource, selector Labels) ([]M
 	return metas, nil
 }
 
-// SetOwners replaces the owners of the object as read; it fails with ErrConflict when the object changed since it was read.
 func (c *Client) SetOwners(ctx context.Context, r Resource, read Meta, owners []OwnerReference) error {
 	patch := map[string]any{"metadata": map[string]any{"resourceVersion": read.ResourceVersion, "ownerReferences": owners}}
 	return c.do(ctx, http.MethodPatch, c.object(r.group, r.path, read.Name), nil, "application/merge-patch+json", patch, nil)
@@ -259,7 +242,6 @@ func (c *Client) CreateService(ctx context.Context, service Service) error {
 	return c.do(ctx, http.MethodPost, c.collection(coreGroup, servicesPath), nil, "", service, nil)
 }
 
-// UpdateService fails with ErrConflict when the service changed since it was read.
 func (c *Client) UpdateService(ctx context.Context, service Service) error {
 	service.TypeMeta = TypeMeta{APIVersion: "v1", Kind: "Service"}
 	return c.do(ctx, http.MethodPut, c.object(coreGroup, servicesPath, service.Meta.Name), nil, "", service, nil)
@@ -282,18 +264,15 @@ func (c *Client) CreateSecret(ctx context.Context, secret Secret) error {
 	return c.do(ctx, http.MethodPost, c.collection(coreGroup, secretsPath), nil, "", secret, nil)
 }
 
-// UpdateSecret fails with ErrConflict when the secret changed since it was read.
 func (c *Client) UpdateSecret(ctx context.Context, secret Secret) error {
 	secret.TypeMeta = TypeMeta{APIVersion: "v1", Kind: "Secret"}
 	return c.do(ctx, http.MethodPut, c.object(coreGroup, secretsPath, secret.Meta.Name), nil, "", secret, nil)
 }
 
-// DeleteService deletes the Service of the name.
 func (c *Client) DeleteService(ctx context.Context, name string) error {
 	return c.remove(ctx, coreGroup, servicesPath, name, nil)
 }
 
-// DeleteSecret deletes the Secret of the name.
 func (c *Client) DeleteSecret(ctx context.Context, name string) error {
 	return c.remove(ctx, coreGroup, secretsPath, name, nil)
 }
@@ -309,13 +288,11 @@ func (c *Client) CreateConfigMap(ctx context.Context, configMap ConfigMap) error
 	return c.do(ctx, http.MethodPost, c.collection(coreGroup, configMapsPath), nil, "", configMap, nil)
 }
 
-// UpdateConfigMap fails with ErrConflict when the ConfigMap changed since it was read.
 func (c *Client) UpdateConfigMap(ctx context.Context, configMap ConfigMap) error {
 	configMap.TypeMeta = TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}
 	return c.do(ctx, http.MethodPut, c.object(coreGroup, configMapsPath, configMap.Meta.Name), nil, "", configMap, nil)
 }
 
-// DeleteConfigMap deletes exactly the ConfigMap with this UID.
 func (c *Client) DeleteConfigMap(ctx context.Context, name, uid string) error {
 	return c.remove(ctx, coreGroup, configMapsPath, name, map[string]any{"preconditions": map[string]string{"uid": uid}})
 }
@@ -331,7 +308,6 @@ func (c *Client) CreateBudget(ctx context.Context, budget PodDisruptionBudget) e
 	return c.do(ctx, http.MethodPost, c.collection(policyGroup, budgetsPath), nil, "", budget, nil)
 }
 
-// UpdateBudget fails with ErrConflict when the budget changed since it was read.
 func (c *Client) UpdateBudget(ctx context.Context, budget PodDisruptionBudget) error {
 	budget.TypeMeta = TypeMeta{APIVersion: "policy/v1", Kind: "PodDisruptionBudget"}
 	return c.do(ctx, http.MethodPut, c.object(policyGroup, budgetsPath, budget.Meta.Name), nil, "", budget, nil)
@@ -352,7 +328,6 @@ func (c *Client) CreateEvent(ctx context.Context, event Event) error {
 	return c.do(ctx, http.MethodPost, c.collection(coreGroup, eventsPath), nil, "", event, nil)
 }
 
-// collection is the path of resource in group, "" for the core group, in the client's namespace, or across every namespace when it is empty.
 func (c *Client) collection(group, resource string) string {
 	root := "/api/v1"
 	if group != coreGroup {
@@ -368,7 +343,6 @@ func (c *Client) object(group, resource, name string) string {
 	return c.collection(group, resource) + "/" + url.PathEscape(name)
 }
 
-// remove treats a missing object as deleted: gone is gone.
 func (c *Client) remove(ctx context.Context, group, resource, name string, options map[string]any) error {
 	err := c.do(ctx, http.MethodDelete, c.object(group, resource, name), nil, "", options, nil)
 	if errors.Is(err, ErrNotFound) {
@@ -377,7 +351,6 @@ func (c *Client) remove(ctx context.Context, group, resource, name string, optio
 	return err
 }
 
-// do sends one request; a 404 is ErrNotFound and a 409 ErrConflict.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, contentType string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -449,7 +422,6 @@ func selectorQuery(selector Labels) url.Values {
 	return url.Values{"labelSelector": {strings.Join(pairs, ",")}}
 }
 
-// mergePatch is the merge patch that turns current into want: every wanted key, and null for each current key that is not wanted.
 func mergePatch(current, want map[string]string) map[string]*string {
 	patch := make(map[string]*string, len(current)+len(want))
 	for k := range current {

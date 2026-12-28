@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// parseConninfo reads a connection string as libpq does: keyword='value' pairs, a backslash taking the next character as it is, a later keyword over an earlier one.
 func parseConninfo(t *testing.T, s string) map[string]string {
 	t.Helper()
 	pairs := map[string]string{}
@@ -28,7 +27,6 @@ func parseConninfo(t *testing.T, s string) map[string]string {
 	return pairs
 }
 
-// TestEverySessionIsMatriarchs guards that settings admin gives a database or a role never steer Matriarch's superuser session: every connection string, and so every psql command, names the database only as a value and carries search_path=pg_catalog,pg_temp and default_transaction_read_only=off.
 func TestEverySessionIsMatriarchs(t *testing.T) {
 	for _, database := range []string{"postgres", `admin's \ db`, "x' options='-c search_path=public"} {
 		c := psql(database, "SELECT 1")
@@ -46,7 +44,6 @@ func TestEverySessionIsMatriarchs(t *testing.T) {
 	}
 }
 
-// TestVerifierIterations guards that a stored verifier with another iteration count, which admin can set, is reset without running its count.
 func TestVerifierIterations(t *testing.T) {
 	verifier, err := newVerifier("secret")
 	if err != nil {

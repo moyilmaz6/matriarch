@@ -1,4 +1,4 @@
-// Package housekeeping decides the one next change the controller makes to pods and disks. It does no input or output.
+// Package housekeeping decides the controller's next change to pods and disks.
 package housekeeping
 
 import (
@@ -9,51 +9,37 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Slots is how many places a member can be in: five plus one spare.
 const Slots = 6
 
-// Knowledge is what the controller sees in one round; what each slot's agent said is hearsay.
 type Knowledge struct {
-	Members  int
-	Declared []cluster.MemberID
-	Slots    [Slots]Slot
-	// Replicas is how many read replicas a replica install keeps, zero for an install of members; their slots never leave.
-	Replicas     int
-	ReplicaSlots [cluster.MaxReplicas]Slot
-	Shared       Shared
-	// Foreign are the objects that carry a name of the cluster's own but not Matriarch's label; nothing is done until a human moves them.
-	Foreign  []string
-	Endpoint Endpoint
-	// Follows is whether the cluster is built to follow the one that serves, or the primary says it follows one; Serves is whether the primary lets the application in.
-	Follows, Serves bool
-	FollowsGone     bool
-	Followers       []Follower
-	Recovery        Recovery
-	// Silent are the members silent for ReplaceAfter: no answering slot claims them and the known primary does not report them.
-	Silent []cluster.MemberID
-	// SilentUnadmitted are the member slots in UnheardUnadmitted for ReplaceAfter; SilentReplicas the replica slots in UnheardReplicas.
+	Members          int
+	Declared         []cluster.MemberID
+	Slots            [Slots]Slot
+	Replicas         int
+	ReplicaSlots     [cluster.MaxReplicas]Slot
+	Shared           Shared
+	Foreign          []string
+	Endpoint         Endpoint
+	Follows, Serves  bool
+	FollowsGone      bool
+	Followers        []Follower
+	Recovery         Recovery
+	Silent           []cluster.MemberID
 	SilentUnadmitted []int
 	SilentReplicas   []int
-	// StrayReplicas are the replica claims outside every slot; nothing mounts them.
-	StrayReplicas []string
-	// Whole is the primary's view that the newest membership is the configured place's, of Members members, each claimed and reported.
-	Whole bool
-	// Rebuild is the standby the scheduled rebuild is due for, empty when none is.
-	Rebuild cluster.MemberID
-	// Clusters are the clusters the places name first-hand; empty while no place has been read.
-	Clusters []cluster.ClusterID
-	// Founded is the founded membership as the place was last read first-hand; empty while unread.
-	Founded cluster.Membership
-	Probe   Probe
-	Scratch Scratch
+	StrayReplicas    []string
+	Whole            bool
+	Rebuild          cluster.MemberID
+	Clusters         []cluster.ClusterID
+	Founded          cluster.Membership
+	Probe            Probe
+	Scratch          Scratch
 }
 
-// Scratch is the scratch proof of one instance: Due when the store's newest copy is to be proven, Exists while its pod or claim is there, and Done once its pod ended, succeeded or failed, or its claim stands without one.
 type Scratch struct {
 	Due, Exists, Done bool
 }
 
-// Probe is the check of the image and settings the config asks for: Wanted while no finished answer is known for them, Exists while a pod has the probe's name, and Delete the probe pods to go: finished, failed, or of another config.
 type Probe struct {
 	Wanted bool
 	Exists bool
@@ -65,34 +51,24 @@ type Follower struct {
 	Gone       bool
 }
 
-// Recovery is how a declared recovery stands: Goes is founding.Recover saying proceed, Source the surviving disk it chose; the rest is the configured place's marker.
 type Recovery struct {
 	Goes, Claimed, Founded bool
 	Source                 cluster.MemberID
 	Cluster, From          cluster.ClusterID
 }
 
-// Slot is one place; Standing is what the agent answering at the slot's name said this round, nil when none answered.
 type Slot struct {
-	Pod      Pod
-	Disk     string
-	DiskMade cluster.Moment
-	// Member is the note on the slot's claim: the member the controller last heard in it.
-	Member   cluster.MemberID
-	Standing *cluster.StatusAnswer
-	// Leaving is whether the slot's claim carries the leaving mark: its disk does not count among the staying.
-	Leaving bool
-	// Shape is the pod's shape as the round's config asks for it.
-	Shape string
-	// Restart is the hash of the config's settings while the slot's Postgres says some wait for a restart, else empty.
-	Restart string
-	// Settings is the hash of the config's settings, which the slot's agent must report applied for its pod to be current.
-	Settings string
-	// Due is whether the slot's Certificate must be made or brought in line with the config, or its Secret taken in as the cluster's own.
-	Due bool
-	// Issuing is why the slot's Secret does not hold its certificate yet; empty once it does.
-	Issuing string
-	// Lost is whether Kubernetes reports the slot's claim lost: its volume is gone. Going is whether a claim of the slot is being deleted.
+	Pod         Pod
+	Disk        string
+	DiskMade    cluster.Moment
+	Member      cluster.MemberID
+	Standing    *cluster.StatusAnswer
+	Leaving     bool
+	Shape       string
+	Restart     string
+	Settings    string
+	Due         bool
+	Issuing     string
 	Lost, Going bool
 }
 
@@ -101,25 +77,20 @@ type Pod struct {
 	UID      string
 	Ready    bool
 	Deleting bool
-	// Ended is whether Kubernetes has finished the pod; it will never run again.
-	Ended   bool
-	Leaving bool
-	// Domain is where the pod is placed in what the config spreads over; empty while it is not placed.
+	Ended    bool
+	Leaving  bool
 	Domain   string
 	Unplaced string
 	Kept     bool
 	Shape    string
-	// Started is whether the pod's postgres container has run at least once.
-	Started bool
-	// Waiting is why the postgres container cannot start, as Kubernetes says it.
-	Waiting string
+	Started  bool
+	Waiting  string
 }
 
 func (s Slot) old() bool {
 	return s.Disk != "" && s.Pod.Exists && (s.Pod.Shape != s.Shape || s.Restart != "")
 }
 
-// onShape is a pod in the config's shape that waits for no restart; a Postgres that does not run reports no settings, so this is all a slot whose Postgres exits at every start can show.
 func (s Slot) onShape() bool {
 	return s.Disk != "" && s.Pod.Exists && s.Pod.Shape == s.Shape && s.Restart == ""
 }
@@ -135,7 +106,6 @@ func rolled(shape, restart string) string {
 	return shape + "-" + restart
 }
 
-// member is the member the slot's agent answers as, else the note on its claim.
 func (s Slot) member() cluster.MemberID {
 	if s.Standing != nil && s.Standing.Status.Member != "" {
 		return s.Standing.Status.Member
@@ -143,7 +113,6 @@ func (s Slot) member() cluster.MemberID {
 	return s.Member
 }
 
-// Shared says of each shared object whether it exists as the config asks.
 type Shared struct {
 	MembersService  bool
 	WritersService  bool
@@ -151,16 +120,12 @@ type Shared struct {
 	ReplicasService bool
 	Budget          bool
 	App             Secret
-	// Authority is whether the certificate the application verifies the endpoint against is known: a member's Secret's, in a replica install its read replicas' Secret's.
-	Authority bool
-	// Password is why the admin password in the config's Secret cannot be used; empty when it can.
-	Password string
-	// ReplicaDue is, in a replica install, whether its read replicas' Certificate must be made or brought in line, or its Secret taken in; ReplicaIssuing why that Secret does not hold the certificate yet, empty once it does.
-	ReplicaDue     bool
-	ReplicaIssuing string
+	Authority       bool
+	Password        string
+	ReplicaDue      bool
+	ReplicaIssuing  string
 }
 
-// Secret is how a shared Secret stands: Stale was made for another founding, Behind for this one with content no longer what it should be.
 type Secret uint8
 
 const (
@@ -170,7 +135,6 @@ const (
 	Made
 )
 
-// Endpoint is where the endpoint's names point: Here when every one points at this cluster, Elsewhere when one points at another's, Nowhere otherwise.
 type Endpoint uint8
 
 const (
@@ -185,13 +149,10 @@ type CreateShared struct{}
 
 type PointEndpoint struct{}
 
-// MakeApp writes the application's Secret: the connection string, the password and the authority's certificate.
 type MakeApp struct{}
 
-// IssueReplicaCertificate asks cert-manager for the replica install's read replicas' certificate, and takes its Secret in.
 type IssueReplicaCertificate struct{}
 
-// Issue asks cert-manager for the certificate of the slot's holder, and takes its Secret in; Replica names a replica slot, here and in CreateDisk, CreatePod, DeletePod and NoteMember.
 type Issue struct {
 	Slot    int
 	Replica bool
@@ -202,7 +163,6 @@ type SetLeaving struct {
 	Leaving bool
 }
 
-// CreateDisk makes a new, empty disk; its member identity is minted when its agent first opens it.
 type CreateDisk struct {
 	Slot    int
 	Replica bool
@@ -214,20 +174,17 @@ type CreatePod struct {
 	Replica bool
 }
 
-// Take is one taking-away, done only on the cluster's yes; a RemoveMember with Slot >= 0 also sets that slot aside, and Slot is -1 for an act on no slot.
 type Take struct {
 	Act  cluster.Act
 	Slot int
 	Disk string
 }
 
-// CutOff deletes a declared member's pod and keeps its disk outside every slot.
 type CutOff struct {
 	Member cluster.MemberID
 	Slot   int
 }
 
-// DeletePod deletes the slot's pod, running or ended; a new one is made on the slot's disk.
 type DeletePod struct {
 	Slot    int
 	Replica bool
@@ -239,7 +196,6 @@ type NoteMember struct {
 	Replica bool
 }
 
-// EraseUnadmitted deletes the pod and then the disk of a slot the membership never held, a read replica's or a joining member's, with no yes; Member is empty for a disk never heard.
 type EraseUnadmitted struct {
 	Slot    int
 	Replica bool
@@ -249,22 +205,17 @@ type EraseUnadmitted struct {
 
 type EraseStray struct{ Disk string }
 
-// SetAside keeps the slot's disk outside every slot, with no yes.
 type SetAside struct {
 	Slot int
 	Why  string
 }
 
-// CreateProbe starts the pod that checks the config's image and settings.
 type CreateProbe struct{}
 
-// DeleteProbe deletes a probe pod that is finished, failed, or of another config.
 type DeleteProbe struct{ Pod string }
 
-// EraseLost deletes a slot's claim whose volume Kubernetes reports lost, once no pod is in the slot.
 type EraseLost struct{ Slot int }
 
-// CreateScratch makes the claim and the pod of the scratch proof; DeleteScratch deletes both once the proof ran.
 type CreateScratch struct{}
 
 type DeleteScratch struct{}
@@ -295,7 +246,6 @@ func (CreateScratch) change()           {}
 func (DeleteScratch) change()           {}
 func (Wait) change()                    {}
 
-// Decide returns the one change to make next; the Secrets, the cut-off and the certificates come before anything that can wait for a yes.
 func Decide(k Knowledge) Change {
 	if len(k.Foreign) > 0 {
 		return Wait{Why: fmt.Sprintf("%s carries a name of this cluster's but is not Matriarch's", strings.Join(k.Foreign, ", "))}
@@ -400,7 +350,6 @@ func Decide(k Knowledge) Change {
 	return wait(k.Slots[:], false, held)
 }
 
-// single keeps one instance in slot 0 with no yes, since there is never a second member to ask: a restart is a new pod on its disk, and a disk that is gone is replaced only once Kubernetes reports its old pod and claim gone, so the instance restores from the store; the scratch proof runs beside it.
 func single(k Knowledge) Change {
 	s := k.Slots[0]
 	switch {
@@ -429,7 +378,6 @@ func single(k Knowledge) Change {
 	return wait(k.Slots[:1], false, Idle)
 }
 
-// app makes the application's Secret when the password can be used; while it cannot, the Secret waits, as it is or missing, and every other change goes on.
 func app(k Knowledge) (Change, bool) {
 	if k.Shared.Password == "" {
 		return MakeApp{}, true
@@ -437,7 +385,6 @@ func app(k Knowledge) (Change, bool) {
 	return nil, false
 }
 
-// pods issues the certificates, checks the config's image, makes and clears the slots' pods, each once its certificate is issued, and notes on each claim the member heard in it.
 func pods(slots []Slot, replica bool, probe Probe) (Change, bool) {
 	for i, s := range slots {
 		if s.Due && (s.Disk != "" || s.Pod.Exists) {
@@ -469,7 +416,6 @@ func pods(slots []Slot, replica bool, probe Probe) (Change, bool) {
 	return nil, false
 }
 
-// replicaInstall keeps a replica install's read replicas: its Services, the endpoint's names in its region, its replicas' certificate from cert-manager, the application's Secret and the replicas at the count asked for, each change with no yes, since a read replica holds nothing the cluster needs.
 func replicaInstall(k Knowledge) Change {
 	if !k.Shared.ReplicasService || !k.Shared.ReadersService {
 		return CreateShared{}
@@ -516,12 +462,10 @@ func goneFollower(k Knowledge) (Follower, bool) {
 	return lowest, lowest.Slot != ""
 }
 
-// replaceable is an old pod that holds nothing of a member the cluster knows, so it needs no yes.
 func (s Slot) replaceable() bool {
 	return s.old() && !s.Pod.Deleting && (!s.Pod.Started || s.Member == "" && s.Standing == nil)
 }
 
-// roll asks nothing once a handover did not hold; else it stops a member the primary does not report first, then hands over to one standby in the new shape, then stops the other old members one at a time.
 func roll(k Knowledge, v View) (Change, bool) {
 	p := v.Primary
 	if p == nil {
@@ -562,12 +506,10 @@ func roll(k Knowledge, v View) (Change, bool) {
 	return nil, false
 }
 
-// handover to a slot in the config's shape is named also by the restart the primary waits for, so each roll of settings asks its own.
 func handover(to, from Slot) cluster.Act {
 	return cluster.Act{ID: "handover-" + string(to.member()) + "-" + rolled(to.Shape, from.Restart), Kind: cluster.HandOver, Member: to.member()}
 }
 
-// Stopped is the slot of a new pod whose handover did not hold; the roll asks nothing until a human changes the config.
 func Stopped(k Knowledge, v View) (slot int, ok bool) {
 	p := v.Primary
 	if p == nil {
@@ -604,7 +546,6 @@ func (s Slot) unready() bool {
 	return s.Disk != "" && (!s.Pod.Exists || s.Pod.Deleting || !s.Pod.Ready)
 }
 
-// rollReplicas deletes the old pod of one replica slot: at once when its agent answers that it serves no reads, else once every other replica's pod is ready.
 func rollReplicas(k Knowledge) (Change, bool) {
 	for i, s := range k.ReplicaSlots {
 		if !s.old() || s.Pod.Deleting {
@@ -639,12 +580,10 @@ func founds(k Knowledge) bool {
 	return len(k.Declared) > 0 && !k.Recovery.Founded && (k.Recovery.Goes || k.Recovery.Claimed)
 }
 
-// founded is the controller coming back after the members founded the declared recovery without it.
 func founded(k Knowledge, v View) bool {
 	return len(k.Declared) > 0 && k.Recovery.Founded && v.Cluster != "" && v.Cluster == k.Recovery.Cluster
 }
 
-// cutOff is a declared member's slot: any one while the recovery goes, else, with the primary known, one that does not serve.
 func cutOff(k Knowledge, v View) (CutOff, bool) {
 	for i, s := range k.Slots {
 		if s.Disk == "" || !slices.Contains(k.Declared, s.Member) || s.Standing != nil && s.Standing.Status.Member != s.Member {
@@ -657,7 +596,6 @@ func cutOff(k Knowledge, v View) (CutOff, bool) {
 	return CutOff{}, false
 }
 
-// recoveryDisks frees a slot from a seated leftover, then from the old cluster's highest survivor, never the source's.
 func recoveryDisks(k Knowledge, v View) Change {
 	need, source, from := k.Members, -1, "the archive"
 	if id := k.Recovery.Source; id != "" {
@@ -710,7 +648,6 @@ func answersAsPrimary(s Slot) bool {
 	return s.Standing != nil && s.Standing.Status.Role == cluster.Primary
 }
 
-// marks is the one SetLeaving a round, nil with the hold when none is due.
 func marks(k Knowledge, v View) (change Change, why string) {
 	for i, s := range k.Slots {
 		if (s.Leaving || s.Pod.Leaving) && answersAsPrimary(s) {
@@ -768,7 +705,6 @@ func marks(k Knowledge, v View) (change Change, why string) {
 	return SetLeaving{Slot: slot, Leaving: true}, ""
 }
 
-// disks keeps the staying disks at the desired count, nil with the hold when none is due.
 func disks(k Knowledge, v View) (change Change, why string) {
 	leftovers, staying := 0, 0
 	for _, s := range k.Slots {
@@ -805,7 +741,6 @@ func disks(k Knowledge, v View) (change Change, why string) {
 	return nil, "no empty slot for the next disk"
 }
 
-// replicas keeps the read replicas at the count asked for, spread over the domains, with no yes; nil with the hold when none is due.
 func replicas(k Knowledge) (change Change, why string) {
 	if len(k.StrayReplicas) > 0 {
 		return EraseStray{Disk: k.StrayReplicas[0]}, ""
@@ -870,7 +805,6 @@ func replicas(k Knowledge) (change Change, why string) {
 	return nil, ""
 }
 
-// unadmitted erases a joining member's disk that the membership never held once it has been silent past the replacement time.
 func unadmitted(k Knowledge, v View) (change Change, why string) {
 	for i, s := range k.Slots {
 		switch {
@@ -886,7 +820,6 @@ func deleting(slot int, replica bool) string {
 	return fmt.Sprintf("%s is erased once Kubernetes has deleted its pod", SlotWord(slot, replica))
 }
 
-// replicaLost is why a read replica's disk goes: it cannot be read, its Postgres exits at every start while another replica on the config's shape serves, or it has been silent past the replacement time while another read replica answers.
 func replicaLost(k Knowledge, slot int, s Slot) string {
 	a := s.Standing
 	switch {
@@ -900,7 +833,6 @@ func replicaLost(k Knowledge, slot int, s Slot) string {
 	return ""
 }
 
-// ReplicaServesElsewhere is whether the replica slot is on the config's shape and another replica on it serves.
 func ReplicaServesElsewhere(k Knowledge, slot int) bool {
 	if !k.ReplicaSlots[slot].onShape() {
 		return false
@@ -913,7 +845,6 @@ func ReplicaServesElsewhere(k Knowledge, slot int) bool {
 	return false
 }
 
-// ServingReplicas counts the replica slots whose read replica serves reads.
 func (k Knowledge) ServingReplicas() int {
 	n := 0
 	for _, s := range k.ReplicaSlots {
@@ -924,7 +855,6 @@ func (k Knowledge) ServingReplicas() int {
 	return n
 }
 
-// LiveMajor is the one Postgres major of the live folder that the answering read replicas report; false while none found its live folder or they differ.
 func (k Knowledge) LiveMajor() (int, bool) {
 	major := 0
 	for _, s := range k.ReplicaSlots {
@@ -939,12 +869,10 @@ func (k Knowledge) LiveMajor() (int, bool) {
 	return major, major != 0
 }
 
-// ReplicasRoll is whether some replica slot's pod is old.
 func (k Knowledge) ReplicasRoll() bool {
 	return slices.ContainsFunc(k.ReplicaSlots[:], Slot.old)
 }
 
-// UnheardReplicas are the replica slots with a disk whose agent does not answer.
 func (k Knowledge) UnheardReplicas() []int {
 	var unheard []int
 	for i, s := range k.ReplicaSlots {
@@ -980,25 +908,20 @@ func remove(id cluster.MemberID, slot int, disk string) Take {
 	return Take{Act: cluster.Act{ID: "remove-" + string(id), Kind: cluster.RemoveMember, Member: id}, Slot: slot, Disk: disk}
 }
 
-// View is what the round's answers say as a whole: the newest answer's membership, else the known primary's.
 type View struct {
-	Membership cluster.Membership
-	Cluster    cluster.ClusterID
-	// Primary is the known primary's answer, nil when none answers this round.
-	Primary  *cluster.StatusAnswer
-	slots    [Slots]Slot
-	clusters []cluster.ClusterID
-	silent   []cluster.MemberID
-	// silentUnadmitted are the member slots silent past the timer whose disk the membership never held.
+	Membership       cluster.Membership
+	Cluster          cluster.ClusterID
+	Primary          *cluster.StatusAnswer
+	slots            [Slots]Slot
+	clusters         []cluster.ClusterID
+	silent           []cluster.MemberID
 	silentUnadmitted []int
 	disks            int
 	exists           bool
 	claimed          int
-	// unadmitted is whether an answering slot of this cluster, or of none yet, holds a member neither in the membership nor removed from it.
-	unadmitted bool
+	unadmitted       bool
 }
 
-// Look counts an answer of a cluster the places do not name for nothing.
 func Look(k Knowledge) View {
 	v := View{slots: k.Slots, clusters: k.Clusters, silent: k.Silent, silentUnadmitted: k.SilentUnadmitted}
 	var newest cluster.History
@@ -1044,7 +967,6 @@ func (v View) Sources() []cluster.Source {
 	return sources
 }
 
-// Unheard are the members no answering slot claims and the known primary does not report; none while no primary is known.
 func (v View) Unheard() []cluster.MemberID {
 	if v.Primary == nil {
 		return nil
@@ -1058,7 +980,6 @@ func (v View) Unheard() []cluster.MemberID {
 	return unheard
 }
 
-// UnheardUnadmitted are the silent member slots whose disk can be no member's; none while no primary is known.
 func (v View) UnheardUnadmitted() []int {
 	var unheard []int
 	for i := range v.slots {
@@ -1069,7 +990,6 @@ func (v View) UnheardUnadmitted() []int {
 	return unheard
 }
 
-// unheld is whether the member slot is silent with a disk that can hold no member: its note, if any, is of no member the membership holds or removed and nothing answering or reported claims it, a majority answers so the membership is current, and every member is claimed by an answering slot or noted on another disk.
 func (v View) unheld(slot int) bool {
 	s, p := v.slots[slot], v.Primary
 	id := s.Member
@@ -1091,14 +1011,12 @@ func (v View) Claimed(id cluster.MemberID) bool {
 	return slices.ContainsFunc(v.slots[:], func(s Slot) bool { return s.Standing != nil && s.Standing.Status.Member == id })
 }
 
-// Serves is whether a member slot answers as the member with a status that serves.
 func (v View) Serves(id cluster.MemberID) bool {
 	return slices.ContainsFunc(v.slots[:], func(s Slot) bool {
 		return s.Standing != nil && s.Standing.Status.Member == id && s.Standing.Status.Serves()
 	})
 }
 
-// Serving are the members for which Serves holds.
 func (v View) Serving() []cluster.MemberID {
 	var ids []cluster.MemberID
 	for _, s := range v.slots {
@@ -1119,7 +1037,6 @@ func (v View) Unreadable(id cluster.MemberID) bool {
 	})
 }
 
-// Gone is whether no slot answers as the member and every slot that carries its note answers as another disk.
 func (v View) Gone(id cluster.MemberID) bool {
 	if v.Claimed(id) {
 		return false
@@ -1129,7 +1046,6 @@ func (v View) Gone(id cluster.MemberID) bool {
 	})
 }
 
-// Seated is whether the slot holds a removed member's disk, by its answer or, silent, by its note.
 func (v View) Seated(s Slot) bool {
 	if s.Disk == "" {
 		return false
@@ -1140,7 +1056,6 @@ func (v View) Seated(s Slot) bool {
 	return s.Member != "" && v.Membership.Removed(s.Member)
 }
 
-// contained is whether the status is of a readable disk of this cluster whose log lies wholly inside the primary's.
 func (v View) contained(s cluster.Status) bool {
 	if v.Primary == nil || s.NeedsReplacing || s.Marked || s.Unreadable || s.Cluster != v.Cluster {
 		return false
@@ -1149,7 +1064,6 @@ func (v View) contained(s cluster.Status) bool {
 	return s.History != (cluster.History{}) && s.History.End <= p.History.End && p.Lineage.Holds(s.History.Term, s.History.End)
 }
 
-// AsksToBeReplaced is whether the member needs replacing, or its Postgres exits at every start on a disk not full while another slot on the config's shape serves.
 func (v View) AsksToBeReplaced(id cluster.MemberID) bool {
 	for i, s := range v.slots {
 		if a := s.Standing; a != nil && a.Status.Member == id {
@@ -1184,14 +1098,12 @@ func (v View) lost() (cluster.MemberID, bool) {
 	return "", false
 }
 
-// waitsForSilence is whether a slot with a disk is silent and not yet past the timer.
 func (v View) waitsForSilence() bool {
 	return slices.ContainsFunc(v.slots[:], func(s Slot) bool {
 		return s.Disk != "" && s.Standing == nil && !v.Seated(s) && !(s.Member != "" && slices.Contains(v.silent, s.Member))
 	})
 }
 
-// extra is the leaving standby a shrink or a replacement removes, lowest slot first.
 func (v View) extra() (cluster.MemberID, bool) {
 	for _, s := range v.slots {
 		if a := s.Standing; a != nil && s.Leaving && v.Membership.Contains(a.Status.Member) && a.Status.Role != cluster.Primary {

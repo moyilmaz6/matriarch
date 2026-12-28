@@ -1,5 +1,3 @@
-# A private root CA for the databases in this namespace, made and kept by cert-manager.
-# Matriarch asks this issuer for every certificate its members use.
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:

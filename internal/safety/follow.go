@@ -9,7 +9,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// AnswerFollow gives the slot's position; with a position asked it answers only from a slot at exactly that position and never makes one.
 func AnswerFollow(k Knowledge, q cluster.FollowRequest, endpoint string) (Decision, cluster.FollowAnswer) {
 	answer := cluster.FollowAnswer{From: k.Self}
 	if !k.Postgres.Primary || lost(k) || !settled(k) {
@@ -40,7 +39,6 @@ func AnswerFollow(k Knowledge, q cluster.FollowRequest, endpoint string) (Decisi
 	return Decision{}, answer
 }
 
-// Broken says why a follower's following is broken, empty while it holds or while the cluster it follows is unheard.
 func Broken(k Knowledge, answers []cluster.StatusAnswer) string {
 	f := k.Log.Follows()
 	if f.Term == 0 || k.Postgres.Subscription == "" || !k.Postgres.Primary {

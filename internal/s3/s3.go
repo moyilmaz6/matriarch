@@ -24,7 +24,7 @@ import (
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 )
 
-// A 404 is ErrNotFound, a 412 ErrExists, and a failed connection, a 409 or 5xx, or credentials that cannot be had, once it persists, ErrUnreachable; any other refusal carries its status and code.
+// 404 is ErrNotFound, 412 ErrExists, and a lasting connection failure, 409 or 5xx ErrUnreachable.
 var (
 	ErrNotFound    = errors.New("no such object")
 	ErrExists      = errors.New("object already exists")
@@ -35,12 +35,11 @@ const (
 	defaultRegion = "us-east-1"
 	attempts      = 4
 	retryPause    = 200 * time.Millisecond
-	// unanswered is how long the store may leave sent bytes without an acknowledgement, and stalled how long no byte may move, before a connection is given up.
-	unanswered = 5 * time.Second
-	stalled    = time.Minute
+	unanswered    = 5 * time.Second
+	stalled       = time.Minute
 )
 
-// Place is one location in S3, written as a path-style URL: https://host[:port]/bucket[/prefix][?region=name]. The region defaults to us-east-1.
+// Place is written https://host[:port]/bucket[/prefix][?region=name]; the region defaults to us-east-1.
 type Place struct {
 	Endpoint string
 	Bucket   string
@@ -78,7 +77,6 @@ func (p Place) String() string {
 	return s
 }
 
-// Condition says whether a write may replace an object: IfAbsent sends If-None-Match: *, IfMatch sends If-Match with the object's ETag.
 type Condition struct{ ifNoneMatch, ifMatch string }
 
 var (
@@ -88,7 +86,6 @@ var (
 
 func IfMatch(etag string) Condition { return Condition{ifMatch: etag} }
 
-// Client signs every request with AWS Signature Version 4. Keys are relative to the place's prefix.
 type Client struct {
 	place    Place
 	creds    aws.CredentialsProvider
@@ -96,7 +93,6 @@ type Client struct {
 	attempts int
 }
 
-// New asks creds at each attempt, so a rotated credential is used by the next request; an https store is checked against roots, or against the roots the binary carries when roots is nil.
 func New(place Place, creds aws.CredentialsProvider, roots *x509.CertPool) *Client {
 	if place.Region == "" {
 		place.Region = defaultRegion
@@ -104,7 +100,6 @@ func New(place Place, creds aws.CredentialsProvider, roots *x509.CertPool) *Clie
 	return &Client{place: place, creds: creds, http: &http.Client{Transport: transportFor(roots)}, attempts: attempts}
 }
 
-// transports holds one transport for each roots pool, so every client of a store shares its connections.
 var transports sync.Map
 
 func transportFor(roots *x509.CertPool) *http.Transport {
@@ -127,7 +122,6 @@ func transportFor(roots *x509.CertPool) *http.Transport {
 	return t.(*http.Transport)
 }
 
-// moving is a connection that fails once no byte moves on it for stalled.
 type moving struct{ net.Conn }
 
 func (c moving) Read(b []byte) (int, error) {
@@ -144,7 +138,6 @@ func (c moving) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-// Once is the client making one attempt at each request.
 func (c *Client) Once() *Client {
 	once := *c
 	once.attempts = 1
@@ -168,7 +161,6 @@ func (c *Client) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	return body, err
 }
 
-// GetETag reads an object and the ETag a conditional write names it by.
 func (c *Client) GetETag(ctx context.Context, key string) (io.ReadCloser, string, error) {
 	resp, err := c.do(ctx, http.MethodGet, c.keyPath(key), nil, nil, nil)
 	if err != nil {
@@ -181,7 +173,6 @@ func (c *Client) GetETag(ctx context.Context, key string) (io.ReadCloser, string
 	return resp.Body, resp.Header.Get("ETag"), nil
 }
 
-// GetRange reads length bytes of an object from offset; a server that does not answer the range is an error.
 func (c *Client) GetRange(ctx context.Context, key string, from, length int64) (io.ReadCloser, error) {
 	if from < 0 || length <= 0 {
 		return nil, fmt.Errorf("get %s: range %d+%d", key, from, length)
@@ -204,14 +195,12 @@ func (c *Client) GetRange(ctx context.Context, key string, from, length int64) (
 	return resp.Body, nil
 }
 
-// Object is one object in a listing; Modified is the store's own time of its write, and Size how many bytes it holds.
 type Object struct {
 	Key      string
 	Modified time.Time
 	Size     int64
 }
 
-// List returns every object under prefix in key order, following continuation itself.
 func (c *Client) List(ctx context.Context, prefix string) ([]Object, error) {
 	var objects []Object
 	strip := c.fullKey("")
@@ -235,7 +224,6 @@ func (c *Client) List(ctx context.Context, prefix string) ([]Object, error) {
 	}
 }
 
-// First is the first object under prefix whose key sorts after after; ErrNotFound when there is none.
 func (c *Client) First(ctx context.Context, prefix, after string) (Object, error) {
 	page, err := c.listPage(ctx, map[string]string{"list-type": "2", "prefix": c.fullKey(prefix), "start-after": c.fullKey(after), "max-keys": "1"})
 	if err != nil {
@@ -248,7 +236,6 @@ func (c *Client) First(ctx context.Context, prefix, after string) (Object, error
 	return Object{Key: strings.TrimPrefix(o.Key, c.fullKey("")), Modified: o.LastModified, Size: o.Size}, nil
 }
 
-// Now is the store's own time: the Date of its answer to a listing.
 func (c *Client) Now(ctx context.Context) (time.Time, error) {
 	resp, err := c.do(ctx, http.MethodGet, "/"+c.place.Bucket, map[string]string{"list-type": "2", "prefix": c.fullKey(""), "max-keys": "1"}, nil, nil)
 	if err != nil {

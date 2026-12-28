@@ -42,7 +42,6 @@ func (b BadPage) Error() string {
 	return fmt.Sprintf("copy %s: %s block %d: %s", b.Copy, b.Path, b.Block, b.Why)
 }
 
-// item is one directory or file of the data directory, by its slash path.
 type item struct {
 	path    string
 	mode    fs.FileMode
@@ -50,7 +49,6 @@ type item struct {
 	checked bool
 }
 
-// scanned is a file as a copy read it: its size and where each block is stored.
 type scanned struct {
 	item
 	vanished bool
@@ -59,13 +57,11 @@ type scanned struct {
 	refs     []ref
 }
 
-// base is what a copy may reuse: the blocks and block lists of the newest copy that counts.
 type base struct {
 	blocks map[[32]byte]Location
 	lists  map[[32]byte]Location
 }
 
-// takeCopy takes a copy into the folder at place and sends how it ended on done; a page that fails its checksum is logged and filed as the copy's note.
 func (c *Cable) takeCopy(ctx context.Context, place string, client *seal.Store, why string, done chan<- error) {
 	started := moment(time.Now())
 	name := momentName(started)
@@ -84,7 +80,6 @@ func (c *Cable) takeCopy(ctx context.Context, place string, client *seal.Store, 
 	done <- err
 }
 
-// take reads the data directory in backup mode into packs sealed with the keys as they are at its start, held in Sealing until it ends, storing only the blocks the base does not hold, and writes the copy's manifest last; a page that fails its checksum stops it with a BadPage.
 func (c *Cable) take(ctx context.Context, place string, client *seal.Store, started cluster.Moment) (string, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -191,7 +186,6 @@ func (c *Cable) take(ctx context.Context, place string, client *seal.Store, star
 	return key, putOnce(ctx, client, key, body, true)
 }
 
-// base reads the block lists of the newest copy that counts; a base whose lists cannot be had, or are not all sealed with the key that seals now, leaves nothing to reuse, so after a new key every block is stored again under it.
 func (c *Cable) base(ctx context.Context, place string, client *seal.Store, sealing seal.KeyID) (base, error) {
 	l, err := c.list(ctx, place)
 	if err != nil {
@@ -241,7 +235,6 @@ func (c *Cable) base(ctx context.Context, place string, client *seal.Store, seal
 	return b, err
 }
 
-// walkData lists the data directory as pg_basebackup sends it, the control file apart; it refuses tablespaces.
 func walkData(root string) (items []item, control item, err error) {
 	err = filepath.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -329,7 +322,6 @@ func walkData(root string) (items []item, control item, err error) {
 	return items, control, err
 }
 
-// noTablespaces refuses a data directory that holds a tablespace.
 func noTablespaces(root string) error {
 	entries, err := os.ReadDir(filepath.Join(root, "pg_tblspc"))
 	switch {
@@ -343,7 +335,6 @@ func noTablespaces(root string) error {
 	return nil
 }
 
-// unlogged is a fork of an unlogged relation other than its init fork, which a restore rebuilds from that fork.
 func unlogged(full, name string) bool {
 	m := relationFile.FindStringSubmatch(name)
 	if m == nil || m[2] == "init" {
@@ -354,7 +345,6 @@ func unlogged(full, name string) bool {
 	return err == nil
 }
 
-// scan reads one item block by block, checking each page of a relation file and storing each block the base does not hold; a file that vanished is marked so.
 func (c *Cable) scan(ctx context.Context, it item, name string, start cluster.Position, reuse base, packs *packer) (scanned, error) {
 	r := scanned{item: it}
 	if it.mode.IsDir() {
@@ -401,7 +391,6 @@ func (c *Cable) scan(ctx context.Context, it item, name string, start cluster.Po
 	return r, nil
 }
 
-// scrub checks every whole page of a block read at offset, reading a failing page once more, since Postgres may have been writing it.
 func scrub(f *os.File, block []byte, offset int64, it item, name string, start cluster.Position) error {
 	again := make([]byte, pageSize)
 	for at := 0; at+pageSize <= len(block); at += pageSize {
@@ -425,7 +414,6 @@ func scrub(f *os.File, block []byte, offset int64, it item, name string, start c
 	return nil
 }
 
-// parallel runs do for 0 to n-1 on up to workers goroutines and returns the first error.
 func parallel(ctx context.Context, workers, n int, do func(ctx context.Context, i int) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)

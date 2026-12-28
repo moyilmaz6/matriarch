@@ -1,4 +1,4 @@
-// Package settings decides the Postgres settings: sized from the machine, given by the user, or held by Matriarch.
+// Package settings decides the Postgres settings.
 package settings
 
 import (
@@ -19,7 +19,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Origin is where a setting's value comes from.
 type Origin uint8
 
 const (
@@ -30,13 +29,11 @@ const (
 
 func (o Origin) String() string { return [...]string{"sized", "yours", "Matriarch's"}[o] }
 
-// Setting is one Postgres setting in Postgres's own name and value.
 type Setting struct {
 	Name, Value string
 	Origin      Origin
 }
 
-// Machine is what Matriarch's own values depend on; Major is the Postgres major that runs, 0 while unknown.
 type Machine struct {
 	Port                    int
 	Socket, TLS, Extensions string
@@ -45,7 +42,7 @@ type Machine struct {
 	Major                   int
 }
 
-// decodesByItself is the first major that decodes its log for a following at wal_level replica, raising it while a logical slot exists.
+// The first major that decodes its log at wal_level replica.
 const decodesByItself = 19
 
 const (
@@ -58,7 +55,6 @@ const (
 	modules  = "the extensions admin may install"
 )
 
-// Owned are Matriarch's names, each with what Matriarch runs on through it; a name ending in * stands for every name it begins.
 var Owned = map[string]string{
 	"synchronous_commit":              commit,
 	"synchronous_standby_names":       commit,
@@ -102,12 +98,10 @@ var Owned = map[string]string{
 	"extension_control_path":          modules,
 }
 
-// directives are the lines of a settings file that read other files; Matriarch writes the settings file.
 var directives = []string{"include", "include_if_exists", "include_dir"}
 
 var nameShape = regexp.MustCompile(`^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?$`)
 
-// owner is what Matriarch runs on through the name, and whether the name is Matriarch's.
 func owner(name string) (string, bool) {
 	for owned, why := range Owned {
 		if prefix, ok := strings.CutSuffix(owned, "*"); ok && strings.HasPrefix(name, prefix) || owned == name {
@@ -117,7 +111,6 @@ func owner(name string) (string, bool) {
 	return "", false
 }
 
-// Refuse refuses a name Matriarch runs on, a directive that reads another file, a name that is not a setting's, and an empty value.
 func Refuse(yours map[string]string) []error {
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(yours)) {
@@ -136,7 +129,6 @@ func Refuse(yours map[string]string) []error {
 	return errs
 }
 
-// Own are Matriarch's own values, set on the command line of every Postgres it starts.
 func Own(m Machine) []Setting {
 	values := [][2]string{
 		{"restart_after_crash", "off"},
@@ -176,7 +168,6 @@ func Own(m Machine) []Setting {
 	return all
 }
 
-// sized are the memory and worker settings Matriarch derives from the CPU and memory every member gets; connections follow memory as RDS does.
 func sized(cpu string, memory int64) []Setting {
 	n := cores(cpu)
 	kB := func(bytes int64) string { return strconv.FormatInt(bytes>>10, 10) + "kB" }
@@ -197,7 +188,6 @@ func sized(cpu string, memory int64) []Setting {
 	return all
 }
 
-// cores is a CPU amount like 2, 1.5 or 500m in whole cores, rounded up, at least one.
 func cores(cpu string) int {
 	if milli, ok := strings.CutSuffix(cpu, "m"); ok {
 		n, err := strconv.ParseInt(milli, 10, 64)
@@ -213,7 +203,6 @@ func cores(cpu string) int {
 	return max(1, int(math.Ceil(f)))
 }
 
-// Resolve is every setting with its origin, sorted by name: Matriarch's, then the sized ones yours do not set, then yours.
 func Resolve(yours map[string]string, cpu string, memory int64, m Machine) []Setting {
 	all := Own(m)
 	for _, s := range sized(cpu, memory) {
@@ -228,10 +217,8 @@ func Resolve(yours map[string]string, cpu string, memory int64, m Machine) []Set
 	return all
 }
 
-// Matched are the settings a standby must run at least as high as its primary, or it stops replaying.
 var Matched = []string{"max_connections", "max_worker_processes", "max_wal_senders", "max_prepared_transactions", "max_locks_per_transaction"}
 
-// Match raises each setting in Matched to the disk's own value from its control file when that is higher, and adds the ones the settings leave to Postgres as sized from the disk; control is nil for a primary on a fresh founding, which runs the config's.
 func Match(all []Setting, control map[string]int64) []Setting {
 	if control == nil {
 		return all
@@ -255,7 +242,6 @@ func Match(all []Setting, control map[string]int64) []Setting {
 	return all
 }
 
-// Above is whether one count is higher than another, as Postgres reads a count; a value that is no count is below every count.
 func Above(value, than string) bool {
 	a, ok := count(value)
 	if !ok {
@@ -277,7 +263,6 @@ func count(value string) (int64, bool) {
 	return int64(math.Round(f)), true
 }
 
-// Hash is the hex SHA-256 of the settings sorted by name; no settings and an empty map hash the same.
 func Hash(yours map[string]string) string {
 	pairs := make([][2]string, 0, len(yours))
 	for _, name := range slices.Sorted(maps.Keys(yours)) {

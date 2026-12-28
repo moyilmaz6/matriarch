@@ -1,4 +1,3 @@
-# An application that uses the orders database.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,7 +20,6 @@ spec:
             - name: DATABASE_READ_URL
               valueFrom: { secretKeyRef: { name: orders-app, key: read-uri } }
           volumeMounts:
-            # The connection strings point at the ca.crt in this folder.
             - { name: db, mountPath: /etc/matriarch/app, readOnly: true }
       volumes:
         - name: db

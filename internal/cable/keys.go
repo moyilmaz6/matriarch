@@ -13,19 +13,16 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// sealers holds the key that sealed each object written once, by place and key; such an object is never sealed again, so its head is read once.
 type sealers struct {
 	sync.Mutex
 	read map[string]seal.KeyID
 }
 
-// inFlight counts, by key id, the writes of this cable that sealed or will seal with that key and have not ended.
 type inFlight struct {
 	sync.Mutex
 	writes map[seal.KeyID]int
 }
 
-// Sealing is the id of the key the key file puts first and the ids of the keys this cable's writes in flight seal with, read together.
 func (c *Cable) Sealing() (string, []string, error) {
 	c.inFlight.Lock()
 	defer c.inFlight.Unlock()
@@ -41,7 +38,6 @@ func (c *Cable) Sealing() (string, []string, error) {
 	return keys.IDs()[0].String(), with, nil
 }
 
-// sealer pins the keys as they are now for one write and holds the one that seals in Sealing until done; it reads and holds the key at once, so no answer misses it.
 func (c *Cable) sealer(client *seal.Store) (*seal.Store, seal.Keys, func(), error) {
 	c.inFlight.Lock()
 	defer c.inFlight.Unlock()
@@ -70,7 +66,6 @@ func (c *Cable) file(ctx context.Context, client *seal.Store, key string, plain 
 	return putOnce(ctx, pinned, key, plain, true)
 }
 
-// Reseal writes every history file, fence, and piece and seal of a history's first segment the store holds, in every folder, again under the key that seals now, their content unchanged; while the key file holds one key it does nothing. Only the controller runs it.
 func (c *Cable) Reseal(ctx context.Context) error {
 	client, keys, err := c.rotating()
 	if err != nil || len(keys.IDs()) < 2 {
@@ -115,7 +110,6 @@ func (c *Cable) Reseal(ctx context.Context) error {
 	return nil
 }
 
-// OldKeys are the id of the first key and the ids of the keys after it that no object the store holds, in any folder, needs any more: none whose content is read is sealed with them. None while the key file holds one key.
 func (c *Cable) OldKeys(ctx context.Context) (string, []string, error) {
 	client, keys, err := c.rotating()
 	if err != nil || len(keys.IDs()) < 2 {
@@ -180,13 +174,11 @@ func (c *Cable) rotating() (*seal.Store, seal.Keys, error) {
 	return client, keys, err
 }
 
-// inFolder is a key of the store past its folder, the name the cable files it by.
 func inFolder(key string) string {
 	_, name, _ := strings.Cut(key, "/")
 	return name
 }
 
-// needed is an object whose content is read; a filing, a proof and a note say what they say by their names alone.
 func needed(key string) bool {
 	if _, ok := proofKeyOf(key); ok {
 		return false
@@ -204,7 +196,6 @@ func needed(key string) bool {
 	return !ok || file != copyNote
 }
 
-// writtenOnce is a needed object the cable writes once and never again: a piece, a seal, a manifest or a pack, not a history file or a marker.
 func writtenOnce(key string) bool {
 	if _, ok := pieceOf(key); ok {
 		return true

@@ -43,7 +43,6 @@ var noStatementLogging = []string{
 const emitRevoked = `NOT EXISTS (SELECT 1 FROM pg_proc f CROSS JOIN LATERAL aclexplode(coalesce(f.proacl, acldefault('f', f.proowner))) a
   WHERE f.proname = 'pg_logical_emit_message' AND f.pronamespace = 'pg_catalog'::regnamespace AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')`
 
-// rewindGranted holds when the members' role may read the data directory's files, which pg_rewind needs, in the database it runs in.
 const rewindGranted = `(SELECT count(*) = 4 FROM pg_proc f
   WHERE f.oid IN ('pg_catalog.pg_ls_dir(text, boolean, boolean)'::regprocedure,
                   'pg_catalog.pg_stat_file(text, boolean)'::regprocedure,
@@ -58,10 +57,8 @@ const revokeEmitSQL = `DO $r$ DECLARE f oid; BEGIN
   END LOOP;
 END $r$;`
 
-// closable are the databases a closing closes: every one that takes connections but template1, which only Matriarch reaches.
 const closable = `pg_database WHERE datallowconn AND datname <> '` + templateDatabase + `'`
 
-// keptLimits are the connection limits a closing kept, one per database, as mtr.connlimit.
 const keptLimits = `pg_database d JOIN pg_db_role_setting s ON s.setdatabase = d.oid AND s.setrole = 0
     CROSS JOIN LATERAL unnest(s.setconfig) AS c(setting) WHERE c.setting LIKE 'mtr.connlimit=%'`
 
@@ -99,13 +96,11 @@ type access struct {
 	Databases []database `json:"databases"`
 }
 
-// revoked are the databases, each by its OID and its row's version, where writing a record was found revoked since the postmaster started at since; only a superuser can grant it again.
 type revoked struct {
 	since string
 	in    map[database]bool
 }
 
-// Access makes the members' role and admin, its attributes and password, what they should be, writing only what differs; it revokes writing a record in every database, and closes every database but template1 to every login but Matriarch's or opens it again.
 func (p *Postgres) Access(ctx context.Context, open bool) error {
 	select {
 	case p.access <- struct{}{}:
@@ -116,11 +111,9 @@ func (p *Postgres) Access(ctx context.Context, open bool) error {
 	return wrap("access", p.makeAccess(ctx, open))
 }
 
-// clientSessions are the sessions of every login but the superuser's and Matriarch's.
 const clientSessions = `pg_stat_activity a JOIN pg_roles r ON r.oid = a.usesysid
       WHERE a.backend_type = 'client backend' AND NOT r.rolsuper AND r.rolname <> '` + ReplicationUser + `'`
 
-// closeSQL keeps the connection limit of each database a closing closes as mtr.connlimit and sets it to 0.
 const closeSQL = `DO $c$ DECLARE d record; BEGIN
   FOR d IN SELECT datname, datconnlimit FROM ` + closable + ` AND datconnlimit <> 0 LOOP
     EXECUTE format('ALTER DATABASE %I SET mtr.connlimit = %L', d.datname, d.datconnlimit::text);
@@ -128,7 +121,6 @@ const closeSQL = `DO $c$ DECLARE d record; BEGIN
   END LOOP;
 END $c$;`
 
-// endSessionsSQL ends the sessions of every login but the superuser's and Matriarch's, once a closing is committed.
 const endSessionsSQL = `DO $t$ BEGIN
   FOR i IN 1..200 LOOP
     PERFORM pg_stat_clear_snapshot();
@@ -141,7 +133,6 @@ const endSessionsSQL = `DO $t$ BEGIN
   RAISE EXCEPTION 'sessions of logins other than Matriarch''s are still open';
 END $t$;`
 
-// openSQL gives each database the connection limit its closing kept.
 const openSQL = `DO $o$ DECLARE k record; BEGIN
   FOR k IN SELECT d.datname, substr(c.setting, length('mtr.connlimit=') + 1) AS kept FROM ` + keptLimits + ` LOOP
     EXECUTE format('ALTER DATABASE %I CONNECTION LIMIT %s', k.datname, CASE WHEN k.kept ~ '^-?[0-9]{1,9}$' THEN k.kept ELSE '-1' END);
@@ -149,7 +140,6 @@ const openSQL = `DO $o$ DECLARE k record; BEGIN
   END LOOP;
 END $o$;`
 
-// Close closes every database but template1 to every login but Matriarch's in Access's turn and returns the end of the log after it.
 func (p *Postgres) Close(ctx context.Context) (cluster.Position, error) {
 	select {
 	case p.access <- struct{}{}:
@@ -251,7 +241,6 @@ func (p *Postgres) makeAccess(ctx context.Context, open bool) error {
 	return nil
 }
 
-// revokeEmit revokes writing a record from PUBLIC and grants the members' role the rewind's files in each database where it is not yet found so.
 func (p *Postgres) revokeEmit(ctx context.Context, since string, all []database) ([]string, error) {
 	if p.revoked.since != since {
 		p.revoked = revoked{since: since, in: map[database]bool{}}

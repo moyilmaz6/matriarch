@@ -9,7 +9,6 @@ import (
 
 const certificatesEvery = 5 * time.Second
 
-// KeepCertificates reloads a running Postgres when the member's certificate files change, until ctx ends.
 func (p *Postgres) KeepCertificates(ctx context.Context) error {
 	seen, _ := authority.ReadDir(p.cfg.TLS)
 	var failed authority.Issued

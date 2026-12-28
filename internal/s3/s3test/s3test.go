@@ -1,4 +1,4 @@
-// Package s3test is a store in memory that answers as much of S3 as Matriarch speaks, for tests.
+// Package s3test is an S3 store in memory for tests.
 package s3test
 
 import (
@@ -26,7 +26,6 @@ type store struct {
 	objects map[string]object
 }
 
-// NewServer serves an empty store; its URL and a bucket name are a place. Writes are conditional as S3's are, one at a time.
 func NewServer() *httptest.Server {
 	return httptest.NewServer(&store{objects: map[string]object{}})
 }

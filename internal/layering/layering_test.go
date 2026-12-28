@@ -1,4 +1,4 @@
-// Package layering holds the test of which package may import which.
+// Package layering tests which package may import which.
 package layering
 
 import (
@@ -60,7 +60,6 @@ var pure = []string{"internal/cluster", "internal/safety", "internal/founding", 
 
 var impure = []string{"context", "io", "net", "os", "time", "syscall", "math/rand", "crypto/rand", "log"}
 
-// TestLayering fails when the dependency rule is broken.
 func TestLayering(t *testing.T) {
 	for _, top := range []string{"internal", "cmd", "config", "endpoint", "status", "api"} {
 		err := filepath.WalkDir(filepath.Join("..", "..", top), func(path string, d fs.DirEntry, err error) error {

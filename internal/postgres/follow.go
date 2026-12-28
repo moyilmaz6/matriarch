@@ -21,7 +21,6 @@ func (p *Postgres) Follow(ctx context.Context, primary cluster.Upstream) error {
 	return nil
 }
 
-// StopFollowing returns once no receiver is left; the empty primary_conninfo stays until Follow.
 func (p *Postgres) StopFollowing(ctx context.Context) error {
 	if err := p.setFollowing(ctx, ""); err != nil {
 		return fmt.Errorf("stop following: %w", err)

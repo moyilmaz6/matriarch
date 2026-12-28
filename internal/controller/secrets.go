@@ -10,13 +10,11 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/kube"
 )
 
-// The user's Secrets of a database are read again at most once every secretsEvery, each read within secretsWait.
 const (
 	secretsEvery = 10 * time.Second
 	secretsWait  = 10 * time.Second
 )
 
-// Secrets reads the Secrets the user hands one database, its store's credentials, its key and its store's authority, through the API, so a changed Secret is used within secretsEvery.
 type Secrets struct {
 	kube interface {
 		GetSecret(ctx context.Context, name string) (kube.Secret, error)
@@ -36,7 +34,6 @@ func NewSecrets(k Kubernetes) *Secrets {
 	return &Secrets{kube: k, read: map[string]secretRead{}}
 }
 
-// Read is the data of the Secret of the name as last read; a Secret that is gone is kube.ErrNotFound, and a read that fails otherwise keeps the last good one. While one caller reads it again, the others get what was read last, never waiting on Kubernetes.
 func (s *Secrets) Read(name string) (map[string][]byte, error) {
 	if name == "" {
 		return nil, fmt.Errorf("no secret named: %w", kube.ErrNotFound)

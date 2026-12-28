@@ -1,4 +1,4 @@
-// Package config is the desired state of one database, as a Postgres object's spec holds it, with its defaults and what it refuses.
+// Package config is the desired state of one database, with its defaults and validation.
 package config
 
 import (
@@ -22,7 +22,6 @@ import (
 
 var ErrInvalid = errors.New("invalid config")
 
-// maxName leaves room for the longest name made from it inside one DNS label.
 const (
 	maxName   = 40
 	minMemory = 256 << 20
@@ -34,10 +33,10 @@ var (
 	cpuShape       = regexp.MustCompile(`^([1-9][0-9]*m|[1-9][0-9]*(\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$`)
 )
 
-// Config is the one desired state of a cluster. Everything not set takes its strict default. Name is for people, names and labels; the cluster's identity is minted by its founding and lives in its place and its log, never here.
+// Config is the desired state of a cluster; fields not set take their defaults.
 type Config struct {
 	Name string `json:"name"`
-	// Endpoint names the endpoint the cluster serves; empty means its own name.
+	// Endpoint is the endpoint the cluster serves; empty means its own name.
 	Endpoint     string       `json:"endpoint"`
 	New          bool         `json:"new"`
 	Instances    int          `json:"instances"`
@@ -52,7 +51,7 @@ type Config struct {
 	Kubernetes   Kubernetes   `json:"kubernetes"`
 }
 
-// Recover declares the members a human states are gone after a majority of disks is lost, and who says so; it asks for a recovery founding.
+// Recover declares the members lost for good and who says so.
 type Recover struct {
 	Lost []string `json:"lost"`
 	By   string   `json:"by"`
@@ -62,15 +61,14 @@ type Postgres struct {
 	Image        string `json:"image"`
 	Storage      Size   `json:"storage"`
 	StorageClass string `json:"storageClass"`
-	// CPU and Memory are what every member gets, as both its request and its limit.
+	// CPU and Memory are each member's request and limit.
 	CPU      string            `json:"cpu"`
 	Memory   Size              `json:"memory"`
 	Settings map[string]string `json:"settings"`
-	// Extensions are the extensions Postgres does not trust that admin may install.
+	// Extensions are the untrusted extensions admin may install.
 	Extensions []string `json:"extensions"`
 }
 
-// Timing holds the three timings that are settings; every other timer follows from PrimaryLost in rendered.TimersOf.
 type Timing struct {
 	PrimaryLost  Duration `json:"primaryLost"`
 	ReplaceAfter Duration `json:"replaceAfter"`
@@ -86,12 +84,11 @@ const (
 	MaxRebuildEvery = 90 * 24 * time.Hour
 )
 
-// App: PasswordSecret names the Secret whose key "password" is the admin password.
+// PasswordSecret names the Secret whose key "password" is the admin password.
 type App struct {
 	PasswordSecret string `json:"passwordSecret"`
 }
 
-// Certificates: Issuer is the cert-manager issuer every certificate of the cluster comes from.
 type Certificates struct {
 	Issuer Issuer `json:"issuer"`
 }
@@ -107,13 +104,12 @@ const (
 	ClusterIssuerKind = "ClusterIssuer"
 )
 
-// Kubernetes is where the controller places the cluster; only the controller needs it.
 type Kubernetes struct {
 	Namespace string `json:"namespace"`
 	Image     string `json:"image"`
 	// SpreadOver is the node label the members spread over.
 	SpreadOver string `json:"spreadOver"`
-	// ServiceAccountName is the ServiceAccount the pods that reach the store run as, their own identity there when no credentials Secret is named; Matriarch does not make it.
+	// ServiceAccountName is the ServiceAccount of the pods that reach the store; Matriarch does not create it.
 	ServiceAccountName string `json:"serviceAccountName"`
 }
 
@@ -124,26 +120,26 @@ type Archive struct {
 	CopyEvery    Duration `json:"copyEvery"`
 	Keep         Duration `json:"keep"`
 	Hold         Size     `json:"hold"`
-	// Credentials names the Secret whose AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN reach every pod as files in a mounted directory, read when they are used.
+	// Credentials names the Secret with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN.
 	Credentials string `json:"credentials"`
-	// Key names the Secret whose key file seals all the store holds; Authority names the Secret whose ca.crt a store behind a private certificate authority is checked against.
+	// Key names the Secret with the encryption keys; Authority names the Secret whose ca.crt a private store is checked against.
 	Key       string `json:"key"`
 	Authority string `json:"authority"`
 }
 
-// Reads: MaxLag is how far behind an instance may judge itself and still serve reads.
+// MaxLag is how far behind an instance may be and still serve reads.
 type Reads struct {
 	MaxLag Duration `json:"maxLag"`
 }
 
-// Replica makes the config a replica install: Instances read replicas of the home endpoint Endpoint, which replay its log from the store; WriteName is the home region's write name as this region reaches it, which this region's write name points at.
+// Replica: Instances read replicas of the home region's Endpoint; WriteName is the home write name as this region reaches it.
 type Replica struct {
 	Instances int    `json:"instances"`
 	Endpoint  string `json:"endpoint"`
 	WriteName string `json:"writeName"`
 }
 
-// Replicas is whether the config is a replica install.
+// Replicas is whether the config is for read replicas.
 func (c Config) Replicas() bool { return c.Replica.Instances > 0 }
 
 type Duration struct{ time.Duration }
@@ -160,7 +156,7 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	return err
 }
 
-// Time is a moment written in RFC 3339, with fractions of a second when needed; zero when unset.
+// Time is written in RFC 3339; zero when unset.
 type Time struct{ time.Time }
 
 func (t Time) MarshalJSON() ([]byte, error) { return json.Marshal(t.Format(time.RFC3339Nano)) }
@@ -175,7 +171,7 @@ func (t *Time) UnmarshalJSON(b []byte) error {
 	return err
 }
 
-// Size is an amount of bytes written like 10Gi, in Ki, Mi, Gi or Ti.
+// Size is written like 10Gi, in Ki, Mi, Gi or Ti.
 type Size struct{ Bytes int64 }
 
 var units = []struct {
@@ -217,10 +213,9 @@ func (s *Size) UnmarshalJSON(b []byte) error {
 	return err
 }
 
-// numbered is the longest ending ClusterName gives a name, which every name leaves room for.
 const numbered = "-99"
 
-// ClusterName names the config's cluster n: the first is the config's own name, every later one the name with its number.
+// ClusterName is the name of the config's cluster n.
 func ClusterName(name string, n int) string {
 	if n <= 1 {
 		return name
@@ -228,7 +223,7 @@ func ClusterName(name string, n int) string {
 	return name + "-" + strconv.Itoa(n)
 }
 
-// EndpointName is the endpoint the cluster serves: the application's names, password and authority; a replica install serves the home endpoint in its region.
+// EndpointName is the endpoint the cluster serves.
 func (c Config) EndpointName() string {
 	if c.Replicas() {
 		return c.Replica.Endpoint
@@ -239,7 +234,6 @@ func (c Config) EndpointName() string {
 	return c.Name
 }
 
-// DefaultImage is the official Postgres image the members run in, pinned.
 const DefaultImage = "postgres:19.0"
 
 func Default() Config {
@@ -352,7 +346,6 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// folderShape is a store's URL, http(s)://host[:port]/bucket[/prefix], with a cluster's identity as its last path element.
 func folderShape(place string) bool {
 	store, _, ok := cluster.FolderOf(place)
 	if !ok {
@@ -362,7 +355,6 @@ func folderShape(place string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && strings.Trim(u.Path, "/") != ""
 }
 
-// extensionShape is an extension's name as Postgres takes it, which also names its control file.
 var extensionShape = regexp.MustCompile(`^[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*$`)
 
 func refuseExtensions(names []string) []error {
@@ -404,7 +396,7 @@ func (c Config) validateReplica() []error {
 // SpreadLabels are the node labels the members may spread over.
 var SpreadLabels = []string{"topology.kubernetes.io/zone", "topology.kubernetes.io/region", "kubernetes.io/hostname"}
 
-// ValidateKubernetes is what the controller needs on top of Validate: kubernetes.namespace, kubernetes.image, kubernetes.spreadOver and kubernetes.serviceAccountName.
+// ValidateKubernetes checks what only the controller needs.
 func (c Config) ValidateKubernetes() error {
 	var errs []error
 	if c.Kubernetes.Namespace == "" {
@@ -425,7 +417,7 @@ func (c Config) ValidateKubernetes() error {
 	return nil
 }
 
-// Fingerprint names a config by its bytes as handed over: the hex SHA-256 the status reports as config.
+// Fingerprint is the hex SHA-256 of a config's bytes.
 func Fingerprint(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

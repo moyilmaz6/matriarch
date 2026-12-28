@@ -48,7 +48,6 @@ def call(method, path, body=None, params=None):
 
 
 def head_sha():
-    """The commit the workflow runs on, else the head of main."""
     return os.environ.get("GITHUB_SHA") or get(f"/repos/{repo()}/commits/{BASE}")["sha"]
 
 

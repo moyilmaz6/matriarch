@@ -50,11 +50,9 @@ var (
 	commitDesc = regexp.MustCompile(`^COMMIT(?:_PREPARED (\d+):)? (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? [^;\s]+)`)
 	subxacts   = regexp.MustCompile(`; subxacts:((?: \d+)+)`)
 	relation   = regexp.MustCompile(`\brel:? \d+/\d+/(\d+)`)
-	// statistics are the files initdb gives pg_statistic, pg_statistic_ext_data and their indexes: all an analyze writes, beside its in-place update of pg_class.
 	statistics = []string{"2619", "2696", "3429", "3433"}
 )
 
-// written is what the records of one transaction id the count read carry.
 type written uint8
 
 const (
@@ -63,7 +61,6 @@ const (
 	changed
 )
 
-// Count reads the log of history number from from to to, along the histories it lies on, and counts the application's commits from where the cluster took the endpoint: from to its term start, or past its Serving record when it opened by a switch. A commit counts when it ends a transaction that has an id, carries no message of Matriarch's and wrote more than statistics; From is when the first of them committed, by pg_waldump's clock, which runs in UTC. fetch puts the log file of that name into dir, the history file first.
 func (p *Postgres) Count(ctx context.Context, dir string, number cluster.Term, from, to cluster.Position, fetch func(name string) error) (cluster.GivenUp, error) {
 	lineage := cluster.Lineage{{Number: number}}
 	if number > 1 {
@@ -157,7 +154,6 @@ func (p *Postgres) Count(ctx context.Context, dir string, number cluster.Term, f
 	return given, nil
 }
 
-// wrote is what a record changes: only the statistics, in-place pg_class included, or anything else.
 func wrote(desc, line string) written {
 	if strings.HasPrefix(desc, "INPLACE") {
 		return analyzed
@@ -169,7 +165,6 @@ func wrote(desc, line string) written {
 	return analyzed
 }
 
-// serving is whether a message of Matriarch's is the Serving record a cluster writes when it opens on a switch.
 func serving(prefix, payload string) bool {
 	b, err := hex.DecodeString(strings.ReplaceAll(payload, " ", ""))
 	if err != nil {
@@ -180,7 +175,6 @@ func serving(prefix, payload string) bool {
 	return err == nil && ok
 }
 
-// readTo is where the last whole record pg_waldump printed ends, with the page size read from the long header that begins the log file path.
 func readTo(out, path string) (cluster.Position, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -233,7 +227,6 @@ type loggedRecord struct {
 	end    cluster.Position
 }
 
-// messages are the records in pg_waldump's output of one timeline that were written in the postgres database; one of Matriarch's prefixes from another database is skipped before its payload counts.
 func (p *Postgres) messages(out string, l layout, timeline uint32) ([]loggedRecord, error) {
 	r := walReader{dir: p.path("pg_wal"), l: l, timeline: timeline, files: map[uint64]*os.File{}}
 	defer r.close()
@@ -274,7 +267,6 @@ func (p *Postgres) messages(out string, l layout, timeline uint32) ([]loggedReco
 	return found, nil
 }
 
-// foreignRecord logs a record from another database once, by its position.
 func (p *Postgres) foreignRecord(at cluster.Position, prefix string, database uint32) {
 	for seen := p.foreign.Load(); uint64(at) > seen; seen = p.foreign.Load() {
 		if p.foreign.CompareAndSwap(seen, uint64(at)) {
@@ -296,7 +288,6 @@ const (
 	messageHeadBytes = recordHeader + 3 + 5 + 5 + 4
 )
 
-// walReader reads a record's bytes from the log files of one timeline, passing over the page headers between them.
 type walReader struct {
 	dir      string
 	l        layout
@@ -310,7 +301,7 @@ func (r *walReader) close() {
 	}
 }
 
-// database is the OID of the database a logical message's record was written in: xl_logical_message's dbId, the first four bytes of its main data.
+// xl_logical_message's dbId, the first four bytes of its main data.
 func (r *walReader) database(at cluster.Position, length uint64) (uint32, error) {
 	b, err := r.read(at, min(length, messageHeadBytes))
 	if err != nil {

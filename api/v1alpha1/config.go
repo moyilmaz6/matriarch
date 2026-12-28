@@ -2,7 +2,7 @@ package v1alpha1
 
 import "encoding/json"
 
-// Config is the spec as the config JSON config.Parse reads, run on the Matriarch image; every field left empty is left out, so it takes its default.
+// Config is the spec as the config JSON config.Parse reads; empty fields are left out and take their defaults.
 func (p Postgres) Config(image string) ([]byte, error) {
 	s := p.Spec
 	kind := s.Issuer.Kind

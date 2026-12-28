@@ -8,7 +8,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Why: an outside primary's own flush counts for nothing, so it must ask its members for a full majority, and its term start must still be a valid record.
 func TestAnOutsidePrimaryNeedsAFullMajority(t *testing.T) {
 	for _, c := range []struct {
 		primary cluster.MemberID
@@ -46,7 +45,6 @@ func TestAnOutsidePrimaryNeedsAFullMajority(t *testing.T) {
 	}
 }
 
-// Why: the handover in force decides who steps down and whom the others wait for, so it holds only in the term it was written in.
 func TestAHandoverIsInForceInItsTerm(t *testing.T) {
 	m, err := cluster.NewMembership("a", "b", "c")
 	if err != nil {
@@ -73,7 +71,6 @@ func TestAHandoverIsInForceInItsTerm(t *testing.T) {
 	}
 }
 
-// Why: what the log follows and its switch number decide who serves, so they move only with the switch records and outlive a new term, also one whose writer did not repeat them.
 func TestASwitchMovesWhatTheLogFollows(t *testing.T) {
 	m, err := cluster.NewMembership("a", "b", "c")
 	if err != nil {
@@ -114,7 +111,6 @@ func TestASwitchMovesWhatTheLogFollows(t *testing.T) {
 	}
 }
 
-// Why: the rewind mark is a log kept on the disk; one whose cluster never changed its membership must read back, or a member restarted mid-rewind calls its disk damaged.
 func TestALogWithNoMembershipChangeReadsBack(t *testing.T) {
 	members, err := cluster.NewMembership("a", "b", "c")
 	if err != nil {

@@ -26,7 +26,6 @@ const (
 	momentLayout = "20060102T150405.000000Z"
 )
 
-// Piece is a byte range of one segment of history number Number's log; a seal is the whole segment.
 type Piece struct {
 	Number   cluster.Term
 	Segment  string
@@ -34,7 +33,6 @@ type Piece struct {
 	Seal     bool
 }
 
-// manifestHead is what a manifest's key says of its copy.
 type manifestHead struct {
 	Term       cluster.Term
 	Start, End cluster.Position
@@ -80,7 +78,6 @@ func historyKey(number, parent cluster.Term, at cluster.Position) string {
 	return logDir + term(number) + "/" + term(number) + historyPart + "-" + term(parent) + "-" + position(at) + compressed
 }
 
-// logPrefix is the prefix of every key of segment's pieces and seal.
 func logPrefix(number cluster.Term, segment string) string {
 	return logDir + term(number) + "/" + segment
 }
@@ -105,7 +102,6 @@ func deletedLogKey(number cluster.Term, from, to cluster.Position) string {
 
 func deletedPackKey(p Pack) string { return deletedDir + packsDir + p.Name() }
 
-// pieceOf parses a piece or seal key; a piece's end is not in its name, and a seal's range is its segment's: pieceAt places both.
 func pieceOf(key string) (Piece, bool) {
 	dir, rest, ok := strings.Cut(strings.TrimPrefix(key, logDir), "/")
 	if !ok || !strings.HasPrefix(key, logDir) || strings.Contains(rest, historyPart) {
@@ -129,7 +125,6 @@ func pieceOf(key string) (Piece, bool) {
 	return p, okT && okN && okF
 }
 
-// pieceAt is the piece or seal a listed object is, placed for a segment size: a seal holds its segment, and a piece runs from where its name says over the log its size holds; false for one that does not lie inside its segment.
 func pieceAt(o s3.Object, size uint64) (Piece, bool) {
 	p, ok := pieceOf(o.Key)
 	switch {
@@ -143,14 +138,12 @@ func pieceAt(o s3.Object, size uint64) (Piece, bool) {
 	return p, p.From < p.To && p.To <= start+cluster.Position(size) && p.Segment == segmentFile(p.Number, start, size)
 }
 
-// sealAt places a seal at its segment's range for a segment size; false when its name is no segment of that size.
 func sealAt(p Piece, size uint64) (Piece, bool) {
 	_, start, _, ok := parseName(p.Segment, size)
 	p.From, p.To = start, start+cluster.Position(size)
 	return p, ok && segmentFile(p.Number, start, size) == p.Segment
 }
 
-// historyOf parses a history file key into its fork and its parent.
 func historyOf(key string) (cluster.Fork, cluster.Term, bool) {
 	dir, rest, ok := strings.Cut(strings.TrimPrefix(key, logDir), "/")
 	if !ok || !strings.HasPrefix(key, logDir) || !strings.HasPrefix(rest, dir+historyPart+"-") || !strings.HasSuffix(rest, compressed) {
@@ -166,14 +159,12 @@ func historyOf(key string) (cluster.Fork, cluster.Term, bool) {
 	return cluster.Fork{Number: number, At: at}, parent, okT && okP && okA
 }
 
-// copyOf splits a key under copies/ into the copy's name and its file.
 func copyOf(key string) (name, file string, ok bool) {
 	name, file, ok = strings.Cut(strings.TrimPrefix(key, copiesDir), "/")
 	_, started := parseMoment(name)
 	return name, file, ok && strings.HasPrefix(key, copiesDir) && started && !strings.Contains(file, "/")
 }
 
-// manifestOf parses the file name of a copy's manifest.
 func manifestOf(file string) (manifestHead, bool) {
 	body, ok := strings.CutPrefix(file, copyManifest)
 	body, okZ := strings.CutSuffix(body, compressed)
@@ -188,7 +179,6 @@ func manifestOf(file string) (manifestHead, bool) {
 	return manifestHead{Term: t, Start: start, End: end, Taken: taken}, okT && okS && okE && okK
 }
 
-// packOf parses a pack's name, as its key and its marker carry it.
 func packOf(name string) (Pack, bool) {
 	started, seq, ok := strings.Cut(name, "-")
 	m, okM := parseMoment(started)
@@ -196,7 +186,6 @@ func packOf(name string) (Pack, bool) {
 	return Pack{Copy: m, Seq: uint32(n)}, ok && okM && err == nil && len(seq) == 8
 }
 
-// packKeyOf parses a pack's key.
 func packKeyOf(key string) (Pack, bool) {
 	name, ok := strings.CutPrefix(key, packsDir)
 	name, okZ := strings.CutSuffix(name, compressed)

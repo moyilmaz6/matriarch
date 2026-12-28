@@ -18,7 +18,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// TestOneOfTwoClaimsWins guards decisions 1 and 5, which pick the founder by the first claim: of two claims under one mark at once, exactly one wins and the claim names it, the other gets ErrTaken and its folder no identity marker.
 func TestOneOfTwoClaimsWins(t *testing.T) {
 	server := s3test.NewServer()
 	defer server.Close()

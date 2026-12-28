@@ -18,21 +18,18 @@ import (
 
 const labelFile = "backup_label"
 
-// need is one place a block goes: a file of the copy at an offset.
 type need struct {
 	file   int
 	offset int64
 	hash   [32]byte
 }
 
-// ranged is one ranged read of a pack: frames that lie next to each other.
 type ranged struct {
 	pack      Pack
 	from, to  uint32
 	locations []Location
 }
 
-// Fill fills an empty disk with the newest copy that counts at f.Point and returns it; a fill that fails leaves an empty disk, a copy at fault in the store carries a note, and a copy that cannot be got wraps cluster.ErrUnreachable.
 func (c *Cable) Fill(ctx context.Context, f cluster.Fill) (cluster.Copy, error) {
 	inStore := f.Place == ""
 	place, err := c.place(ctx, f.Place)
@@ -79,7 +76,6 @@ func (c *Cable) Fill(ctx context.Context, f cluster.Fill) (cluster.Copy, error) 
 	return copy, nil
 }
 
-// fence puts an empty piece where the log the store holds goes next, so the disk this one replaces cannot ship past it, and is cluster.ErrTaken when the store's end is not highest's or moves meanwhile.
 func (c *Cable) fence(ctx context.Context, client *seal.Store, place string, l listing, highest cluster.Term) error {
 	held := l.holds.Shipped
 	if held.Term != highest {
@@ -116,7 +112,6 @@ func (c *Cable) fill(ctx context.Context, client *seal.Store, place, name string
 	return nil
 }
 
-// choose is the newest of copies, oldest first, that a fill to p can use.
 func choose(copies []cluster.Copy, p cluster.Point) (cluster.Copy, bool) {
 	for _, copy := range slices.Backward(copies) {
 		if (p.At == 0 || copy.End <= p.At) && (p.Until == 0 || copy.Taken <= p.Until) {
@@ -126,7 +121,6 @@ func choose(copies []cluster.Copy, p cluster.Point) (cluster.Copy, bool) {
 	return cluster.Copy{}, false
 }
 
-// fetchCopy writes the copy into the empty data directory, every block fetched in parallel and checked against its hash, and returns the control file instead of writing it, so a copy cut off halfway never looks like a cluster.
 func (c *Cable) fetchCopy(ctx context.Context, client *seal.Store, name string, m Manifest) ([]byte, error) {
 	for _, f := range m.Files {
 		if !filepath.IsLocal(filepath.FromSlash(f.Path)) || f.Path == labelFile {
@@ -209,7 +203,6 @@ func (c *Cable) create(slashPath string, size int64, perm fs.FileMode) error {
 	return f.Close()
 }
 
-// rangesOf groups the frames needed into ranged reads of their packs, joining frames that lie next to each other up to maxRange.
 func rangesOf(needs map[Location][]need) []ranged {
 	locations := make([]Location, 0, len(needs))
 	for at := range needs {
@@ -233,7 +226,6 @@ func rangesOf(needs map[Location][]need) []ranged {
 	return ranges
 }
 
-// fetchRange reads one range of a pack and writes each of its blocks wherever the copy needs it.
 func (c *Cable) fetchRange(ctx context.Context, client *seal.Store, files []File, r ranged, needs map[Location][]need, control []byte) error {
 	bad := func(n need, why string) error {
 		return badCopy(files[n.file].Path, fmt.Sprintf("block %d %s", n.offset/BlockSize, why))
@@ -295,7 +287,6 @@ func (c *Cable) fetchRange(ctx context.Context, client *seal.Store, files []File
 	return nil
 }
 
-// getRange reads the bytes from from to to of a pack; a pack the place does not hold, or holds shorter, is ErrNotInPlace.
 func getRange(ctx context.Context, client *seal.Store, p Pack, from, to uint32) ([]byte, error) {
 	key := packKey(p)
 	stored, err := client.GetRange(ctx, key, int64(from), int64(to-from))
@@ -310,7 +301,6 @@ func getRange(ctx context.Context, client *seal.Store, p Pack, from, to uint32) 
 
 func badCopy(path, why string) error { return fmt.Errorf("%s %s: %w", path, why, ErrBadCopy) }
 
-// note files beside the copy that a fill could not use it, so the copy no longer counts and the writer takes a fresh one.
 func (c *Cable) note(ctx context.Context, client *seal.Store, copy cluster.Copy, why error) {
 	body := fmt.Appendf(nil, "%s could not use copy %s: %v\n", c.cfg.Self, copy.Name, why)
 	if err := putOnce(ctx, client, noteKey(copy.Name), body, false); err != nil && !errors.Is(err, ErrDiffers) {

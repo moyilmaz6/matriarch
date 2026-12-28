@@ -25,41 +25,33 @@ import (
 	"github.com/moyilmaz6/matriarch/status"
 )
 
-// Controller runs every live cluster of one config: the one the endpoint's names are an alias of, which serves; the one built from it while the config asks for what only a new cluster can run; and an old one, until its folder holds its "stopped here" marker and it is removed. After a restart it knows only what Kubernetes and the store hold: the alias, else the founding claims and markers, which say the serving cluster and the one built from it; each cluster's pods and claims by its label; each cluster's ConfigMap is the render its pods mount, and the controller's own word on a cluster's part in a change.
 type Controller struct {
-	cfg     config.Config
-	now     config.Config
-	desired Desired
-	kube    Kubernetes
-	connect Connect
-	keeper  *authority.Keeper
-	log     *slog.Logger
-	logged  map[string]string
-	probes  probes
-	runs    map[string]*Cluster
-	// store reads the founding claims and markers of every cluster of the config.
-	store Place
-	// owner is the Postgres object the config is rendered from; reported takes the report after every round.
+	cfg      config.Config
+	now      config.Config
+	desired  Desired
+	kube     Kubernetes
+	connect  Connect
+	keeper   *authority.Keeper
+	log      *slog.Logger
+	logged   map[string]string
+	probes   probes
+	runs     map[string]*Cluster
+	store    Place
 	owner    kube.ObjectRef
 	reported func(context.Context, report.Report)
 
-	mu      sync.Mutex
-	serving *Cluster
-	// refusal is why the desired state of the last round cannot be run, and refused the fingerprint of that state; empty when it can.
+	mu               sync.Mutex
+	serving          *Cluster
 	refusal, refused string
-	// storeUnread is that the last round could not read the store.
-	storeUnread bool
+	storeUnread      bool
 }
 
-// Connect reaches one cluster of the config: its members, and its place and cable, which read the cluster's config of the round at each use and the cluster its members run.
 type Connect func(cfg func() rendered.Config, running func() cluster.ClusterID) (Members, Place, Cable, error)
 
-// New is the controller of one database: owner is its Postgres object, and keeper holds the controller's own certificate for that database alone.
 func New(cfg config.Config, desired Desired, k Kubernetes, connect Connect, keeper *authority.Keeper, owner kube.ObjectRef, log *slog.Logger) *Controller {
 	return &Controller{cfg: cfg, now: cfg, desired: desired, kube: newLabeled(k, cfg.Name, owner), connect: connect, keeper: keeper, owner: owner, log: log.With("component", "controller"), runs: map[string]*Cluster{}}
 }
 
-// ValidateHanded is what a config handed over needs on top of Validate.
 func ValidateHanded(cfg config.Config) error {
 	if cfg.New && len(cfg.Archive.RestoreFrom) > 0 && cfg.Endpoint != "" && cfg.Endpoint != cfg.Name {
 		return fmt.Errorf("%w: a restore founds a new endpoint, its own name: it cannot serve the endpoint %s", config.ErrInvalid, cfg.Endpoint)
@@ -67,7 +59,6 @@ func ValidateHanded(cfg config.Config) error {
 	return nil
 }
 
-// part is a cluster's part in the config's changes, decided each round: whether it serves the endpoint; the Postgres major its claim records, zero while it has none and for a replica install; the image of the older major its founder upgrades from; the config whose image the next cluster would run; the folder the cluster built from it is founded from, which the store keeps; why the change the config asks for is held; the change under way; and for the way back, the count of the commits it gave up; config is the fingerprint of the config handed over the round was decided from; settles is whether the round asks nothing of the config's clusters but this one serving as rendered.
 type part struct {
 	serving      bool
 	major        int
@@ -81,14 +72,12 @@ type part struct {
 	settles      bool
 }
 
-// counting is the way back's count of the commits it gave up: the newer folder it took over, which stopped, where that folder's term start begins, and the newer cluster's image, which reads its log.
 type counting struct {
 	folder cluster.ClusterID
 	from   cluster.Position
 	image  string
 }
 
-// objects is one cluster of the config as Kubernetes shows it: its member pods and claims under its label, the image and the mode one of its pods runs, and its ConfigMap with the config it last had.
 type objects struct {
 	n            int
 	name         string
@@ -99,7 +88,6 @@ type objects struct {
 	last         rendered.Config
 }
 
-// marks is one cluster of the config as the store shows it: its folder, which the founding claim under its founding mark names, else the first cluster's members run; that folder's identity marker; and whether the folder holds its "stopped here" marker.
 type marks struct {
 	claimed  bool
 	folder   cluster.ClusterID
@@ -107,34 +95,29 @@ type marks struct {
 	stopped  bool
 }
 
-// one is whether the cluster's folder is of one instance, and whether its identity says.
 func (m marks) one() (bool, bool) {
 	size := m.identity.Membership.Size()
 	return size == 1, size > 0
 }
 
-// link is a cluster's marks and where its folder's chain goes on: the cluster its "stopped here" marker hands the folder to, and whether the folder holds its founded marker.
 type link struct {
 	marks
 	handedTo cluster.ClusterID
 	founded  bool
 }
 
-// removal is why a cluster that goes is removed, its folder, and the folder whose "stopped here" marker, written meanwhile, keeps it: a cluster built from one that stopped is finished, never removed.
 type removal struct {
 	why    string
 	folder cluster.ClusterID
 	unless cluster.ClusterID
 }
 
-// steps are what a round asks of the config's clusters: the config each one runs this round, its part, and each one that goes.
 type steps struct {
 	runs   map[int]rendered.Config
 	parts  map[int]part
 	remove map[int]removal
 }
 
-// Run converges Kubernetes on the desired state, one change a round in each cluster of the config, and hands each round's report to reported.
 func (c *Controller) Run(ctx context.Context) error {
 	if c.desired == nil || rendered.TimersOf(c.now.Timing).Round <= 0 {
 		return errors.New("the controller needs the desired state and a round")
@@ -166,7 +149,6 @@ func (c *Controller) Run(ctx context.Context) error {
 	}
 }
 
-// adopt makes the Postgres object the owner of every object of the config that names an earlier Postgres object of its name, deleted and made again, so Kubernetes does not delete them with the earlier one; it runs before the first round.
 func (c *Controller) adopt(ctx context.Context) error {
 	if c.owner.UID == "" {
 		return nil
@@ -203,7 +185,6 @@ func (c *Controller) logOnce(topic, text string, log func()) {
 	}
 }
 
-// round reads the config handed over, Kubernetes and the store's markers, and runs a round of each cluster the config keeps; a store or Kubernetes that cannot be read holds the round, so nothing is decided on what is not known.
 func (c *Controller) round(ctx context.Context) error {
 	data, err := c.desired.Config(ctx)
 	var u config.Config
@@ -310,7 +291,6 @@ func (c *Controller) round(ctx context.Context) error {
 	return nil
 }
 
-// immutable is why u cannot run over the clusters of the config named name as their ConfigMaps last rendered them: the store and the issuer never change, and the first cluster's founding lines, under which it was founded, change only to declare a new recovery; a founding mark changed any other way would found a cluster again.
 func immutable(u config.Config, name string, clusters map[int]objects) error {
 	var errs []error
 	say := func(err error) {
@@ -340,7 +320,6 @@ func immutable(u config.Config, name string, clusters map[int]objects) error {
 	return nil
 }
 
-// observe is the config's clusters by their number, as their member pods and claims, and their ConfigMaps, show them.
 func (c *Controller) observe(ctx context.Context) (map[int]objects, error) {
 	ours := kube.Labels{LabelManagedBy: ManagedBy, LabelComponent: ComponentMember}
 	clusters := map[int]objects{}
@@ -391,7 +370,6 @@ func (c *Controller) observe(ctx context.Context) (map[int]objects, error) {
 	return clusters, nil
 }
 
-// number is which cluster of the config named name the cluster's name is.
 func number(name, clusterName string) (int, bool) {
 	if clusterName == name {
 		return 1, true
@@ -401,7 +379,6 @@ func number(name, clusterName string) (int, bool) {
 	return n, ok && err == nil && n > 1 && config.ClusterName(name, n) == clusterName
 }
 
-// servingNumber is the cluster the endpoint's write name is an alias of, else the one the founding claims and markers say serves.
 func (c *Controller) servingNumber(ctx context.Context, u config.Config, clusters map[int]objects, stopped map[cluster.ClusterID]bool) (int, error) {
 	alias, err := c.kube.GetService(ctx, endpoint.WriteService(c.cfg.EndpointName()))
 	switch {
@@ -425,7 +402,6 @@ func (c *Controller) servingNumber(ctx context.Context, u config.Config, cluster
 	return serves(links), nil
 }
 
-// handed is the config whose clusters the controller runs: the one handed over while it names the config's own, else the one the controller started with.
 func (c *Controller) handed(u config.Config) config.Config {
 	if u.Name == c.cfg.Name {
 		return u
@@ -433,7 +409,6 @@ func (c *Controller) handed(u config.Config) config.Config {
 	return c.cfg
 }
 
-// builtAbove adds to clusters each cluster above s that the store holds a claim for and whose folder is not stopped, a follower's only once its folder holds an identity marker, while Kubernetes shows none above s.
 func (c *Controller) builtAbove(ctx context.Context, u config.Config, clusters map[int]objects, s int, stopped map[cluster.ClusterID]bool) error {
 	if u.Replicas() || slices.ContainsFunc(slices.Collect(maps.Keys(clusters)), func(n int) bool { return n > s }) {
 		return nil
@@ -461,7 +436,6 @@ func (c *Controller) builtAbove(ctx context.Context, u config.Config, clusters m
 	return nil
 }
 
-// links reads the marks of clusters from, from+1 and on, to the first from the second on that holds no founding claim, and of each folder its "stopped here" marker's hand-over and whether it holds its founded marker.
 func (c *Controller) links(ctx context.Context, u config.Config, from int, stopped map[cluster.ClusterID]bool) (map[int]link, error) {
 	links := map[int]link{}
 	for n := from; ; n++ {
@@ -491,7 +465,6 @@ func (c *Controller) links(ctx context.Context, u config.Config, from int, stopp
 	}
 }
 
-// serves is the serving cluster the marks say: from the lowest claimed one, on to the cluster that took its folder over, or the follower its marker hands it to, while its folder is stopped and the taker's folder is founded; with two takers of one folder it stays.
 func serves(links map[int]link) int {
 	numbers := slices.Sorted(maps.Keys(links))
 	at := 0
@@ -526,7 +499,6 @@ func serves(links map[int]link) int {
 	return at
 }
 
-// render is the config of cluster n: the config's lines under the cluster's name, serving the config's endpoint, on the image its pods run, else the one it was last rendered with (a replica install runs the config's image), and in its folder's mode, which never changes. The first cluster takes the config's founding lines; a later one is built, founded from the folder from. A way back keeps the image that counts the commits it gave up, as last rendered, while its claim takes over a folder other than its source.
 func render(u config.Config, n int, o objects, m marks, from string) rendered.Config {
 	r := rendered.Config{Config: u}
 	r.Name, r.Endpoint = config.ClusterName(u.Name, n), u.EndpointName()
@@ -568,12 +540,10 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 	return r
 }
 
-// foundingMark is the founding mark of cluster n: the config's founding lines for the first, the name and store alone for every one the controller builds.
 func foundingMark(u config.Config, n int) string {
 	return rendered.FoundingMark(render(u, n, objects{}, marks{}, ""))
 }
 
-// source is the folder a cluster was founded from, as its founding claim names it; empty while none does.
 func source(store string, m marks) string {
 	if m.identity.FromCluster == "" {
 		return ""
@@ -581,7 +551,6 @@ func source(store string, m marks) string {
 	return cluster.Folder(store, m.identity.FromCluster)
 }
 
-// mode names a config's mode by its instances.
 func mode(instances int) string {
 	if instances == 1 {
 		return "1"
@@ -591,7 +560,6 @@ func mode(instances int) string {
 
 func (c *Controller) run(name string) *Cluster { return c.runs[name] }
 
-// marks reads cluster n's founding claim and its folder's markers; the first cluster's folder is the one its members run when the claim under the config's founding lines names another.
 func (c *Controller) marks(ctx context.Context, u config.Config, n int, stopped map[cluster.ClusterID]bool) (marks, error) {
 	claim, err := c.store.Claimed(ctx, foundingMark(u, n))
 	if err != nil {
@@ -608,7 +576,6 @@ func (c *Controller) marks(ctx context.Context, u config.Config, n int, stopped 
 	return m, nil
 }
 
-// decide decides the round. The serving cluster takes every change it can run itself. A higher major with 3 or 5, or a matched setting lowered below what its primary runs, is run by a cluster built to follow it; a change of mode, or a higher major with one instance, by a cluster that moves from its folder, built ahead and taking it over; a change of the mode and the major runs as two, the upgrade on the side with 3 or 5. A lower major goes back by moving from the folder it was upgraded from, taking the serving folder over, while that folder is kept and holds that major; the way back counts the commits it gave up. A claim that takes the serving folder over stops it. Once the serving cluster handed the endpoint over, its folder is taken over or stopped, the cluster built from it is finished whatever the config says. An old cluster stops and runs until its folder is stopped; a cluster that is no longer asked for, or whose following broke, is removed and the next one built.
 func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[int]objects, s int, stopped map[cluster.ClusterID]bool) (steps, error) {
 	st := steps{runs: map[int]rendered.Config{}, parts: map[int]part{}, remove: map[int]removal{}}
 	have, ok := clusters[s]
@@ -827,10 +794,8 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	return st, nil
 }
 
-// folderKept is whether a stopped folder is kept: a copy counts in it.
 func folderKept(h cluster.Holds) bool { return !h.Newest.Empty() }
 
-// building is the config and the part of cluster n, built from the serving one: it follows it, or moves from its folder or goes back to the folder it was founded from, from, taking over the serving cluster's folder takes; its founder upgrades from the serving cluster's image when the majors differ on the way forward.
 func (c *Controller) building(u config.Config, n int, o objects, m marks, kind, from string, serving rendered.Config, takes cluster.ClusterID, majors bool) (rendered.Config, part) {
 	r := render(u, n, o, m, from)
 	p := part{major: m.identity.Major}
@@ -848,7 +813,6 @@ func (c *Controller) building(u config.Config, n int, o objects, m marks, kind, 
 	return r, p
 }
 
-// wayBack is the count of the commits the serving cluster gave up when it went back: its claim takes over a folder other than the one it was founded from, once that folder stopped; the count reads that folder's log from its term start on image, the newer cluster's as the way back was rendered with it; nil for every other cluster.
 func (c *Controller) wayBack(ctx context.Context, ms marks, stopped map[cluster.ClusterID]bool, image string) (*counting, error) {
 	newer := ms.identity.TakesOver
 	if newer == "" || newer == ms.identity.FromCluster || !stopped[newer] {
@@ -861,24 +825,20 @@ func (c *Controller) wayBack(ctx context.Context, ms marks, stopped map[cluster.
 	return &counting{folder: newer, from: founded.At, image: image}, nil
 }
 
-// upgrades is whether the founder of the cluster built on ub upgrades from the major the serving cluster runs.
 func upgrades(ub, u config.Config, uKnown bool, um, pm int) bool {
 	return uKnown && um != pm && ub.Postgres.Image == u.Postgres.Image
 }
 
-// handedOver is whether the primary of the serving cluster says it handed the endpoint to the built one.
 func (c *Controller) handedOver(serving, built string) bool {
 	p := c.heardOf(serving)
 	return p != nil && p.Number > 0 && p.Follows.Name == built
 }
 
-// servesStill is whether the primary of the serving cluster is heard and has handed the endpoint to none.
 func (c *Controller) servesStill(serving string) bool {
 	p := c.heardOf(serving)
 	return p != nil && p.Follows == (cluster.Follows{})
 }
 
-// running is the cluster the members of the cluster run, empty while none is known.
 func (c *Controller) running(name string) cluster.ClusterID {
 	if run := c.run(name); run != nil {
 		return run.Running()
@@ -886,7 +846,6 @@ func (c *Controller) running(name string) cluster.ClusterID {
 	return ""
 }
 
-// found is the number of the next cluster and the folder it is founded from: the serving cluster's own, or on the way back the folder it was founded from; zero while the serving cluster's folder is not known yet, and why when it cannot be founded.
 func (c *Controller) found(ctx context.Context, u config.Config, clusters map[int]objects, serving rendered.Config, ms marks, kind string, back cluster.ClusterID) (int, cluster.ClusterID, string, error) {
 	from := back
 	if kind != "back" {
@@ -909,7 +868,6 @@ func (c *Controller) found(ctx context.Context, u config.Config, clusters map[in
 	return n, from, "", nil
 }
 
-// nextNumber is the first number past every cluster of the config under whose founding mark the store holds no founding claim: a cluster removed while it was built keeps its claim, so its name is never founded again.
 func (c *Controller) nextNumber(ctx context.Context, u config.Config, clusters map[int]objects) (int, error) {
 	n := 2
 	if len(clusters) > 0 {
@@ -927,7 +885,6 @@ func (c *Controller) nextNumber(ctx context.Context, u config.Config, clusters m
 	return n, nil
 }
 
-// heardOf is the primary the cluster's last round heard, nil when none.
 func (c *Controller) heardOf(name string) *cluster.StatusAnswer {
 	if run := c.run(name); run != nil {
 		return run.heard
@@ -935,7 +892,6 @@ func (c *Controller) heardOf(name string) *cluster.StatusAnswer {
 	return nil
 }
 
-// refusalOf is what the cluster's last report refuses.
 func (c *Controller) refusalOf(name string) string {
 	if run := c.run(name); run != nil {
 		return run.current(time.Now(), report.NoReport).Refusal
@@ -943,7 +899,6 @@ func (c *Controller) refusalOf(name string) string {
 	return ""
 }
 
-// broken is why the following of the cluster built from the serving one is broken: its primary says so, or the serving primary no longer holds its slot.
 func (c *Controller) broken(serving, built string) string {
 	if p := c.heardOf(built); p != nil && p.Broken != "" {
 		return p.Broken
@@ -954,7 +909,6 @@ func (c *Controller) broken(serving, built string) string {
 	return ""
 }
 
-// render writes the cluster's config into its ConfigMap, which its pods mount, when it is missing or another.
 func (c *Controller) render(ctx context.Context, have *kube.ConfigMap, cfg rendered.Config) error {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -977,7 +931,6 @@ func (c *Controller) render(ctx context.Context, have *kube.ConfigMap, cfg rende
 	return nil
 }
 
-// cluster is the controller's run of the cluster, made at its first round.
 func (c *Controller) cluster(cfg rendered.Config) (*Cluster, error) {
 	if run := c.run(cfg.Name); run != nil {
 		return run, nil
@@ -993,7 +946,6 @@ func (c *Controller) cluster(cfg rendered.Config) (*Cluster, error) {
 	return run, nil
 }
 
-// remove takes one cluster of the config away, a step a round: its pods; once none is left, the "stopped here" marker of its folder where it has one without it, at what the store holds; then its claims; then its Services, Certificates, Secrets and budget; and its ConfigMap last, which ends it.
 func (c *Controller) remove(ctx context.Context, o objects, r removal) error {
 	name, why := o.name, r.why
 	ours := kube.Labels{LabelCluster: name, LabelManagedBy: ManagedBy}
@@ -1067,7 +1019,6 @@ func (c *Controller) remove(ctx context.Context, o objects, r removal) error {
 	return nil
 }
 
-// stopFolder writes the "stopped here" marker of the removed cluster's folder at what the store holds, once no pod of it runs; a folder stopped already, or none, is left as it is, and so is one whose source stopped meanwhile: the cluster built from it is finished then.
 func (c *Controller) stopFolder(ctx context.Context, r removal) error {
 	if r.folder == "" {
 		return nil
@@ -1091,7 +1042,6 @@ func (c *Controller) stopFolder(ctx context.Context, r removal) error {
 	return nil
 }
 
-// say tells an event of the config's cluster through the run of the serving one, else of the cluster itself.
 func (c *Controller) say(ctx context.Context, name string, event report.Event) {
 	c.mu.Lock()
 	run := cmp.Or(c.serving, c.run(name))
@@ -1101,7 +1051,6 @@ func (c *Controller) say(ctx context.Context, name string, event report.Event) {
 	}
 }
 
-// refuse keeps why the desired state of the round, of fingerprint, cannot be run, and says it once; a nil err clears it.
 func (c *Controller) refuse(ctx context.Context, fingerprint string, err error) {
 	why := ""
 	if err != nil {
@@ -1116,7 +1065,6 @@ func (c *Controller) refuse(ctx context.Context, fingerprint string, err error) 
 	}
 }
 
-// Current is the serving cluster's latest report as it stands now, or the refusal of a desired state that cannot be run; before its first round, an empty one that is no longer believed.
 func (c *Controller) Current(now time.Time) report.Report {
 	c.mu.Lock()
 	run, why, fingerprint, unknown := c.serving, c.refusal, c.refused, report.NoReport
@@ -1133,18 +1081,14 @@ func (c *Controller) Current(now time.Time) report.Report {
 	return run.current(now, unknown)
 }
 
-// ReasonSpecRefused is the event of a spec that cannot be run.
 const ReasonSpecRefused = "SpecRefused"
 
-// refusal says why a spec cannot be run, in the spec's own field names.
 func refusal(why string) string { return "The spec cannot be run: " + v1alpha1.SpecRefusal(why) + "." }
 
-// refused is the report of a desired state of fingerprint that cannot be run, and why.
 func refused(now time.Time, fingerprint, why string) report.Report {
 	return report.Make(report.Round{At: now, Config: fingerprint, Refusal: refusal(why)})
 }
 
-// settles is whether the round asks nothing of the config's clusters but the serving one, running the config's image and instances as rendered, with no change under way, held or asked.
 func settles(u config.Config, st steps, s int) bool {
 	rs, p := st.runs[s], st.parts[s]
 	return len(st.runs) == 1 && len(st.remove) == 0 && p.next == nil && p.change == "" && p.held == "" && len(p.asks) == 0 &&

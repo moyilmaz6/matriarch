@@ -15,7 +15,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// writer is the ship loop's state: whether it is one instance's, the copy taken aside, why the last copy did not finish as it was said, the term in which a copy stopped on a bad page, and the run.
 type writer struct {
 	atOnce     bool
 	said       string
@@ -26,7 +25,6 @@ type writer struct {
 	run        shipRun
 }
 
-// unopenedAt is an object where the log ships from that does not open: shipping stops at it until you act.
 type unopenedAt struct {
 	key string
 	err error
@@ -35,13 +33,11 @@ type unopenedAt struct {
 func (u unopenedAt) Error() string   { return fmt.Sprintf("%s does not open: %v", u.key, u.err) }
 func (u unopenedAt) Unwrap() []error { return []error{ErrDiffers, u.err} }
 
-// stopped holds the object the cable stops shipping at because it does not open, empty while it ships.
 type stopped struct {
 	sync.Mutex
 	key string
 }
 
-// Unopened is the object where the log ships from that does not open, at which the cable stops shipping; empty while it ships.
 func (c *Cable) Unopened() string {
 	c.stopped.Lock()
 	defer c.stopped.Unlock()
@@ -54,13 +50,11 @@ func (c *Cable) stopsAt(key string) {
 	c.stopped.key = key
 }
 
-// supersession is whether the store holds other bytes where this disk's log goes, or a newer history, for the life of the process.
 type supersession struct {
 	sync.Mutex
 	on bool
 }
 
-// Superseded is whether the store holds other bytes where this disk's log goes, a fence or another disk's log, or a newer history; once true it stays true.
 func (c *Cable) Superseded() bool {
 	c.supersede.Lock()
 	defer c.supersede.Unlock()
@@ -76,13 +70,11 @@ func (c *Cable) superseded(why string) {
 	}
 }
 
-// aside is a copy being taken aside: the term it began in and where it says how it ended.
 type aside struct {
 	term cluster.Term
 	done chan error
 }
 
-// shipRun is one run of the ship loop on one store, cluster, history and lineage: the listing it last read, where the next cut starts, the segments cut and not yet sealed, where the cut found the log let go, the history files shipped, how far Postgres was let go, and whether a copy in it did not finish.
 type shipRun struct {
 	on        bool
 	store     string
@@ -104,7 +96,6 @@ type shipRun struct {
 	failed    time.Time
 }
 
-// Write ships the confirmed log to the store every second, never past confirmed, seals each finished segment and takes a copy aside when one is due; it never deletes, and the store being down never ends it.
 func (c *Cable) Write(ctx context.Context, confirmed func() cluster.Confirmed) error {
 	var w writer
 	next := time.After(0)
@@ -207,7 +198,6 @@ func (c *Cable) write(ctx context.Context, fact cluster.Confirmed, w *writer) {
 	}
 }
 
-// copyEnded is whether the copy aside has ended; after a bad page no copy is taken again in its term, after any other failure none for copyRetry or until the place is listed again for another cause, and why a copy did not finish is said once per cause.
 func (c *Cable) copyEnded(w *writer) bool {
 	if w.copying == nil {
 		return false
@@ -235,7 +225,6 @@ func (c *Cable) copyEnded(w *writer) bool {
 	return true
 }
 
-// noted is whether the newest copy that counts now carries a note, which a fill files when it cannot use that copy.
 func (c *Cable) noted(ctx context.Context, r *shipRun) (bool, error) {
 	newest := r.listing.at(0).Newest
 	if newest.Empty() {
@@ -248,7 +237,6 @@ func (c *Cable) noted(ctx context.Context, r *shipRun) (bool, error) {
 	return slices.ContainsFunc(objects, func(o s3.Object) bool { _, file, ok := copyOf(o.Key); return ok && file == copyNote }), nil
 }
 
-// shipEnd is how far a step ships: the fact's end, no further than Postgres has flushed. The fact of one instance ends where Postgres sent the stand-in its log, which it flushed first, so a Postgres that is stopping is not asked.
 func (c *Cable) shipEnd(ctx context.Context, w *writer, fact cluster.Confirmed) (cluster.Position, error) {
 	if w.atOnce {
 		return fact.History.End, nil
@@ -257,7 +245,6 @@ func (c *Cable) shipEnd(ctx context.Context, w *writer, fact cluster.Confirmed) 
 	return min(fact.History.End, flushed), err
 }
 
-// start begins a run on store: it reads the segment size and lists the place.
 func (c *Cable) start(ctx context.Context, w *writer, store string, fact cluster.Confirmed) bool {
 	w.run = shipRun{}
 	client, err := c.client(store)
@@ -283,7 +270,6 @@ func (c *Cable) start(ctx context.Context, w *writer, store string, fact cluster
 	return true
 }
 
-// relist lists the place again; the listing says where the cut starts until the run has one, zero while nothing is to be shipped, and moves it back to a hole behind it that the cut has not found let go.
 func (c *Cable) relist(ctx context.Context, r *shipRun) error {
 	l, err := c.list(ctx, r.store)
 	if err != nil {
@@ -306,7 +292,6 @@ func (c *Cable) relist(ctx context.Context, r *shipRun) error {
 	return c.unsealedAt(ctx, r)
 }
 
-// startAt is where a new run's cut starts: from, at the hole the shipped log stops at, when this disk still holds the log there, which one read of it tells; else past the last log the place holds.
 func (c *Cable) startAt(ctx context.Context, r *shipRun, from cluster.Position) (cluster.Position, error) {
 	shipped, last := r.listing.holds.Shipped, r.listing.last()
 	if shipped == last || !r.lineage.Holds(shipped.Term, shipped.End) {
@@ -324,7 +309,6 @@ func (c *Cable) startAt(ctx context.Context, r *shipRun, from cluster.Position) 
 	return from, nil
 }
 
-// firstSegment is where the cut starts: its history's first segment while this disk still holds it, since the first piece under a number decides whose log the store holds under it; else from.
 func (c *Cable) firstSegment(ctx context.Context, r *shipRun, from cluster.Position) (cluster.Position, error) {
 	if len(r.lineage) < 2 {
 		return from, nil
@@ -344,7 +328,6 @@ func (c *Cable) firstSegment(ctx context.Context, r *shipRun, from cluster.Posit
 	return first, nil
 }
 
-// unsealedAt marks the segment the shipped log ends in, or ends with, as not yet sealed when the place holds no seal of it.
 func (c *Cable) unsealedAt(ctx context.Context, r *shipRun) error {
 	if r.cut == 0 {
 		return nil
@@ -361,7 +344,6 @@ func (c *Cable) unsealedAt(ctx context.Context, r *shipRun) error {
 	return nil
 }
 
-// ship files the history file of each history number the confirmed log began, the log from the cut to end in pieces that never cross a segment, and the seal of each segment the cut finished; a piece or seal the listing holds from the cut moves the cut past it once it agrees with the disk. Nothing before the run has a cut.
 func (c *Cable) ship(ctx context.Context, r *shipRun, end cluster.Position) error {
 	if r.cut == 0 {
 		return nil
@@ -409,7 +391,6 @@ func (c *Cable) ship(ctx context.Context, r *shipRun, end cluster.Position) erro
 	return nil
 }
 
-// heldTo is how far the piece or seal the listing holds from p's start agrees with this disk's log, read no further than end, and whether it is the seal; a seal that agrees that far is taken to its segment's end. p.From when the listing holds none there or it is gone.
 func (c *Cable) heldTo(ctx context.Context, r *shipRun, p Piece, end cluster.Position) (cluster.Position, bool, error) {
 	h, ok := r.listing.heldAt(p)
 	if !ok {
@@ -429,7 +410,6 @@ func (c *Cable) heldTo(ctx context.Context, r *shipRun, p Piece, end cluster.Pos
 	return to, h.Seal, err
 }
 
-// filePiece puts a piece if absent, its keys pinned as c.file pins them, and is where the cut goes next: the piece's end, or how far the piece the store already holds under its name agrees with the log.
 func (c *Cable) filePiece(ctx context.Context, r *shipRun, p Piece, log []byte) (cluster.Position, error) {
 	key := pieceKey(p)
 	pinned, _, done, err := c.sealer(r.client)
@@ -448,7 +428,6 @@ func (c *Cable) filePiece(ctx context.Context, r *shipRun, p Piece, log []byte) 
 	return c.agrees(ctx, p, key, kept, p.To)
 }
 
-// agrees is how far kept, the log the store holds under key from p's start, agrees with this disk's log, read no further than end; other bytes, an empty piece too, are ErrDiffers; the disk lets go of its log only once its cut passed it, so when it no longer holds that log kept is taken whole.
 func (c *Cable) agrees(ctx context.Context, p Piece, key string, kept []byte, end cluster.Position) (cluster.Position, error) {
 	if len(kept) == 0 {
 		return 0, fmt.Errorf("%s: %w", key, ErrDiffers)
@@ -466,7 +445,6 @@ func (c *Cable) agrees(ctx context.Context, p Piece, key string, kept []byte, en
 	return p.From + n, nil
 }
 
-// heldLog is the log the store holds as p, a seal decompressed; one that does not open is an unopenedAt.
 func heldLog(ctx context.Context, client *seal.Store, p Piece) ([]byte, error) {
 	key := pieceKey(p)
 	log, err := getAll(ctx, client, key)
@@ -507,7 +485,6 @@ func (c *Cable) shipHistories(ctx context.Context, r *shipRun, end cluster.Posit
 	return nil
 }
 
-// seal files each segment the cut has finished as one piece; a segment Postgres already let go keeps its pieces only.
 func (c *Cable) seal(ctx context.Context, r *shipRun, end cluster.Position) error {
 	size := cluster.Position(r.size)
 	for len(r.unsealed) > 0 && r.unsealed[0]+size <= min(end, r.cut) {
@@ -533,7 +510,6 @@ func (c *Cable) seal(ctx context.Context, r *shipRun, end cluster.Position) erro
 	return nil
 }
 
-// release lets Postgres remove the log before the cut and before the first segment not yet sealed, once per segment.
 func (c *Cable) release(ctx context.Context, r *shipRun) error {
 	upTo := r.cut
 	if len(r.unsealed) > 0 {

@@ -18,7 +18,6 @@ func (a *Agent) RebuildAside(ctx context.Context, from *cluster.Upstream) {
 	})
 }
 
-// Rebuild is the one rebuild routine for safety.Rebuild and founding.Rebuild: the cable fills the empty disk, else, while the store cannot be reached or holds no copy that counts, a direct copy from the live member from, if any; it ends started and following from.
 func (a *Agent) Rebuild(ctx context.Context, from *cluster.Upstream) error {
 	_, err := a.cable.Fill(ctx, cluster.Fill{})
 	switch {

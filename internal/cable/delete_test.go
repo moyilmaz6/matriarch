@@ -16,7 +16,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// TestDeleteFoldersDeletesOnlyTheExpiredStoppedFolder guards that deletion, which cannot be undone, takes only the data of a stopped folder whose keep ran out, never its markers, history files or fences, which the chain is read from: never a folder whose name begins with its id, a live folder, the founding claims, the certificates, or a folder without its "stopped here" marker.
 func TestDeleteFoldersDeletesOnlyTheExpiredStoppedFolder(t *testing.T) {
 	server := s3test.NewServer()
 	defer server.Close()

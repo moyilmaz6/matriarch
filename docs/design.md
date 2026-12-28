@@ -92,7 +92,7 @@ A commit is acknowledged when 2 of 3 members hold it, so it always sits in two z
 
 A commit is acknowledged when 3 of 5 members hold it, so it always sits in two zones. Any one zone or any two members can fail and writes continue.
 
-## Decided principles
+## Principles
 
 - Synchronous commit always. No async, no relaxed mode.
 - Reject a write before losing one.
@@ -180,7 +180,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 
 ## One log
 
-**Decided**
+**Rules**
 - Term starts and membership changes are records in Postgres's own log, confirmed by the majority like any write. There is no second log.
 - How far a member's history goes is read from the log on its disk, never asked from the running Postgres.
 - What a member reports of its log is synced to its disk first.
@@ -188,7 +188,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - Agents run the vote and each saves its own vote on its disk. Everything else that was agreed is in the log.
 - The truth is the log on the members' disks. S3 holds a copy. Kubernetes holds none.
 
-**Conditions, from the test on Postgres 19 RC2**
+**Conditions**
 - The term record is repeated regularly and a fixed amount of log is kept, so one is always on the disk.
 - An old primary keeps enough log to rejoin by rewinding. A rewind keeps the member. If it cannot rewind, its disk is replaced like a lost one, by a new member. This saves time only; safety never depends on it.
 
@@ -258,7 +258,6 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - No confirmed write is lost by this: those are held by the majority of members. What is given up is going back in time across the gap.
 - When S3 returns and log was let go, the cable takes a fresh copy and the report names the exact gap.
 - A member lost meanwhile is replaced once S3 answers again: the controller holds its round while it cannot read the store. Writes go on with the members left.
-- Later upgrade: stopping writes instead of letting held log go, as a setting.
 
 **1 instance**
 - Commits wait. A commit gets its yes only once the store holds its log.
@@ -339,15 +338,6 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - History is compared by term first, then position.
 - The member that wins the vote is the primary.
 
-**Deferred**
-- A record in S3 on every failover, so a lone surviving primary recovers alone.
-- A cloud attestation that a disk is destroyed, in place of the human.
-
-**Tested on Postgres 19 RC2**
-- Holds: a member told to stop following stays stopped, also after a crash.
-- Holds: a new primary enforces the commit rule from its first commit.
-- Holds: a member's term is read from its disk, also when Postgres is stopped.
-
 ## Member lifecycle: one way in
 
 - Member starts
@@ -371,7 +361,7 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - Diverged → Serving again
 - Empty disk → Serving again
 
-**Decided**
+**Rules**
 - Every start is as a standby, including a restarted primary.
 - A primary exists only by winning a vote.
 - An empty disk is a new member. It starts confirming as the first step of its admission.
@@ -384,7 +374,6 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - A disk whose log cannot be read says so, does not vote, and is replaced like a lost one.
 - A removed member's disk is erased once the cluster is whole without it and the cluster's log holds all of its log. A diverged or unreadable disk is kept and listed. A disk that does not answer is never erased.
 - A removed member's disk keeps its slot until the slot is needed for a new disk. Then it is set aside: its pod is removed and its disk is kept.
-- Later upgrade: setting aside a broken disk for inspection, as a mode set by configuration.
 
 ## Client contract
 
@@ -415,7 +404,6 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - Kubernetes sends connections only to a member that serves: its agent runs and its Postgres is up. Each agent says so on a plain port that tells nothing else. A member that hangs or is copying leaves the names within seconds; until it has, a connection that reaches it fails after the two-second connect timeout.
 - The client verifies the server against the issuer's root, the `ca.crt` in its Secret. The application mounts its Secret at a fixed path.
 - The door is not needed for safety. A wrong route only refuses writes.
-- Later upgrade: pooling, and holding a connection across a primary change.
 
 ## Accepted trade-offs
 
@@ -506,11 +494,6 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - It is the same founding act as a restore after loss, with a chosen point in time.
 - How often copies are taken and how long they are kept are settings.
 
-**Later upgrades**
-- Matriarch writing to two stores itself.
-- The controller deletes with credentials of its own, so members' credentials cannot delete.
-- None of these changes anything else in the model.
-
 ## Reads
 
 - Standbys serve reads in the home region. With one instance, that instance serves them.
@@ -522,7 +505,6 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 - Three Postgres instances in one region belong in the 3 or 5 mode. Replicas are for other regions.
 - Matriarch builds no network: it is handed the addresses. A replica is installed in its region with its own config, naming the endpoint it serves, the store, the key and the home write name, and its own controller rolls it like any instance.
 - A replica install rolls one replica at a time: one that serves reads once every other replica's pod is ready, one whose agent says it serves none at once.
-- Later: read replicas built ahead from the follower's folder before a major switch, so the region's reads have no gap.
 - There is one read name in each region, separate from the write name. A door behind it forwards to an instance that serves reads. With 3 or 5, reads never land on the primary. In another region, the read name goes to its replicas.
 - Every read instance judges its own freshness against the newest log it can see: a standby against what the primary streams, or, with no primary heard, what the store holds; a replica against what the store holds. It can always fetch from the store.
 - It serves reads while it is within the lag limit and stops while it is not. One that can reach neither the primary nor the store cannot tell, and stops. The limit is a setting.
@@ -693,9 +675,8 @@ A commit is acknowledged when 3 of 5 members hold it, so it always sits in two z
 | Store down, one instance | Commits wait for the store | Stops, recovers alone |
 | Bad Matriarch rollout | One member first, proven in a real handover | Caught early, not guaranteed |
 
-## Known edges, for building
+## Known edges
 
-None of these changes the model. They are things to get right when building.
 - The controller's yes is for one specific act and is checked again at the moment of acting. Any failure in between cancels it.
 - A member serves reads only after its disk check, once it is serving again.
 - At 4 members on the way from 3 to 5, losing the zone that holds two of them stops writes until it returns. Brief and accepted.
@@ -705,7 +686,7 @@ None of these changes the model. They are things to get right when building.
 - A cluster that does not serve, or is closed for a switch, keeps every login but Matriarch's out. Postgres words the refusal as too many connections; the report says the true reason.
 - A write made with synchronous_commit off is not confirmed. Matriarch reports it when it is set for a database or a role; it does not undo it.
 - A commit cancelled while it waits, by a client cancel or a statement_timeout, is committed locally with only a warning, so it is not confirmed.
-- A slow but not dead primary: no rule yet. Lasting slowness may later become a reason for a handover.
+- A slow but not dead primary is not replaced.
 - A new version that becomes primary and then confirms nothing is the slow primary above: nobody votes it out. A human deletes its pod and the old majority takes over.
 - A disk that was cloned or rolled back is outside what the model protects against.
 - A read replica that followed a dead history rebuilds from S3.
@@ -715,14 +696,3 @@ None of these changes the model. They are things to get right when building.
 - A bad page on the primary keeps every copy from counting until another member leads. The report names the page.
 - The rollout's trial handover passes only when the upgraded member has become primary and confirmed writes with the old-version majority.
 - While a lost member is being replaced, the cluster has 4 members for a moment. Losing another member in that moment stops writes until one returns. If none can, it is handled like the bad day. Rare and accepted.
-
-## Later
-
-What is not built, in one place. Each is recorded in the section named after it; none has a design yet.
-- Pooling, and holding a connection across a primary change. ("Client endpoint")
-- Matriarch writing to two stores itself. ("Backups: the cable")
-- Stopping writes instead of letting held log go, as a setting. ("When S3 is down")
-- The controller deletes with credentials of its own, so members' credentials cannot delete. ("Backups: the cable")
-- A rule for a slow but not dead primary. ("Known edges")
-- The set-aside mode and its settings. ("Member lifecycle: one way in")
-- Read replicas built ahead from the follower's folder before a major switch, so the region's reads have no gap. ("Reads")

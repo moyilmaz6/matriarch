@@ -18,7 +18,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// Holder is what a certificate names: Name is its subject's common name, DNS the names it may serve under, Namespace and Endpoint the database it belongs to, as its subject's organization and organizational unit; a certificate that ServesOnly cannot connect.
 type Holder struct {
 	Name       string
 	DNS        []string
@@ -27,12 +26,10 @@ type Holder struct {
 	ServesOnly bool
 }
 
-// Identity is the database a certificate belongs to: its subject's one organization, the namespace, and its one organizational unit, the endpoint.
 type Identity struct {
 	Namespace, Endpoint string
 }
 
-// IdentityOf reads the database a certificate belongs to; a certificate that names none, or more than one, belongs to none.
 func IdentityOf(c *x509.Certificate) (Identity, error) {
 	o, ou := c.Subject.Organization, c.Subject.OrganizationalUnit
 	if len(o) != 1 || len(ou) != 1 || o[0] == "" || ou[0] == "" {
@@ -41,26 +38,22 @@ func IdentityOf(c *x509.Certificate) (Identity, error) {
 	return Identity{Namespace: o[0], Endpoint: ou[0]}, nil
 }
 
-// Issued is a holder's certificate and key, and the certificate of the authority that issued it, all PEM: a holder's Secret as cert-manager keeps it.
 type Issued struct {
 	Cert      []byte
 	Key       []byte
 	Authority []byte
 }
 
-// Equal says whether o holds the same bytes.
 func (i Issued) Equal(o Issued) bool {
 	return bytes.Equal(i.Cert, o.Cert) && bytes.Equal(i.Key, o.Key) && bytes.Equal(i.Authority, o.Authority)
 }
 
-// File names in a holder's directory, the keys of its Secret; AuthorityFile is also the application's Secret's key, so a mounted Secret is a holder's directory.
 const (
 	CertFile      = "tls.crt"
 	KeyFile       = "tls.key"
 	AuthorityFile = endpoint.KeyAuthorityCert
 )
 
-// Keeper is a holder's current certificate; its TLS config requires a client certificate and checks the peer's chain against the current authority, never a host name.
 type Keeper struct {
 	mu      sync.Mutex
 	issued  Issued
@@ -72,7 +65,6 @@ type Keeper struct {
 	checked time.Time
 }
 
-// Keep makes the issued certificate the current one.
 func (k *Keeper) Keep(i Issued) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -96,7 +88,6 @@ func (k *Keeper) keep(i Issued) error {
 	return nil
 }
 
-// Current is the certificate kept now; false before the first Keep.
 func (k *Keeper) Current() (Issued, bool) {
 	k.refresh()
 	k.mu.Lock()
@@ -104,7 +95,6 @@ func (k *Keeper) Current() (Issued, bool) {
 	return k.issued, k.kept
 }
 
-// TLS is one config for both sides of a connection; it is never nil, and its handshakes fail until the first Keep.
 func (k *Keeper) TLS() *tls.Config {
 	config := k.side(x509.ExtKeyUsageServerAuth)
 	config.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
@@ -113,7 +103,6 @@ func (k *Keeper) TLS() *tls.Config {
 	return config
 }
 
-// side is the config for one side, whose peer must hold the given use.
 func (k *Keeper) side(peerUse x509.ExtKeyUsage) *tls.Config {
 	return &tls.Config{
 		MinVersion:           tls.VersionTLS13,
@@ -174,7 +163,6 @@ func (k *Keeper) verify(peer []*x509.Certificate, use x509.ExtKeyUsage) error {
 	return nil
 }
 
-// MemberNames is a regular expression for the subject, as Postgres reads it in RFC 2253, of every member of the database the certificate belongs to: the certificate's own subject with any slot's name in place of its common name.
 func MemberNames(c *x509.Certificate) (string, error) {
 	if _, err := IdentityOf(c); err != nil {
 		return "", err
@@ -187,7 +175,6 @@ func MemberNames(c *x509.Certificate) (string, error) {
 	return "^" + regexp.QuoteMeta(subject[:i]) + "CN=slot-[0-9]+" + regexp.QuoteMeta(subject[i+len(cn):]) + "$", nil
 }
 
-// Leaf is the holder's certificate in a holder's directory as read.
 func (i Issued) Leaf() (*x509.Certificate, error) {
 	pair, err := tls.X509KeyPair(i.Cert, i.Key)
 	if err != nil {
@@ -196,7 +183,6 @@ func (i Issued) Leaf() (*x509.Certificate, error) {
 	return pair.Leaf, nil
 }
 
-// FromDir is the Keeper of a holder whose files sit in dir; it reads them again at most once a second and keeps the last good pair when a read fails.
 func FromDir(dir string) (*Keeper, error) {
 	k := &Keeper{dir: dir}
 	i, err := ReadDir(dir)
@@ -228,7 +214,6 @@ func (k *Keeper) refresh() {
 	_ = k.keep(i)
 }
 
-// ReadDir reads a holder's directory as it is now.
 func ReadDir(dir string) (Issued, error) {
 	var i Issued
 	for file, into := range map[string]*[]byte{CertFile: &i.Cert, KeyFile: &i.Key, AuthorityFile: &i.Authority} {

@@ -1,4 +1,3 @@
-# Read replicas of orders in another region, serving reads there.
 # See "Read replicas" in runbook.md for the Secrets and issuer it needs.
 apiVersion: matriarch.moyilmaz.com/v1alpha1
 kind: Postgres

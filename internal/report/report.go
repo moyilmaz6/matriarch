@@ -1,4 +1,4 @@
-// Package report makes the status from what the controller knows, and the events for what changed in it.
+// Package report makes the status, the events and the metrics.
 package report
 
 import (
@@ -28,10 +28,8 @@ func (a Answer) String() string {
 	return [...]string{status.Healthy, status.Recovering, status.NeedsYou}[a]
 }
 
-// Recent is how long a reading counts as read recently.
 const Recent = time.Minute
 
-// Reading is one measured number; a zero At means it was never measured, which is reported as unknown.
 type Reading[T any] struct {
 	Value T
 	At    time.Time
@@ -41,7 +39,6 @@ func (r Reading[T]) Known(now time.Time, within time.Duration) bool {
 	return !r.At.IsZero() && now.Sub(r.At) <= within
 }
 
-// Numbers shows whether each promise is being kept.
 type Numbers struct {
 	NotWhole      Reading[time.Duration]
 	ArchiveBehind Reading[time.Duration]
@@ -50,37 +47,30 @@ type Numbers struct {
 	DiskLeft      Reading[time.Duration]
 }
 
-// A disk is about to fill when it is cluster.DiskFull used, or will be within DiskSoon.
 const (
 	DiskSoon = 72 * time.Hour
 )
 
-// Config is the fingerprint of the config handed over the round was decided from; Settled is whether the round left nothing to do for it.
 type Report struct {
-	At       time.Time
-	Answer   Answer
-	Doing    string
-	Why      string
-	Question string
-	Refusal  string
-	Config   string
-	Settled  bool
-	// Kept are the disks kept outside every slot and Seated the slots that hold a removed member's disk; neither changes the answer.
-	Kept    []string
-	Seated  []string
-	Numbers Numbers
-	// Serves is whether the application is let in; Follows is the cluster this one follows, empty when it follows none; Followers are the clusters following it.
+	At        time.Time
+	Answer    Answer
+	Doing     string
+	Why       string
+	Question  string
+	Refusal   string
+	Config    string
+	Settled   bool
+	Kept      []string
+	Seated    []string
+	Numbers   Numbers
 	Serves    bool
 	Follows   string
 	Followers []status.Follower
-	// OldKeys are the ids of the keys after the first in the key file that no object in the store is sealed with any more: their lines can go.
-	OldKeys []string
-	// Settings are every Postgres setting with where it came from; Lowered names each database and role with synchronous_commit lowered.
-	Settings []status.Setting
-	Lowered  []string
+	OldKeys   []string
+	Settings  []status.Setting
+	Lowered   []string
 }
 
-// Round is what one controller round saw, from which Make forms the report; Place is the configured place as read recently, zero when not. Replicas is a replica install's round, which keeps no archive. Standbys is how many instances report a lag: every member but the primary, or every read replica.
 type Round struct {
 	At                            time.Time
 	Whole                         bool
@@ -101,7 +91,6 @@ type Round struct {
 	Lowered                       []string
 }
 
-// Loss is written after a majority of disks is lost and kept in the archive; a zero Since or Until means unknown.
 type Loss struct {
 	Cut      cluster.History        `json:"cut"`
 	Source   string                 `json:"source"`
@@ -113,7 +102,6 @@ type Loss struct {
 	SetAside []string               `json:"setAside"`
 }
 
-// Make never answers healthy about something it has not measured recently, nor while the archive is not written and whole.
 func Make(r Round) Report {
 	rep := Report{At: r.At, Doing: r.Doing, Why: r.Why, Question: r.Question, Refusal: r.Refusal, Config: r.Config, Kept: r.Kept, Seated: r.Seated, Numbers: r.Numbers, Serves: r.Serves, Follows: r.Follows, Followers: r.Followers, OldKeys: r.OldKeys, Settings: r.Settings, Lowered: r.Lowered}
 	unknown := r.Numbers.unknown(r.At, r.Replicas, r.Standbys)
@@ -174,10 +162,8 @@ func (n Numbers) unknown(now time.Time, replicas bool, standbys int) []string {
 	return names
 }
 
-// NoReport is why nothing is known when the controller cannot say more.
 const NoReport = "the controller has made no report lately; the state is unknown"
 
-// Stale is the report as it stands at now: one not made within is no longer believed, and never healthy; why says why none was made.
 func Stale(r Report, now time.Time, within time.Duration, why string) Report {
 	if r.At.IsZero() || (r.Answer == Healthy || r.Settled) && now.Sub(r.At) > within {
 		r.Answer, r.Doing, r.Why, r.Settled = Recovering, "waiting", why, false
@@ -185,14 +171,12 @@ func Stale(r Report, now time.Time, within time.Duration, why string) Report {
 	return r
 }
 
-// Event is one thing said as a Kubernetes event on the Postgres object.
 type Event struct {
 	Warning bool
 	Reason  string
 	Message string
 }
 
-// Event reasons.
 const (
 	ReasonHealthy         = "Healthy"
 	ReasonRecovering      = "Recovering"
@@ -210,7 +194,6 @@ const (
 	ReasonEndpointMoved   = "EndpointMoved"
 )
 
-// Say is what to say when the report goes from last to now: a change of answer, of question or of a refusal's reason is said once, and nothing else is said again.
 func Say(last, now Report) []Event {
 	var events []Event
 	if last.At.IsZero() || now.Answer != last.Answer || now.Answer == NeedsYou && now.Question != last.Question {
@@ -230,7 +213,6 @@ func (r Report) sentence() string {
 	return strings.TrimSpace(r.Doing + ": " + r.Why)
 }
 
-// Metric names.
 const (
 	MetricAnswer         = "matriarch_answer"
 	MetricNotWhole       = "matriarch_not_whole_seconds"
@@ -242,10 +224,8 @@ const (
 	MetricServes         = "matriarch_serves"
 )
 
-// Label is one label of a metric.
 type Label struct{ Name, Value string }
 
-// Labeled is one report and the labels every one of its metrics carries.
 type Labeled struct {
 	Labels []Label
 	Report Report
@@ -253,7 +233,6 @@ type Labeled struct {
 
 var metrics = []string{MetricAnswer, MetricServes, MetricNotWhole, MetricArchiveBehind, MetricProvenRestore, MetricLag, MetricDiskLeft, MetricFollowerBehind}
 
-// WriteMetrics writes the reports in the Prometheus text format, each metric once with a sample of each report; a number not known recently is left out, never written as zero.
 func WriteMetrics(w io.Writer, reports []Labeled, now time.Time) error {
 	samples := map[string][]string{}
 	for _, l := range reports {
@@ -314,7 +293,6 @@ func labels(ls []Label) string {
 	return "{" + strings.Join(pairs, ",") + "}"
 }
 
-// WriteStatus writes the report as JSON; a number not known recently is null.
 func WriteStatus(w io.Writer, r Report, now time.Time) error {
 	s := status.Status{At: r.At, Answer: r.Answer.String(), Doing: r.Doing, Why: r.Why, Question: r.Question, Refusal: r.Refusal, Config: r.Config, Settled: r.Settled}
 	s.Kept, s.Seated = append([]string{}, r.Kept...), append([]string{}, r.Seated...)

@@ -10,7 +10,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-// putOnce files plain under key if absent, zstd-compressed when packed and sealed; the same content already there counts as filed and other content, or an object that does not open, is ErrDiffers.
 func putOnce(ctx context.Context, store *seal.Store, key string, plain []byte, packed bool) error {
 	body := plain
 	if packed {

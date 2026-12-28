@@ -10,7 +10,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// SetCommitRule returns, for a running Postgres, once a fresh session reads the new rule back; commits that start after that are under it.
 func (p *Postgres) SetCommitRule(ctx context.Context, rule cluster.CommitRule) error {
 	if rule.Members.Size() == 0 {
 		return fmt.Errorf("set commit rule: no members")
@@ -26,7 +25,6 @@ func (p *Postgres) SetCommitRule(ctx context.Context, rule cluster.CommitRule) e
 	return wrap("set commit rule", p.applied(ctx, "synchronous_standby_names", value, false))
 }
 
-// SetStoreRule makes the stand-in the only synchronous standby, so a commit returns only once the store holds its log; for a running Postgres it returns once a fresh session reads the rule back.
 func (p *Postgres) SetStoreRule(ctx context.Context) error {
 	if err := p.setting(ruleFile, "synchronous_standby_names", cluster.StoreStandby); err != nil {
 		return fmt.Errorf("set the store rule: %w", err)

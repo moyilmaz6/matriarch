@@ -2,8 +2,6 @@ package kube
 
 import "encoding/json"
 
-// The objects carry only the fields Matriarch reads or writes, with the API's own JSON names.
-
 type Labels map[string]string
 
 type TypeMeta struct {
@@ -24,15 +22,13 @@ type Meta struct {
 	OwnerReferences   []OwnerReference  `json:"ownerReferences,omitempty"`
 }
 
-// OwnerReference lets Kubernetes delete an object once its owner is deleted.
 type OwnerReference struct {
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
-	Name       string `json:"name"`
-	UID        string `json:"uid"`
-	Controller *bool  `json:"controller,omitempty"`
-	// BlockOwnerDeletion is kept as read, so a list of owners written back loses nothing.
-	BlockOwnerDeletion *bool `json:"blockOwnerDeletion,omitempty"`
+	APIVersion         string `json:"apiVersion"`
+	Kind               string `json:"kind"`
+	Name               string `json:"name"`
+	UID                string `json:"uid"`
+	Controller         *bool  `json:"controller,omitempty"`
+	BlockOwnerDeletion *bool  `json:"blockOwnerDeletion,omitempty"`
 }
 
 type Pod struct {
@@ -172,13 +168,11 @@ type LabelSelectorRequirement struct {
 }
 
 type PodStatus struct {
-	Phase string `json:"phase,omitempty"`
-	// Reason and Message say why a pod ended that Kubernetes ended, as when it evicts one.
-	Reason     string         `json:"reason,omitempty"`
-	Message    string         `json:"message,omitempty"`
-	PodIP      string         `json:"podIP,omitempty"`
-	Conditions []PodCondition `json:"conditions,omitempty"`
-	// ContainerStatuses are those of the containers, not of the init containers.
+	Phase             string            `json:"phase,omitempty"`
+	Reason            string            `json:"reason,omitempty"`
+	Message           string            `json:"message,omitempty"`
+	PodIP             string            `json:"podIP,omitempty"`
+	Conditions        []PodCondition    `json:"conditions,omitempty"`
 	ContainerStatuses []ContainerStatus `json:"containerStatuses,omitempty"`
 }
 
@@ -189,7 +183,6 @@ type ContainerStatus struct {
 	LastState    ContainerState `json:"lastState,omitzero"`
 }
 
-// ContainerState is the one of running, waiting and terminated that holds, or none.
 type ContainerState struct {
 	Running    *struct{}            `json:"running,omitempty"`
 	Waiting    *ContainerWaiting    `json:"waiting,omitempty"`
@@ -201,7 +194,6 @@ type ContainerWaiting struct {
 	Message string `json:"message,omitempty"`
 }
 
-// ContainerTerminated carries the container's exit code and its termination message.
 type ContainerTerminated struct {
 	ExitCode int32  `json:"exitCode"`
 	Reason   string `json:"reason,omitempty"`
@@ -215,7 +207,6 @@ type PodCondition struct {
 	Message string `json:"message,omitempty"`
 }
 
-// Claim is a PersistentVolumeClaim: one data disk.
 type Claim struct {
 	TypeMeta
 	Meta   Meta        `json:"metadata"`
@@ -254,7 +245,6 @@ type ServiceSpec struct {
 	TrafficDistribution      string `json:"trafficDistribution,omitempty"`
 }
 
-// PodDisruptionBudget limits what Kubernetes itself may evict at once; MinAvailable and MaxUnavailable are each a number or a percentage, and only one is set.
 type PodDisruptionBudget struct {
 	TypeMeta
 	Meta Meta       `json:"metadata"`
@@ -303,7 +293,6 @@ type ObjectRef struct {
 	UID        string `json:"uid,omitempty"`
 }
 
-// Certificate is cert-manager's: it keeps SecretName holding a key and a certificate from IssuerRef, with the issuer's ca.crt.
 type Certificate struct {
 	TypeMeta
 	Meta   Meta              `json:"metadata"`
@@ -329,7 +318,6 @@ type CertificateSubject struct {
 	OrganizationalUnits []string `json:"organizationalUnits,omitempty"`
 }
 
-// SecretTemplate is the labels and annotations cert-manager puts on the Secret it keeps.
 type SecretTemplate struct {
 	Labels      Labels            `json:"labels,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`

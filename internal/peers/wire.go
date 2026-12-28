@@ -16,13 +16,11 @@ type envelope struct {
 	Body     json.RawMessage   `json:"body"`
 }
 
-// address is the name and identity a message is sealed with and checked against.
 type address struct {
 	name     string
 	identity cluster.ClusterID
 }
 
-// foreign says why e is addressed to another cluster: another name, or another identity when both are known.
 func (a address) foreign(e envelope) (string, bool) {
 	switch {
 	case e.Cluster != a.name:

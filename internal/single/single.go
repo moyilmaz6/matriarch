@@ -15,28 +15,22 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/founding"
 )
 
-// Postgres is the body's Postgres with what only one instance asks of it.
 type Postgres interface {
 	agent.Postgres
 	StartPrimary(ctx context.Context) error
-	// Close closes every database to every login but Matriarch's and ends their sessions.
 	Close(ctx context.Context) (cluster.Position, error)
 	SetStoreRule(ctx context.Context) error
 	Write(ctx context.Context, record cluster.Record) error
 	Create(ctx context.Context) error
 	StartPrivately(ctx context.Context) error
-	// Reached is the end of the last whole record the disk holds of history number, while it holds the segment where at lies; zero otherwise.
 	Reached(ctx context.Context, number cluster.Term, at cluster.Position) (cluster.Position, error)
-	// Older says the data directory is of an older major than the image's programs; Upgrade converts it, unfit naming what the image lacks when it cannot.
 	Older() bool
 	Upgrade(ctx context.Context) (unfit string, err error)
-	// Ahead starts a placed copy privately as a standby that replays the log of place as it is shipped, up to history number highest, checked as an upgrade checks it while it is of the older major: unfit names what the image lacks. CatchUp replays it to point, taking no history above highest, and promotes it.
 	Ahead(ctx context.Context, place string, highest cluster.Term) (unfit string, err error)
 	CatchUp(ctx context.Context, place string, highest cluster.Term, point cluster.Point) error
 	agent.StopLog
 }
 
-// Place is the store's markers beside what the store holds; a founding and a restore need it, and an instance that runs on its disk only its own "stopped here" marker.
 type Place interface {
 	State(ctx context.Context) (cluster.PlaceState, error)
 	Sources(ctx context.Context, until cluster.Moment) ([]cluster.Source, error)
@@ -45,32 +39,27 @@ type Place interface {
 	agent.StopPlace
 }
 
-// Desired reads the config again every round.
 type Desired interface {
 	Wanted(ctx context.Context) (Wanted, error)
 }
 
-// Wanted is what the config asks of one instance: what a founding should do, the store it writes to, and whether it stops here.
 type Wanted struct {
 	Founding founding.Intent
 	Store    string
 	Stop     bool
 }
 
-// Standin is the synchronous standby the instance's commits wait on; Freeze keeps it from reporting past what it last held, which it returns, until Thaw.
 type Standin interface {
 	Received() cluster.Position
 	Freeze() cluster.History
 	Thaw()
 }
 
-// Config: PlaceWait bounds one reading of the place.
 type Config struct {
 	PlaceWait time.Duration
 	Desired   Desired
 }
 
-// Single is the role of one instance, run on the agent's body: no vote and no peers; a commit gets its yes only once the store holds its log as the instance wrote it, and an instance that meets other bytes where its log goes gives no more yeses.
 type Single struct {
 	body    *agent.Agent
 	base    agent.Config
@@ -97,13 +86,11 @@ type Single struct {
 	running    running
 }
 
-// running is the cluster the disk's log names as the last round read it; the place reads it off the round, under mu.
 type running struct {
 	mu sync.Mutex
 	id cluster.ClusterID
 }
 
-// foundingState is the founding or restore as the last round decided it: on while a founding decides, what it waits for, why it is refused, the copy a fill found short, the copy the last restore filled from, and whether the founder's disk was made in this run.
 type foundingState struct {
 	on      bool
 	waits   string
@@ -115,13 +102,11 @@ type foundingState struct {
 	ahead   bool
 }
 
-// stop is the stop the config asks for as this run of the agent made it: closed once the instance is closed to the application and the stand-in frozen at last, what it last reported held.
 type stop struct {
 	closed bool
 	last   cluster.History
 }
 
-// place is the place as last read first-hand since the founding last changed; asked counts those changes, so a read started before one is dropped.
 type place struct {
 	state     cluster.PlaceState
 	sources   []cluster.Source
@@ -146,28 +131,24 @@ func (s *Single) Open(context.Context) error {
 
 func (s *Single) LastWord(context.Context) { s.unserve() }
 
-// Running is the cluster the disk's log names as the last round read it, empty for an empty disk and while a move builds the disk from another cluster: a running cluster's folder is its own, and the founding claim is read only at a founding, with an empty disk or a disk built ahead.
 func (s *Single) Running() cluster.ClusterID {
 	s.running.mu.Lock()
 	defer s.running.mu.Unlock()
 	return s.running.id
 }
 
-// Flushed is the fact the cable of one instance ships: the fact the last round published, up to the end of the log Postgres has sent the stand-in.
 func (s *Single) Flushed() cluster.Confirmed {
 	c := s.body.Confirmed()
 	c.History.End = min(c.History.End, s.standin.Received())
 	return c
 }
 
-// Round is one round; while a founding decides, the body leaves Postgres as it is at the end.
 func (s *Single) Round(ctx context.Context) error {
 	err := s.round(ctx)
 	s.body.Hold(s.founding.on)
 	return err
 }
 
-// round observes and decides: a disk of 3 or 5 is refused, the founding comes first, then an empty disk is restored from the store, and a disk that holds the log runs as the primary on it. The founding's fact stays published while its steps run aside, so the log its stop writes reaches the store and the stand-in lets Postgres stop.
 func (s *Single) round(ctx context.Context) error {
 	switch w, err := s.cfg.Desired.Wanted(ctx); {
 	case err == nil:
@@ -246,7 +227,6 @@ func (s *Single) round(ctx context.Context) error {
 	return s.run(ctx, log, state)
 }
 
-// observe reads the log and then Postgres; a Postgres slower than primaryLost does not answer.
 func (s *Single) observe(ctx context.Context) (cluster.Log, cluster.PostgresState, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.base.Timers.PrimaryLost)
 	defer cancel()
@@ -261,12 +241,10 @@ func (s *Single) observe(ctx context.Context) (cluster.Log, cluster.PostgresStat
 	return log, state, nil
 }
 
-// began is whether this instance wrote the term start of the disk's own history: a disk restored from the store has not, and serves only once it is checked against the store.
 func (s *Single) began(log cluster.Log) bool {
 	return !log.Empty() && log.Term.Term == log.History().Term && log.Term.Primary == s.base.Self
 }
 
-// run keeps the disk's Postgres the primary on its own history, once its folder is read not to be stopped here: the store rule is set before it starts, a restored disk is checked against the store before its term start, the term start is repeated every RepeatEvery of log, and the instance serves writes and reads once it began.
 func (s *Single) run(ctx context.Context, log cluster.Log, state cluster.PostgresState) error {
 	stopped, known := s.stopping.Stopped(ctx, log.Cluster)
 	s.unread = !known
@@ -340,7 +318,6 @@ func (s *Single) writeTermStart(ctx context.Context, log cluster.Log) error {
 	return nil
 }
 
-// stopHere stops the instance the way a member stops: it closes a running Postgres to the application, off the round, and freezes what the stand-in reports, once, so no write gets its yes past what the stand-in last reported held; the "stopped here" marker is written from a listing taken after that, which reaches it. The disk's own fact stays published, so the cable ships the log the close and the stop write. A Postgres that does not run is not started again.
 func (s *Single) stopHere(ctx context.Context, log cluster.Log, state cluster.PostgresState) {
 	s.body.Confirm(own(log))
 	s.unserve()
@@ -361,12 +338,10 @@ func (s *Single) stopHere(ctx context.Context, log cluster.Log, state cluster.Po
 	s.stopping.Here(ctx, log.Cluster, s.stop.last, "", "its last write that got a yes")
 }
 
-// own is the fact of the disk's own history: every position Postgres flushes on it, as far as the stand-in received it.
 func own(log cluster.Log) cluster.Confirmed {
 	return cluster.Confirmed{Cluster: log.Cluster, History: cluster.History{Term: log.History().Term, End: math.MaxUint64}, Lineage: log.Lineage}
 }
 
-// idle is a round where the instance does not serve: it publishes no fact, lets nobody in, and its doors and readiness close.
 func (s *Single) idle() {
 	s.body.Confirm(cluster.Confirmed{})
 	if s.open {
@@ -390,7 +365,6 @@ func (s *Single) refuse(why string) {
 	s.founding.refused = why
 }
 
-// Receive answers only the controller's StatusRequest; one instance gives no other answer.
 func (s *Single) Receive(_ context.Context, in cluster.Inbound) {
 	switch in.Message.(type) {
 	case cluster.Status:
@@ -401,7 +375,6 @@ func (s *Single) Receive(_ context.Context, in cluster.Inbound) {
 	}
 }
 
-// statusAnswer is what the instance knows first-hand; a disk built ahead answers as no cluster's, with no membership: its log is its source's.
 func (s *Single) statusAnswer() cluster.StatusAnswer {
 	role, lag := cluster.Standby, int64(-1)
 	if s.serves {

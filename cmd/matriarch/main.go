@@ -1,6 +1,5 @@
-// Command matriarch is the operator, and the agent beside every Postgres, in one binary.
-//
-// The binary verifies an https store by the CA roots it carries, wherever it runs: the Postgres image holds one self-signed certificate, which Go would take for the system's roots.
+// Command matriarch is the operator and the agent beside every Postgres.
+// The Postgres image holds one self-signed certificate, which Go would take for the system's roots.
 //
 //go:debug x509usefallbackroots=1
 package main
@@ -59,9 +58,9 @@ var version = "dev"
 
 var (
 	errUsage = errors.New("usage: matriarch operator|version|agent|take|fetch-log|copy|probe|prove|count [flags]")
-	// errNotInArchive exits 1: Postgres takes it as the end of what the archive holds.
+	// Exit 1: Postgres takes it as the end of what the archive holds.
 	errNotInArchive = errors.New("not in the archive")
-	// errAbortRecovery exits 126, which Postgres treats as fatal: a promoting restore stops rather than end on a short history.
+	// Exit 126: Postgres treats it as fatal, so a promoting restore stops rather than end on a short history.
 	errAbortRecovery = errors.New("the archive cannot be read; recovery stops")
 )
 
@@ -195,7 +194,6 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 		Old:        controller.OldDir,
 		Folder: func(ctx context.Context) (string, error) {
 			id, err := folder(ctx)
-			// With the store unreachable and no cluster in the disk's log yet, fetch-log finds the folder itself when it fetches.
 			if errors.Is(err, cluster.ErrUnreachable) {
 				return "", nil
 			}
@@ -220,7 +218,6 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 		running = func() cluster.ClusterID { return s.Running() }
 	}
 	places = newPlace(fromFile(cfg, *configPath), creds, sealed, cab, running, major, log)
-	// A member's own folder is its disk's log's cluster, or the claimed one while its disk is built from that cluster; a disk whose log names none reads the founding claim.
 	folder = func(ctx context.Context) (cluster.ClusterID, error) {
 		own, err := pg.ReadLog(ctx)
 		switch {
@@ -262,7 +259,6 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 	if one {
 		stand := standin.New(standin.Config{Socket: *data, Fact: body.Confirmed}, log)
 		s = single.New(body, single.Config{PlaceWait: timers.PlaceWait, Desired: singleFile(*configPath)}, pg, places, stand)
-		// The stand-in and the cable outlive the round loop, so the log Postgres writes as the agent stops it reaches the store and the stand-in lets it stop.
 		shipping, stopShipping := context.WithCancel(context.WithoutCancel(ctx))
 		err = together(ctx, network.Serve, func(ctx context.Context) error { defer stopShipping(); return body.Run(ctx, s) },
 			func(context.Context) error { return stand.Run(shipping) },
@@ -296,7 +292,6 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 	return err
 }
 
-// serveDoor listens on port of every interface and forwards to what d's target names.
 func serveDoor(port int, d *door.Door) func(context.Context) error {
 	return func(ctx context.Context) error {
 		ln, err := net.Listen("tcp", ":"+strconv.Itoa(port))
@@ -307,7 +302,6 @@ func serveDoor(port int, d *door.Door) func(context.Context) error {
 	}
 }
 
-// serveReady answers Kubernetes on the ready port: 200 while the member serves, 503 otherwise.
 func serveReady(ready func() bool) func(context.Context) error {
 	return func(ctx context.Context) error {
 		mux := http.NewServeMux()
@@ -330,7 +324,6 @@ func serveReady(ready func() bool) func(context.Context) error {
 	}
 }
 
-// keeperTLS is the mutual TLS of the holder whose certificate files sit in dir.
 func keeperTLS(dir string) (*tls.Config, error) {
 	keeper, err := authority.FromDir(dir)
 	if err != nil {
@@ -341,7 +334,6 @@ func keeperTLS(dir string) (*tls.Config, error) {
 
 const silentFor = 10 * time.Second
 
-// runFetchLog is Postgres's restore_command: fetch-log -config C -segment BYTES [-archive-key K] [-store-authority A] [-place P] [-silent F] [-strict] [-own N] %f %p; P is a folder, <store>/<cluster id>, and without -place it reads the folder the config's founding claimed. F is the file whose time is when the store last gave no answer: unless strict, nothing is asked for silentFor after it, so a Postgres that starts and asks for file after file waits for a silent store once.
 func runFetchLog(ctx context.Context, log *slog.Logger, args []string) error {
 	flags := flag.NewFlagSet(controller.CommandFetchLog, flag.ContinueOnError)
 	configPath := flags.String(controller.FlagConfig, controller.ConfigFile, "the cluster's desired state")
@@ -394,7 +386,6 @@ func runFetchLog(ctx context.Context, log *slog.Logger, args []string) error {
 	return errNotInArchive
 }
 
-// fromFile reads the config file at each call, cfg while it cannot be read.
 func fromFile(cfg rendered.Config, configPath string) func() rendered.Config {
 	return func() rendered.Config {
 		now, err := load(configPath)
@@ -405,7 +396,6 @@ func fromFile(cfg rendered.Config, configPath string) func() rendered.Config {
 	}
 }
 
-// newPlace reads the places and the founding mark from the config at each use; running is the cluster that runs, nil where the place is read only at a founding or with an empty disk; major is the Postgres major a founding claims with, zero where none claims.
 func newPlace(read func() rendered.Config, creds aws.CredentialsProvider, sealed sealing, listing place.Listing, running func() cluster.ClusterID, major int, log *slog.Logger) *place.Place {
 	return place.New(place.Config{
 		Places: func() place.Places {
@@ -420,7 +410,6 @@ func newPlace(read func() rendered.Config, creds aws.CredentialsProvider, sealed
 	}, listing, log)
 }
 
-// newCable reads the store from the config at each use, and its own folder from folder; data is empty and pg, identity and founded are nil where no writer runs.
 func newCable(read func() rendered.Config, creds aws.CredentialsProvider, sealed sealing, data string, self cluster.MemberID, pg *postgres.Postgres, folder func(context.Context) (cluster.ClusterID, error), identity func(context.Context, cluster.ClusterID) (cluster.Identity, error), founded func(context.Context, cluster.ClusterID) (cluster.Founded, error), log *slog.Logger) *cable.Cable {
 	var tools cable.Postgres
 	if pg != nil {
@@ -439,7 +428,6 @@ func newCable(read func() rendered.Config, creds aws.CredentialsProvider, sealed
 	}, tools, log)
 }
 
-// sealing is the keys and the store's own authority, both read at each use, nil roots for the ones the binary carries; path and authority are the files they came from, empty where they come from Secrets.
 type sealing struct {
 	keys      func() (seal.Keys, error)
 	roots     func() *x509.CertPool
@@ -447,7 +435,6 @@ type sealing struct {
 	authority string
 }
 
-// readKeys refuses to start without a readable key file, and reads the store's authority when one is handed in.
 func readKeys(path, authority string) (sealing, error) {
 	if _, err := seal.ReadKeys(path); err != nil {
 		return sealing{}, fmt.Errorf("without a key Matriarch does not start: %w", err)
@@ -468,7 +455,6 @@ func readKeys(path, authority string) (sealing, error) {
 	return s, nil
 }
 
-// args hand the same files to fetch-log.
 func (s sealing) args() []string {
 	a := []string{"-" + controller.FlagArchiveKey, s.path}
 	if s.authority != "" {
@@ -477,7 +463,6 @@ func (s sealing) args() []string {
 	return a
 }
 
-// restoreCommand is args as Postgres's restore_command runs them: each quoted for the shell, a literal % doubled.
 func restoreCommand(args []string) string {
 	quoted := make([]string, len(args))
 	for i, a := range args {
@@ -486,7 +471,6 @@ func restoreCommand(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
-// storeCredentials decides at each use: the credentials Secret, read through secret, when the config names one, else the process's own identity.
 func storeCredentials(read func() rendered.Config, secret func() (map[string][]byte, error), own aws.CredentialsProvider) aws.CredentialsProvider {
 	return aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
 		if read().Archive.Credentials == "" {
@@ -500,7 +484,6 @@ func storeCredentials(read func() rendered.Config, secret func() (map[string][]b
 	})
 }
 
-// fileSecret reads the mounted credentials Secret's files as they are at each use; a missing file is an absent key.
 func fileSecret(dir string) func() (map[string][]byte, error) {
 	return func() (map[string][]byte, error) {
 		data := map[string][]byte{}
@@ -522,7 +505,6 @@ func credentialsOf(data map[string][]byte) (aws.Credentials, error) {
 	return creds, nil
 }
 
-// ownCredentials is the process's own identity, from the AWS SDK's default chain loaded at its first use and cached by the SDK; a chain that cannot load is an error at each use.
 func ownCredentials() aws.CredentialsProvider {
 	var once sync.Once
 	var creds aws.CredentialsProvider
@@ -543,7 +525,6 @@ func ownCredentials() aws.CredentialsProvider {
 	})
 }
 
-// intent reads what the config asks a founding to do: day one, a restore, going back in time when restoreUntil is set, a recovery after a bad day with the members declared gone, a follower of the cluster that serves, or a move from the folder it restores from.
 func intent(cfg rendered.Config) founding.Intent {
 	endpoint := cfg.EndpointName()
 	switch {
@@ -573,12 +554,10 @@ func moment(t config.Time) cluster.Moment {
 	return cluster.Moment(t.UnixMicro())
 }
 
-// members keys every exchange by the cluster's name; the config's members address lists every member, used only to refresh addresses.
 func members(cfg rendered.Config, tlsConfig *tls.Config, log *slog.Logger) (*peers.Network, error) {
 	return peers.New(peers.Config{Name: cfg.Name, Members: cfg.Members, TLS: tlsConfig}, log)
 }
 
-// serving reaches the cluster this one is built to follow, keyed by its name and listing its members by the address the change names. It is never served, and nil when this cluster follows none.
 func serving(change rendered.Change, tlsConfig *tls.Config, log *slog.Logger) (agent.Peers, error) {
 	if change.Follows == "" {
 		return nil, nil
@@ -586,7 +565,6 @@ func serving(change rendered.Change, tlsConfig *tls.Config, log *slog.Logger) (a
 	return peers.New(peers.Config{Name: change.Follows, Members: change.FollowsMembers, TLS: tlsConfig}, log.With("follows", change.Follows))
 }
 
-// desiredFile is the config file.
 type desiredFile struct{ path string }
 
 func (d desiredFile) Wanted(ctx context.Context) (member.Wanted, error) {
@@ -611,7 +589,6 @@ func (r replicaFile) Wanted(ctx context.Context) (replica.Wanted, error) {
 	return replica.Wanted{Endpoint: cfg.Replica.Endpoint, Store: cfg.Archive.Store, MaxLag: cfg.Reads.MaxLag.Duration}, err
 }
 
-// runOperator keeps every Postgres object of the namespaces, every namespace when none is named: operator -image IMAGE [-namespaces a,b] [-listen :9090].
 func runOperator(ctx context.Context, log *slog.Logger, args []string) error {
 	flags := flag.NewFlagSet(controller.CommandOperator, flag.ContinueOnError)
 	image := flags.String(controller.FlagImage, "", "the Matriarch image every database's pods copy the binary from")
@@ -629,7 +606,6 @@ func runOperator(ctx context.Context, log *slog.Logger, args []string) error {
 	return controller.NewManager(client, *image, scopes, *listen, reach(ownCredentials()), log).Run(ctx)
 }
 
-// reach is how the controller of one database reaches each of its clusters: its members with the database's own certificate, and its store with the keys and authority of the database's Secrets, read through the API, and with its credentials Secret when it names one, else the operator's own identity.
 func reach(own aws.CredentialsProvider) controller.Reach {
 	return func(secrets *controller.Secrets, keeper *authority.Keeper, log *slog.Logger) controller.Connect {
 		return func(read func() rendered.Config, running func() cluster.ClusterID) (controller.Members, controller.Place, controller.Cable, error) {
@@ -652,7 +628,6 @@ func reach(own aws.CredentialsProvider) controller.Reach {
 	}
 }
 
-// secretSealing reads the keys from the key Secret the config names at each use, and refuses without them; so is the store's authority, from the Secret the config names when it names one, the last good one kept while the Secret holds none.
 func secretSealing(secrets *controller.Secrets, read func() rendered.Config) (sealing, error) {
 	keys := func() (seal.Keys, error) {
 		data, err := secrets.Read(read().Archive.Key)
@@ -703,7 +678,6 @@ func secretSealing(secrets *controller.Secrets, read func() rendered.Config) (se
 	return sealing{keys: keys, roots: roots}, nil
 }
 
-// runCopy copies this binary into a pod that runs another image: copy -to PATH.
 func runCopy(args []string) error {
 	flags := flag.NewFlagSet(controller.CommandCopy, flag.ContinueOnError)
 	to := flags.String(controller.FlagTo, "", "where the binary goes")
@@ -733,7 +707,6 @@ func runCopy(args []string) error {
 	return os.Chmod(*to, 0o755)
 }
 
-// runProve is the scratch proof of one instance: the cable fills the empty scratch disk from the newest copy that counts in the running cluster's folder, every block checked against its hash, and files the proof there.
 func runProve(ctx context.Context, log *slog.Logger, args []string) error {
 	flags := flag.NewFlagSet(controller.CommandProve, flag.ContinueOnError)
 	configPath := flags.String(controller.FlagConfig, controller.ConfigFile, "the cluster's desired state")
@@ -774,7 +747,6 @@ func runProve(ctx context.Context, log *slog.Logger, args []string) error {
 	return nil
 }
 
-// runProbe says what the image it runs in knows of the config's names, as JSON in the container's termination message, else why it cannot read the image: probe [-settings A,B] [-extensions X,Y].
 func runProbe(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet(controller.CommandProbe, flag.ContinueOnError)
 	names := flags.String(controller.FlagSettings, "", "the config's setting names, separated by commas")
@@ -797,7 +769,6 @@ func runProbe(ctx context.Context, args []string) error {
 	return err
 }
 
-// runCount counts the application's commits a stopped folder holds from its term start to its "stopped here" marker, which the way back from it gave up, and says them as JSON in the container's termination message, else why it cannot: count -config C -folder F -from P.
 func runCount(ctx context.Context, log *slog.Logger, args []string) error {
 	flags := flag.NewFlagSet(controller.CommandCount, flag.ContinueOnError)
 	configPath := flags.String(controller.FlagConfig, controller.ConfigFile, "the cluster's desired state")
@@ -865,7 +836,6 @@ func count(ctx context.Context, log *slog.Logger, configPath, data, credentialsD
 	})
 }
 
-// runTake asks the cluster's yes for one taking-away, the way the controller does, and fails without it: take -config C -act ID -kind stop|remove|erase|retire|handover -member M, or -kind unfollow -follower SLOT.
 func runTake(ctx context.Context, log *slog.Logger, args []string) error {
 	flags := flag.NewFlagSet(controller.CommandTake, flag.ContinueOnError)
 	configPath := flags.String(controller.FlagConfig, controller.ConfigFile, "the cluster's desired state")

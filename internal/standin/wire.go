@@ -19,16 +19,13 @@ const (
 	maxMessage = 1 << 30
 )
 
-// postgresEpoch is where Postgres counts its clock from.
 var postgresEpoch = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// message is one message of the wire protocol: its kind and its body.
 type message struct {
 	kind byte
 	body []byte
 }
 
-// wire is Postgres's frontend and backend protocol, as much of it as a physical standby speaks.
 type wire struct {
 	conn net.Conn
 	in   *bufio.Reader
@@ -60,7 +57,6 @@ func (w *wire) send(kind byte, body []byte) error {
 	return err
 }
 
-// startup opens the session and reads until Postgres is ready for a query; only the socket's peer authentication, which asks nothing, is answered.
 func (w *wire) startup(params [][2]string) error {
 	body := binary.BigEndian.AppendUint32(nil, protocol)
 	for _, p := range params {
@@ -89,7 +85,6 @@ func (w *wire) startup(params [][2]string) error {
 	}
 }
 
-// query runs one simple query and returns the first row it gives, each value as text.
 func (w *wire) query(sql string) ([]string, error) {
 	if err := w.send('Q', append([]byte(sql), 0)); err != nil {
 		return nil, err
@@ -117,7 +112,6 @@ func (w *wire) query(sql string) ([]string, error) {
 	}
 }
 
-// identify asks Postgres for its timeline and how far its log is flushed.
 func (w *wire) identify() (uint32, cluster.Position, error) {
 	row, err := w.query("IDENTIFY_SYSTEM")
 	if err != nil {
@@ -137,7 +131,6 @@ func (w *wire) identify() (uint32, cluster.Position, error) {
 	return uint32(timeline), flushed, nil
 }
 
-// startReplication starts the physical stream at from on timeline and waits for Postgres to begin it.
 func (w *wire) startReplication(from cluster.Position, timeline uint32) error {
 	if err := w.send('Q', fmt.Appendf(nil, "START_REPLICATION PHYSICAL %s TIMELINE %d\x00", from, timeline)); err != nil {
 		return err
@@ -156,7 +149,6 @@ func (w *wire) startReplication(from cluster.Position, timeline uint32) error {
 	}
 }
 
-// status reports held as written, flushed and applied.
 func (w *wire) status(held cluster.Position) error {
 	b := []byte{'r'}
 	for range 3 {
@@ -191,7 +183,6 @@ func dataRow(body []byte) ([]string, error) {
 	return row, nil
 }
 
-// serverError is Postgres's own words for an error: its severity and message.
 func serverError(body []byte) error {
 	fields := map[byte]string{}
 	for len(body) > 1 {

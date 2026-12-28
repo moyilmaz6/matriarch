@@ -22,19 +22,18 @@ var (
 )
 
 const (
-	magic      = "MTR1"
-	keySize    = 32
-	idSize     = 8
-	nonceSize  = 12
-	tagSize    = 16
-	idPrefix   = "matriarch key id\x00"
-	objectHead = len(magic) + idSize
-	// FrameOverhead is how many bytes sealing adds to a frame, and ObjectOverhead to an object.
+	magic          = "MTR1"
+	keySize        = 32
+	idSize         = 8
+	nonceSize      = 12
+	tagSize        = 16
+	idPrefix       = "matriarch key id\x00"
+	objectHead     = len(magic) + idSize
 	FrameOverhead  = idSize + nonceSize + tagSize
 	ObjectOverhead = objectHead + nonceSize + tagSize
 )
 
-// KeyID names a key without telling it: the first 8 bytes of the SHA-256 of a fixed prefix and the key.
+// The first 8 bytes of the SHA-256 of a fixed prefix and the key.
 type KeyID [idSize]byte
 
 func (id KeyID) String() string { return hex.EncodeToString(id[:]) }
@@ -44,10 +43,9 @@ type key struct {
 	aead cipher.AEAD
 }
 
-// Keys are the lines of a key file: the first seals, every one opens.
 type Keys struct{ keys []key }
 
-// ParseKeys reads a key file: one base64 32-byte key per non-empty line, each once, at least one.
+// One base64 32-byte key per line.
 func ParseKeys(b []byte) (Keys, error) {
 	var k Keys
 	for n, line := range strings.Split(string(b), "\n") {
@@ -79,7 +77,6 @@ func ParseKeys(b []byte) (Keys, error) {
 	return k, nil
 }
 
-// ReadKeys reads the key file as it is now.
 func ReadKeys(path string) (Keys, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -97,7 +94,6 @@ func idOf(raw []byte) KeyID {
 	return KeyID(sum[:idSize])
 }
 
-// IDs are the ids of the keys in the order of their lines; the first is the one that seals.
 func (k Keys) IDs() []KeyID {
 	ids := make([]KeyID, len(k.keys))
 	for i, key := range k.keys {
@@ -115,7 +111,7 @@ func (k Keys) find(id KeyID) (cipher.AEAD, bool) {
 	return nil, false
 }
 
-// Seal is plain sealed under name with the first key: magic, key id, nonce, ciphertext and tag.
+// Magic, key id, nonce, ciphertext and tag.
 func (k Keys) Seal(name string, plain []byte) []byte {
 	first := k.keys[0]
 	out := make([]byte, 0, ObjectOverhead+len(plain))
@@ -124,7 +120,6 @@ func (k Keys) Seal(name string, plain []byte) []byte {
 	return sealed(first, out, []byte(name), plain)
 }
 
-// Open is the plaintext an object sealed under name holds and the key that sealed it.
 func (k Keys) Open(name string, b []byte) ([]byte, KeyID, error) {
 	rest, ok := bytes.CutPrefix(b, []byte(magic))
 	if !ok {
@@ -133,7 +128,7 @@ func (k Keys) Open(name string, b []byte) ([]byte, KeyID, error) {
 	return k.open(name, rest, []byte(name))
 }
 
-// SealFrame is plain sealed as the frame at offset of the pack name with the first key: key id, nonce, ciphertext and tag.
+// Key id, nonce, ciphertext and tag.
 func (k Keys) SealFrame(name string, offset uint64, plain []byte) []byte {
 	first := k.keys[0]
 	out := make([]byte, 0, FrameOverhead+len(plain))
@@ -141,12 +136,10 @@ func (k Keys) SealFrame(name string, offset uint64, plain []byte) []byte {
 	return sealed(first, out, frameData(name, offset), plain)
 }
 
-// OpenFrame is the plaintext of the frame at offset of the pack name and the key that sealed it.
 func (k Keys) OpenFrame(name string, offset uint64, b []byte) ([]byte, KeyID, error) {
 	return k.open(fmt.Sprintf("%s at %d", name, offset), b, frameData(name, offset))
 }
 
-// keyOf is the key named by the head of an object or of a pack's first frame.
 func (k Keys) keyOf(head []byte) KeyID {
 	rest, isObject := bytes.CutPrefix(head, []byte(magic))
 	isObject = isObject && len(rest) >= idSize

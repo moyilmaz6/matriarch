@@ -18,7 +18,6 @@ const (
 	entrySize = 32 + 8 + 4 + 4 + 4
 )
 
-// listEntry is one block of a file: the hash of its bytes and the frame that holds them.
 type listEntry struct {
 	Hash [32]byte
 	At   Location
@@ -53,7 +52,6 @@ func parseList(b []byte) ([]listEntry, error) {
 	return entries, nil
 }
 
-// readList reads file f's block list in copy name, checked against its hash, and the key that sealed it; a missing pack or a list that does not match is ErrBadCopy.
 func readList(ctx context.Context, store *seal.Store, name string, f File) ([]listEntry, seal.KeyID, error) {
 	plain, id, err := frame(ctx, store, f.At)
 	if errors.Is(err, s3.ErrNotFound) {
@@ -72,7 +70,6 @@ func readList(ctx context.Context, store *seal.Store, name string, f File) ([]li
 	return entries, id, nil
 }
 
-// frame opens and decompresses the frame at; a frame that does not open or decompress is ErrBadCopy.
 func frame(ctx context.Context, store *seal.Store, at Location) ([]byte, seal.KeyID, error) {
 	opened, id, err := store.GetFrame(ctx, packKey(at.Pack), int64(at.Offset), int64(at.Length))
 	if unopened(err) {
