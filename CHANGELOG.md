@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.4 (2026-12-29)
+
+### Fixes
+
+- a healthy read replica is no longer erased while Postgres restores its only log file (2fd0eb1)
+
 ## v0.2.3 (2026-12-28)
 
 ### Fixes
