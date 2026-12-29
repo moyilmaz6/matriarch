@@ -329,9 +329,8 @@ def client_psql(uri_file, sql, timeout=10, verbose=False, db=common.DB):
     return p.returncode == 0, p.stdout.strip(), p.stderr.strip()
 
 
-def read_answers(count=40, client=in_client):
-    sql = "SELECT pg_is_in_recovery() || ' ' || host(inet_server_addr())"
-    script = f'seq {count} | xargs -P 8 -I{{}} timeout 10 psql "$(cat {READ_URI_FILE})" -XAtq -c "{sql}" 2>&1'
+def read_answers(count=40, client=in_client, sql="SELECT pg_is_in_recovery() || ' ' || host(inet_server_addr())", db="postgres"):
+    script = f'uri=$(sed "s#/postgres?#/{db}?#" {READ_URI_FILE}); seq {count} | xargs -P 8 -I{{}} timeout 10 psql "$uri" -XAtq -c "{sql}" 2>&1'
     return client(["bash", "-c", script], 2 * count).stdout.splitlines()
 
 
@@ -858,6 +857,10 @@ def membership_events(pod):
     return events
 
 
+HELD = "SELECT host(inet_server_addr()) || ' ' || extract(epoch FROM clock_timestamp()) || ' ' || coalesce(max(n), 0) FROM gate_writes"
+MAX_LAG = 10
+
+
 def scenario_wipe():
     primary, victim = a_standby()
     before, old = pod_info(victim), identity(victim)
@@ -874,12 +877,10 @@ def scenario_wipe():
     if not new:
         return
 
-    early = []
+    answers = []
 
     def swapped():
-        answers = read_answers(10)
-        if ("admission", new) not in membership_events(primary):
-            early.extend(a for a in answers if a.endswith(f" {(pod_info(victim) or {}).get('ip')}"))
+        answers.extend(read_answers(10, sql=HELD, db=common.DB))
         current = settled(3)
         ids = rule_ids(current) if current else []
         return current if new in ids and old not in ids and len(ids) == 3 and identity(current) in ids else None
@@ -892,7 +893,12 @@ def scenario_wipe():
     removed = events.index(("removal", old)) if ("removal", old) in events else -1
     g.check("wipe: in the primary's log the new member's admission comes before the record that removes the old one", 0 <= admitted < removed,
             f"admission at {admitted}, removal at {removed}, events {events[-8:]}")
-    g.check("wipe: the returning pod answers no read connection before its admission is in the primary's log", not early, f"answered {early[:3]}")
+    ip, writes = (pod_info(victim) or {}).get("ip"), confirmed()
+    stale = [a for a in answers if "does not exist" in a]
+    for host, at, held in (a.split() for a in answers if re.fullmatch(r"[0-9.]+ [0-9.]+ [0-9]+", a)):
+        if host == ip and any(n > int(held) and when < float(at) - MAX_LAG for n, when in writes.items()):
+            stale.append(f"{host} held {held} at {at}")
+    g.check(f"wipe: every read the returning pod answers holds the writes confirmed {MAX_LAG} s before", not stale, f"{stale[:3]}")
     check_spread("wipe")
     hold_confirmed("wipe", 3)
 
@@ -964,6 +970,10 @@ def connection_times(count, uri_file=URI_FILE):
     return results
 
 
+def at_once(uri_file, count):
+    return all(rc == 0 and took < 1.5 for _ in range(count) for rc, took, _, _ in connection_times(1, uri_file))
+
+
 def client_zone_member():
     node = kubectl("get", "pod", CLIENT, "-o", "jsonpath={.spec.nodeName}", check=False).stdout.strip()
     return next((n for n in live_names() if (pod_info(n) or {}).get("node") == node), None)
@@ -987,7 +997,7 @@ def scenario_hung():
     try:
         unready = wait_until("the victim's pod is not ready", lambda: (p := (pods_now() or {}).get(victim)) and not is_ready(p), 15)
         resolves = in_client(["getent", "hosts", slot_name(slot_of(victim))], 10).returncode == 0
-        routed = wait_until("both names leave the frozen door", lambda: all(rc == 0 and took < 1.5 for rc, took, _, _ in connection_times(1) + connection_times(1, READ_URI_FILE)), 10)
+        routed = wait_until("both names leave the frozen door", lambda: at_once(URI_FILE, 1) and at_once(READ_URI_FILE, 15), 10)
         writes, reads = connection_times(5), connection_times(5, READ_URI_FILE)
         writing = writes_resume("hung", stopped, 30)
     finally:
