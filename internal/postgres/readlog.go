@@ -112,6 +112,13 @@ func (p *Postgres) readLog(ctx context.Context, until cluster.Position) (cluster
 		if _, err := os.Stat(p.path("backup_label")); err == nil {
 			return cluster.Log{}, nil
 		}
+		if files.restoring {
+			if running, err := p.running(ctx); err != nil {
+				return cluster.Log{}, err
+			} else if running {
+				return cluster.Log{}, errors.New("the only log file is being restored")
+			}
+		}
 		return cluster.Log{}, fmt.Errorf("%w: no log files", cluster.ErrUnreadable)
 	}
 	top, lineage, err := p.ownTimeline(ctx, files, l)

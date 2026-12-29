@@ -22,7 +22,7 @@ import (
 var (
 	recordLine  = regexp.MustCompile(`len \(rec/tot\):\s+\d+/\s*(\d+),.*?lsn: ([0-9A-F]+/[0-9A-F]+)`)
 	messageLine = regexp.MustCompile(`lsn: ([0-9A-F]+/[0-9A-F]+),.*prefix "([^"]*)"; payload \(\d+ bytes\):\s*([0-9A-F ]*)$`)
-	unreadable  = []string{"could not open", "could not read", "Permission denied", "No such file", "could not stat"}
+	unreadable  = []string{"could not open", "could not read", "Permission denied", "No such file", "could not stat", "could not locate"}
 )
 
 func (p *Postgres) dump(ctx context.Context, first, last segment, rmgr string, stop cluster.Position) (string, error) {
