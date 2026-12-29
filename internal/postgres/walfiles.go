@@ -23,9 +23,13 @@ type segment struct {
 
 func (s segment) start(size uint64) cluster.Position { return cluster.Position(s.number * size) }
 
+// Postgres restores a log file under this name, removes the file it replaces, and only then gives it its own name.
+const restoredFile = "RECOVERYXLOG"
+
 type walFiles struct {
 	segments  []segment
 	histories map[uint32]string
+	restoring bool
 }
 
 func (p *Postgres) listWAL(size uint64) (walFiles, error) {
@@ -35,6 +39,10 @@ func (p *Postgres) listWAL(size uint64) (walFiles, error) {
 	}
 	files := walFiles{histories: map[uint32]string{}}
 	for _, e := range entries {
+		if e.Name() == restoredFile {
+			files.restoring = true
+			continue
+		}
 		if tli, ok := strings.CutSuffix(e.Name(), ".history"); ok && len(tli) == 8 {
 			if n, err := strconv.ParseUint(tli, 16, 32); err == nil {
 				files.histories[uint32(n)] = e.Name()
