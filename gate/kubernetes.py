@@ -28,7 +28,7 @@ from gate import Stopwatch, info, say, wait_until
 
 CLUSTER = f"mtrgate-{g.RUN}"
 K3D = ["mise", "x", "k3d@5.9.0", "--", "k3d"]
-K3S_IMAGE = "rancher/k3s:v1.35.5-k3s1"
+K3S_IMAGE = "rancher/k3s:v1.35.12-k3s1"
 SERVER = f"k3d-{CLUSTER}-server-0"
 NODES = [f"k3d-{CLUSTER}-agent-{i}" for i in range(3)]
 TAINT = "matriarch-gate/control-plane=true:NoExecute"
