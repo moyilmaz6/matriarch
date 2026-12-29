@@ -1815,8 +1815,13 @@ def scenario_upgrade():
     script = (f"mkdir -p {directory} && printf %s {g.quote(chr(10).join(['default_version = ' + chr(39) + '1.0' + chr(39), 'relocatable = true', '']))} > {directory}/{EXTENSION}.control"
               f" && echo '-- no objects' > {directory}/{EXTENSION}--1.0.sql"
               f" && {program('psql')} -h {DATA} -U postgres -d {common.DB} -XAtq -c {g.quote(f'CREATE EXTENSION {EXTENSION}')}")
-    made = pod_exec(primary, ["sh", "-c", script], timeout=20)
-    if not g.check(f"upgrade: an extension no image holds, {EXTENSION}, is made in the database {common.DB} on {NAME}", made.returncode == 0, made.stderr.strip()[-300:]):
+    tries = []
+
+    def made():
+        tries.append(pod_exec(primary, ["sh", "-c", script], timeout=20))
+        return tries[-1].returncode == 0
+    if not g.check(f"upgrade: an extension no image holds, {EXTENSION}, is made in the database {common.DB} on {NAME}",
+                   wait_until("the extension is made before the agent removes its files", made, 20), tries[-1].stderr.strip()[-300:]):
         return
     pods = {p["metadata"]["name"]: p["metadata"]["uid"] for p in member_pods()}
     endpoint = endpoint_objects()
@@ -1842,7 +1847,8 @@ def scenario_upgrade():
     install(config)
     say(f"upgrade: postgres.image is {OLD_IMAGE} again")
     gone = wait_until(f"{refused_build} is removed", lambda: removed(refused_build, "no longer asks"), 180)
-    dropped = gone and pod_sql(primary, f"DROP EXTENSION {EXTENSION}", db=common.DB) is not None
+    primary = gone and wait_until(f"{NAME} is settled", lambda: settled(3), 60)
+    dropped = primary and pod_sql(primary, f"DROP EXTENSION {EXTENSION}", db=common.DB) is not None
     g.check(f"upgrade: with postgres.image set back the operator removes {refused_build}, said in a RemoveCluster event, and {EXTENSION} is dropped",
             bool(dropped), f"{said('RemoveCluster')}")
     if not dropped:
