@@ -2,6 +2,7 @@ name: check
 
 on:
   pull_request:
+    paths-ignore: [CHANGELOG.md]
   push:
     branches: [main]
   workflow_call:
