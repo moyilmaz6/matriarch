@@ -111,7 +111,7 @@ def check_encryption(check, sql, client, primary, standbys):
     want = f"{standbys} {standbys}"
     check("dayone: every replication connection is TLS 1.3 and carries a member's certificate, bound to its namespace and endpoint (pg_stat_ssl joined with pg_stat_replication)",
           sessions == want, f"saw '{sessions}', expected '{want}': connections, and those encrypted with a slot certificate naming an organization and an organizational unit")
-    ok, out, err = client("SELECT current_user || ' ' || ssl || ' ' || version FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+    ok, out, err = answered(client, "SELECT current_user || ' ' || ssl || ' ' || version FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
     check("dayone: the client's session is user admin and encrypted with TLS 1.3 (pg_stat_ssl for its own backend)",
           ok and out == f"{ADMIN} true TLSv1.3", f"saw '{out}' {err[:120]}, expected '{ADMIN} true TLSv1.3'")
 
@@ -136,15 +136,23 @@ def check_strangers(check, psql, password, stranger, own):
           f"stranger '{stranger}': rc {rc}, out '{out[:60]}', '{first_line(err)}'; own '{own}': rc {crc}, out '{cout[:60]}', '{first_line(cerr)}'")
 
 
+def answered(client, *args):
+    for _ in range(5):
+        ok, out, err = client(*args)
+        if "connection to server" not in err:
+            break
+    return ok, out, err
+
+
 def check_no_message(check, client):
-    said = [client(f"SELECT pg_logical_emit_message(true, 'mtr/gate', {payload})", db) for payload in ("'x'::text", "'\\x00'::bytea") for db in ("postgres", DB)]
+    said = [answered(client, f"SELECT pg_logical_emit_message(true, 'mtr/gate', {payload})", db) for payload in ("'x'::text", "'\\x00'::bytea") for db in ("postgres", DB)]
     check("dayone: admin is refused pg_logical_emit_message, as text and as bytea, in the postgres database and in one it made",
           all(not ok and "permission denied for function pg_logical_emit_message" in err for ok, _, err in said),
           "; ".join(first_line(err) or out for _, out, err in said))
 
 
 def check_admin(check, client):
-    ok, out, err = client("CREATE ROLE gate_super SUPERUSER", "postgres")
+    ok, out, err = answered(client, "CREATE ROLE gate_super SUPERUSER", "postgres")
     check("dayone: admin cannot create a superuser", not ok and "permission denied" in err, first_line(err) or out)
 
 
