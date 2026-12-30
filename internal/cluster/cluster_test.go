@@ -111,6 +111,19 @@ func TestASwitchMovesWhatTheLogFollows(t *testing.T) {
 	}
 }
 
+func TestAClusterFoundedFromAHandedOverLogServes(t *testing.T) {
+	m, err := cluster.NewMembership("a", "b", "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l cluster.Log
+	l.Add(cluster.Switched{To: cluster.Follows{Cluster: "green", Name: "green"}, Number: 1}, 20)
+	l.Add(cluster.TermStart{Cluster: "back", Term: 5, Primary: "d", Membership: m, Founding: true}, 30)
+	if !l.Serves() || l.Handed() || l.Number() != 0 {
+		t.Fatalf("follows %+v, number %d", l.Follows(), l.Number())
+	}
+}
+
 func TestALogWithNoMembershipChangeReadsBack(t *testing.T) {
 	members, err := cluster.NewMembership("a", "b", "c")
 	if err != nil {

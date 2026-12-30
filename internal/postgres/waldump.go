@@ -61,11 +61,11 @@ const (
 	changed
 )
 
-func (p *Postgres) Count(ctx context.Context, dir string, number cluster.Term, from, to cluster.Position, fetch func(name string) error) (cluster.GivenUp, error) {
+func (p *Postgres) Count(ctx context.Context, dir string, number cluster.Term, from, to cluster.Position, fetch func(name, as string) error) (cluster.GivenUp, error) {
 	lineage := cluster.Lineage{{Number: number}}
 	if number > 1 {
 		name := fmt.Sprintf("%08X.history", uint32(number))
-		if err := fetch(name); err != nil {
+		if err := fetch(name, name); err != nil {
 			return cluster.GivenUp{}, err
 		}
 		ended, _, err := readHistory(filepath.Join(dir, name))
@@ -91,7 +91,8 @@ func (p *Postgres) Count(ctx context.Context, dir string, number cluster.Term, f
 		}
 		first := segmentFile(uint32(f.Number), uint64(start)/cluster.SegmentSize, cluster.SegmentSize)
 		for n := uint64(start) / cluster.SegmentSize; n <= uint64(end-1)/cluster.SegmentSize; n++ {
-			if err := fetch(segmentFile(uint32(f.Number), n, cluster.SegmentSize)); err != nil {
+			whole := segmentFile(numberOf(lineage, cluster.SegmentSize, n), n, cluster.SegmentSize)
+			if err := fetch(whole, segmentFile(uint32(f.Number), n, cluster.SegmentSize)); err != nil {
 				return cluster.GivenUp{}, err
 			}
 		}
