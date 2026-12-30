@@ -527,6 +527,32 @@ func TestAFollowerIsFoundedFromTheSlotOfTheClusterThatServes(t *testing.T) {
 	}
 }
 
+func TestAMemberCopiedFromTheFounderKeepsItsDiskAndGetsTheTermStart(t *testing.T) {
+	const old cluster.ClusterID = "0123456789abcdef0123456789abcdef"
+	at := func(self cluster.MemberID, log cluster.Log, peer cluster.Status) founding.Knowledge {
+		k := knowledge(self, founding.Moving, peer)
+		k.Intent.RestoreFrom = []string{cluster.Folder("s3://store", old)}
+		k.Place = claimed("a", "s3://old")
+		k.Place.Identity.FromCluster, k.Place.Identity.FromTerm = old, 7
+		k.Sources = []cluster.Source{{Place: "s3://old", Cluster: old, History: cluster.History{Term: 7, End: 0x5000}, Copy: cluster.Copy{Name: "copy", Term: 7}}}
+		k.Log, k.Made = log, true
+		k.Postgres.Running = true
+		return k
+	}
+	lineage := cluster.Lineage{{Number: 7}, {Number: 8, At: 0x5000}}
+	founder := cluster.Log{Cluster: "new", End: 0x9000, Lineage: lineage, TermAt: 0x5100,
+		Term: cluster.TermStart{Cluster: "new", Term: 8, Primary: "a", Membership: members("a", "b", "c")}}
+	member := cluster.Log{Start: 0x8000, End: 0x9000, Lineage: lineage}
+
+	only[founding.Wait](t, steps(t, at("b", member, cluster.Status{Member: "a", Cluster: "new", History: founder.History(), Lineage: lineage})))
+
+	k := at("a", founder, cluster.Status{Member: "b", History: member.History(), Lineage: lineage})
+	k.Postgres.Primary, k.Postgres.Replicas = true, []cluster.Replica{{Member: "b", Flushed: 0x9000, Streaming: true}}
+	if w := writeOf(t, steps(t, k)[1:]); w.Cluster != "new" || w.Term != 8 {
+		t.Fatalf("write %+v", w)
+	}
+}
+
 func refusal(got []founding.Step) string {
 	for _, s := range got {
 		if r, ok := s.(founding.Refuse); ok {

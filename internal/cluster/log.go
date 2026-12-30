@@ -29,6 +29,7 @@ type TermStart struct {
 	Term       Term
 	Primary    MemberID
 	Membership Membership
+	Founding   bool         `json:",omitzero"`
 	Follows    Follows      `json:",omitzero"`
 	Number     uint64       `json:",omitzero"`
 	Handover   PastHandover `json:",omitzero"`
@@ -233,6 +234,9 @@ func (l Log) Empty() bool { return l.Cluster == "" }
 func (l *Log) Add(r Record, end Position) {
 	switch r := r.(type) {
 	case TermStart:
+		if r.Founding {
+			*l = Log{Start: l.Start, End: l.End, Lineage: l.Lineage, Histories: l.Histories}
+		}
 		if switched := l.Switched.To; l.SwitchedAt > max(l.TermAt, l.ServingAt) && r.Follows.Cluster != switched.Cluster {
 			r.Follows = Follows{Cluster: switched.Cluster, Name: switched.Name}
 		}

@@ -192,7 +192,7 @@ func foundForMembers(k Knowledge, written bool) Decision {
 	switch {
 	case written && holding(k) >= marker.Membership.Majority():
 		d = do(Publish{Founded: cluster.Founded{Cluster: marker.Cluster, Term: k.Log.Term.Term, At: k.Log.TermAt}})
-	case written:
+	case written && !copied(k):
 		d = do(StartForMembers{}, Wait{fmt.Sprintf("%d of %d members hold the term start; it publishes once a majority does", holding(k), marker.Membership.Size())})
 	case !k.Postgres.Running:
 		d = do(StartForMembers{}, Wait{"the founder's database starts closed to the application before its term start"})
@@ -220,6 +220,13 @@ func holding(k Knowledge) int {
 	return n
 }
 
+func copied(k Knowledge) bool {
+	return slices.ContainsFunc(k.Postgres.Replicas, func(r cluster.Replica) bool {
+		p, ok := heardMember(k, r.Member)
+		return ok && p.Cluster == "" && r.Streaming && r.Holds(k.Log.TermAt)
+	})
+}
+
 func buildMember(k Knowledge, from cluster.Source) Decision {
 	marker := k.Place.Identity
 	founder, heardFounder := heardMember(k, marker.Founder)
@@ -236,6 +243,10 @@ func buildMember(k Knowledge, from cluster.Source) Decision {
 		return do(FollowFounder{Founder: upstream})
 	case k.Log.Cluster == marker.Cluster:
 		return wait(fmt.Sprintf("waiting to hear the founder %s again", marker.Founder))
+	case started && copyOf(k.Log, founder) && k.Postgres.Running:
+		return wait(fmt.Sprintf("copied from the founder %s; waiting for it to repeat its term start", marker.Founder))
+	case started && copyOf(k.Log, founder):
+		return do(FollowFounder{Founder: upstream})
 	case !OfSource(k.Intent, k.Log) && started:
 		return copyFounder(k, upstream)
 	case !OfSource(k.Intent, k.Log) && !k.Ahead:
@@ -250,6 +261,10 @@ func buildMember(k Knowledge, from cluster.Source) Decision {
 		return copyFounder(k, upstream)
 	}
 	return do(FollowFounder{Founder: upstream})
+}
+
+func copyOf(log cluster.Log, founder cluster.Status) bool {
+	return log.Empty() && log.End > 0 && log.History().Term == founder.History.Term
 }
 
 func kept(k Knowledge, founder cluster.Status) bool {

@@ -185,7 +185,7 @@ func stops(k Knowledge) cluster.ClusterID {
 
 func termStart(k Knowledge) cluster.TermStart {
 	marker := k.Place.Identity
-	return cluster.TermStart{Cluster: marker.Cluster, Term: k.Log.History().Term, Primary: k.Self, Membership: marker.Membership, Follows: follows(k)}
+	return cluster.TermStart{Cluster: marker.Cluster, Term: k.Log.History().Term, Primary: k.Self, Membership: marker.Membership, Founding: true, Follows: follows(k)}
 }
 
 func confirmed(k Knowledge) cluster.Confirmed {

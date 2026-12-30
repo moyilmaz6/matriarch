@@ -1909,6 +1909,7 @@ def scenario_upgrade():
                                        lambda: (d := report_doc(report())) and f"the following of {again} is not live" in d.get("why", "") and d.get("serves") is True and d, 120)
         g.check(f"upgrade: with {again}'s apply held its switch is refused while its following is not live, and {NAME} serves", bool(not_live), json.dumps(not_live)[:400] if not_live else report()[:400])
     finally:
+        kept = set(confirmed())
         release_apply(up)
     since = time.time()
     moved = wait_until(f"the endpoint's names point at {again}", lambda: alias_targets() == alias_wanted(again), 240)
@@ -1929,6 +1930,14 @@ def scenario_upgrade():
         g.check(f"upgrade: with writes held, every confirmed write is on {again}", bool(on), f"{len(done)} confirmed")
     finally:
         resume()
+    if not on:
+        return
+    old = folder()
+    config["postgres"]["image"] = OLD_IMAGE
+    install(config)
+    say(f"upgrade: postgres.image is {OLD_IMAGE} again; {again} runs {g.IMAGE}")
+    back = cluster_name(int(again.rsplit("-", 1)[-1]) + 1)
+    went_back("upgrade: the way back", again, old, back, 3, kept)
 
 
 def serving_members(name, count):
@@ -1991,7 +2000,7 @@ def moved(label, before, old, after, count, why, restart=False, given_up=frozens
 GAVE_UP = re.compile(r"the way back gave up (\d+) commits of \S+?(?:, the first at (\S+?))?\.?$")
 
 
-def went_back(label, before, old, after, kept):
+def went_back(label, before, old, after, count, kept):
     since = time.time()
     building = wait_until(f"{after} is built", lambda: said("BuildCluster", f"cluster {after} ", "older than"), 180)
     g.check(f"{label}: the operator builds {after} back from the folder {before} was upgraded from, said in a BuildCluster event", bool(building), f"{said('BuildCluster')}")
@@ -2000,9 +2009,9 @@ def went_back(label, before, old, after, kept):
             bool(claim) and claim.get("FromCluster") not in ("", old), json.dumps(claim)[:300] if claim else "no claim")
     taken = wait_until(f"the endpoint's names point at {after}", lambda: alias_targets() == alias_wanted(after), 600)
     g.check(f"{label}: {before} stops, and {after} takes the endpoint", bool(taken), f"{alias_targets()}")
-    primary = taken and wait_until(f"{after} serves with 1 member", lambda: serving_members(after, 1), 300)
+    primary = taken and wait_until(f"{after} serves with {count} members", lambda: serving_members(after, count), 300)
     major = primary and pod_sql(primary, "SHOW server_version_num")
-    g.check(f"{label}: {after} runs Postgres 18 again on one instance", bool(primary) and str(major).startswith("18"), f"{live_names(after)}, {major}")
+    g.check(f"{label}: {after} runs Postgres 18 again with {count} members, one of them the primary", bool(primary) and str(major).startswith("18"), f"{live_names(after)}, {major}")
     g.check(f"{label}: the client's writes go on through the Secret's strings", bool(writes_resume(label, since, 180)))
     gone = wait_until(f"{before}'s pods and disks are gone", lambda: removed(before), 240)
     g.check(f"{label}: {before}'s pods and disks are removed, said in a RemoveCluster event", bool(gone), f"{said('RemoveCluster')}")
@@ -2045,7 +2054,7 @@ def scenario_moves():
     config["postgres"]["image"] = OLD_IMAGE
     install(config)
     say(f"moves: postgres.image is {OLD_IMAGE} again; the instance runs {g.IMAGE}")
-    back = went_back("moves: the way back", cluster_name(3), (done[1] or {}).get("Cluster", ""), cluster_name(4), kept)
+    back = went_back("moves: the way back", cluster_name(3), (done[1] or {}).get("Cluster", ""), cluster_name(4), 1, kept)
     if not back:
         return
     old = folder()

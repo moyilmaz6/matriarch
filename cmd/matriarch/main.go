@@ -831,8 +831,8 @@ func count(ctx context.Context, log *slog.Logger, configPath, data, credentialsD
 	defer os.RemoveAll(dir)
 	os.Setenv("TZ", "UTC")
 	pg := postgres.New(postgres.Config{Bin: bin, Share: share, Data: dir, Socket: dir}, log)
-	return pg.Count(ctx, dir, stopped.History.Term, from, stopped.History.End, func(name string) error {
-		return cab.FetchLog(ctx, folder, name, filepath.Join(dir, name), cluster.SegmentSize, 0, true, false)
+	return pg.Count(ctx, dir, stopped.History.Term, from, stopped.History.End, func(name, as string) error {
+		return cab.FetchLog(ctx, folder, name, filepath.Join(dir, as), cluster.SegmentSize, 0, true, false)
 	})
 }
 
