@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.5 (2026-12-30)
+
+### Fixes
+
+- going back from a major upgrade with 3 or 5 instances serves again (#57) (c97b860)
+
 ## v0.2.4 (2026-12-29)
 
 ### Fixes
