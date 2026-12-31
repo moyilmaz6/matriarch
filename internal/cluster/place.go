@@ -11,7 +11,7 @@ var (
 	ErrNoCopy      = errors.New("no copy counts in the place")
 	ErrShort       = errors.New("the fill ends short of the source's end")
 	ErrTaken       = errors.New("the place is taken")
-	ErrChains      = errors.New("the endpoint has not one live chain")
+	ErrNoCurrent   = errors.New("no one database is current")
 )
 
 // Moment is a point in time, in microseconds since the Unix epoch.

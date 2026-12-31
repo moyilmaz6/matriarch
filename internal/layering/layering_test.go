@@ -18,13 +18,14 @@ var allowed = map[string][]string{
 	"internal/cluster":      {},
 	"internal/safety":       {"internal/cluster"},
 	"internal/founding":     {"internal/cluster"},
+	"internal/chain":        {"internal/cluster"},
 	"internal/postgres":     {"internal/atomicfile", "internal/authority", "internal/cable", "internal/cluster", "internal/settings"},
 	"internal/settings":     {"internal/authority", "internal/cluster"},
 	"internal/peers":        {"internal/cluster"},
 	"internal/disk":         {"internal/atomicfile", "internal/cluster"},
 	"internal/door":         {},
 	"internal/cable":        {"internal/atomicfile", "internal/cluster", "internal/s3", "internal/s3/s3test", "internal/seal"},
-	"internal/place":        {"internal/cluster", "internal/s3", "internal/s3/s3test", "internal/seal"},
+	"internal/place":        {"internal/chain", "internal/cluster", "internal/s3", "internal/s3/s3test", "internal/seal"},
 	"internal/atomicfile":   {},
 	"internal/s3":           {},
 	"internal/s3/s3test":    {},
@@ -56,7 +57,7 @@ var allowed = map[string][]string{
 	},
 }
 
-var pure = []string{"internal/cluster", "internal/safety", "internal/founding", "internal/housekeeping", "endpoint"}
+var pure = []string{"internal/cluster", "internal/safety", "internal/founding", "internal/chain", "internal/housekeeping", "endpoint"}
 
 var impure = []string{"context", "io", "net", "os", "time", "syscall", "math/rand", "crypto/rand", "log"}
 

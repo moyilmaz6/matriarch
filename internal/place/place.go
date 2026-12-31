@@ -15,6 +15,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 
+	"github.com/moyilmaz6/matriarch/internal/chain"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/s3"
 	"github.com/moyilmaz6/matriarch/internal/seal"
@@ -523,6 +524,76 @@ func listed(ctx context.Context, folder *seal.Store, key string) (s3.Object, err
 	return s3.Object{}, nil
 }
 
+func (p *Place) Chain(ctx context.Context, name string, handed cluster.Stopped) ([]cluster.Identity, error) {
+	c, err := p.client(p.cfg.Places().Store)
+	if err != nil {
+		return nil, err
+	}
+	_, births, shut, err := p.claims(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	if len(shut) > 0 {
+		return nil, fmt.Errorf("the founding claims %s do not open with the key file", strings.Join(shut, ", "))
+	}
+	var current [][]cluster.Identity
+	var over error
+	for _, first := range births {
+		if first.Endpoint != name || first.TakesOver != "" || first.Follows {
+			continue
+		}
+		founded, _, err := readJSON[cluster.Founded](ctx, c.In(string(first.Cluster)), foundedKey)
+		if err != nil {
+			return nil, failed(err)
+		}
+		if founded.Empty() {
+			continue
+		}
+		walked, err := p.walk(ctx, c, first, births, handed)
+		switch {
+		case errors.Is(err, chain.ErrOver):
+			over = err
+		case err != nil:
+			return nil, err
+		default:
+			current = append(current, walked)
+		}
+	}
+	switch len(current) {
+	case 0:
+		return nil, over
+	case 1:
+		return current[0], nil
+	}
+	var last []cluster.ClusterID
+	for _, walked := range current {
+		last = append(last, walked[len(walked)-1].Cluster)
+	}
+	return nil, fmt.Errorf("%w: %s are all named %s", chain.ErrAmbiguous, names(last), name)
+}
+
+func (p *Place) walk(ctx context.Context, c *seal.Store, first cluster.Identity, births []cluster.Identity, handed cluster.Stopped) ([]cluster.Identity, error) {
+	return chain.Walk(first, births, func(id cluster.ClusterID) (cluster.Stopped, error) {
+		if id == handed.Cluster {
+			return handed, nil
+		}
+		end, _, err := readJSON[cluster.Stopped](ctx, c.In(string(id)), stoppedKey)
+		if err != nil {
+			return end, failed(err)
+		}
+		return named(end, births)
+	})
+}
+
+func names(ids []cluster.ClusterID) string {
+	said := make([]string, len(ids))
+	for i, id := range ids {
+		said[i] = string(id)
+	}
+	slices.Sort(said)
+	return strings.Join(said, " and ")
+}
+
 func (p *Place) Live(ctx context.Context, endpoint string, handedTo cluster.ClusterID) (cluster.Identity, error) {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
@@ -555,11 +626,11 @@ func (p *Place) Live(ctx context.Context, endpoint string, handedTo cluster.Clus
 	case len(live) == 1:
 		return live[0], nil
 	case len(first) == 0:
-		return cluster.Identity{}, fmt.Errorf("%w: the store holds no first claim of endpoint %s", cluster.ErrChains, endpoint)
+		return cluster.Identity{}, fmt.Errorf("%w: the store holds no first claim of endpoint %s", cluster.ErrNoCurrent, endpoint)
 	case len(live) == 0:
-		return cluster.Identity{}, fmt.Errorf("%w: every chain of endpoint %s is over, its last folder stopped with nothing after it: %s", cluster.ErrChains, endpoint, strings.Join(over, "; "))
+		return cluster.Identity{}, fmt.Errorf("%w: every chain of endpoint %s is over, its last folder stopped with nothing after it: %s", cluster.ErrNoCurrent, endpoint, strings.Join(over, "; "))
 	}
-	return cluster.Identity{}, fmt.Errorf("%w: %d chains of endpoint %s are live: %s", cluster.ErrChains, len(live), endpoint, strings.Join(chains, "; "))
+	return cluster.Identity{}, fmt.Errorf("%w: %d chains of endpoint %s are live: %s", cluster.ErrNoCurrent, len(live), endpoint, strings.Join(chains, "; "))
 }
 
 func (p *Place) chain(ctx context.Context, c *seal.Store, ids []cluster.Identity, first cluster.Identity, handedTo cluster.ClusterID) (last cluster.Identity, over bool, err error) {

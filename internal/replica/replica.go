@@ -258,7 +258,7 @@ func (r *Replica) readFolder(ctx context.Context) {
 		r.body.Deliver(ctx, func() {
 			r.folder.reading = false
 			r.folder.chains = ""
-			if errors.Is(err, cluster.ErrChains) {
+			if errors.Is(err, cluster.ErrNoCurrent) {
 				r.folder.chains = err.Error()
 			}
 			said := r.body.Changed("folder", agent.ErrText(err))

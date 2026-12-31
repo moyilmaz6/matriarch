@@ -1,0 +1,212 @@
+package place
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/moyilmaz6/matriarch/internal/chain"
+	"github.com/moyilmaz6/matriarch/internal/cluster"
+	"github.com/moyilmaz6/matriarch/internal/s3/s3test"
+)
+
+type noLog struct{ Listing }
+
+func (noLog) Holds(context.Context, string, cluster.Moment) (cluster.Holds, error) {
+	return cluster.Holds{}, nil
+}
+
+type ledger struct {
+	t     *testing.T
+	store string
+}
+
+func (l ledger) under(mark string) *Place {
+	p := placeOf(l.t, Places{Store: l.store, Mark: mark})
+	p.listing = noLog{}
+	return p
+}
+
+func (l ledger) must(err error) {
+	l.t.Helper()
+	if err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func (l ledger) claim(b cluster.Identity) {
+	l.t.Helper()
+	if b.Endpoint == "" {
+		b.Endpoint = "orders"
+	}
+	l.must(l.under("lines of "+string(b.Cluster)).Claim(l.t.Context(), b))
+}
+
+func (l ledger) found(id, stops cluster.ClusterID) {
+	l.t.Helper()
+	l.must(l.under("lines of "+string(id)).Found(l.t.Context(), cluster.Founded{Cluster: id}, stops))
+}
+
+func (l ledger) end(id, handedTo cluster.ClusterID) {
+	l.t.Helper()
+	l.must(l.under("").Stop(l.t.Context(), cluster.Stopped{Cluster: id, HandedTo: handedTo}))
+}
+
+func (l ledger) dayOne(id cluster.ClusterID) {
+	l.claim(cluster.Identity{Cluster: id})
+	l.found(id, "")
+}
+
+func (l ledger) buildUpgrade(id, from cluster.ClusterID) {
+	l.claim(cluster.Identity{Cluster: id, FromCluster: from, Follows: true})
+	l.found(id, "")
+}
+
+func (l ledger) upgrade(id, from cluster.ClusterID) {
+	l.buildUpgrade(id, from)
+	l.end(from, id)
+}
+
+func (l ledger) claimRecovery(id, of cluster.ClusterID) {
+	l.claim(cluster.Identity{Cluster: id, FromCluster: of, TakesOver: of, Declared: []cluster.MemberID{"b", "c"}})
+}
+
+func (l ledger) recover(id, of cluster.ClusterID) {
+	l.claimRecovery(id, of)
+	l.found(id, of)
+}
+
+func (l ledger) move(id, from, takesOver cluster.ClusterID) {
+	l.claim(cluster.Identity{Cluster: id, FromCluster: from, TakesOver: takesOver})
+	l.end(takesOver, "")
+	l.found(id, "")
+}
+
+// A wrong answer here runs an old database again and leaves the newest one behind.
+func TestTheCurrentDatabaseIsFoundFromWhatTheStoreHolds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		write  func(ledger)
+		name   string
+		handed cluster.Stopped
+		want   []cluster.ClusterID
+		err    error
+	}{
+		"nothing": {write: func(ledger) {}},
+		"day one before its first copy": {write: func(l ledger) {
+			l.claim(cluster.Identity{Cluster: "a"})
+		}},
+		"day one": {write: func(l ledger) { l.dayOne("a") }, want: []cluster.ClusterID{"a"}},
+		"an upgrade is built and has not taken over": {write: func(l ledger) {
+			l.dayOne("a")
+			l.buildUpgrade("b", "a")
+		}, want: []cluster.ClusterID{"a"}},
+		"an upgrade took over and only its log says so": {write: func(l ledger) {
+			l.dayOne("a")
+			l.buildUpgrade("b", "a")
+		}, handed: cluster.Stopped{Cluster: "a", HandedTo: "b"}, want: []cluster.ClusterID{"a", "b"}},
+		"an upgrade was given up and a second one took over": {write: func(l ledger) {
+			l.dayOne("a")
+			l.buildUpgrade("b", "a")
+			l.end("b", "")
+			l.upgrade("c", "a")
+		}, want: []cluster.ClusterID{"a", "c"}},
+		"an upgrade was given up": {write: func(l ledger) {
+			l.dayOne("a")
+			l.buildUpgrade("b", "a")
+			l.end("b", "")
+		}, want: []cluster.ClusterID{"a"}},
+		"a move is claimed and the old one still serves": {write: func(l ledger) {
+			l.dayOne("a")
+			l.claim(cluster.Identity{Cluster: "b", FromCluster: "a", TakesOver: "a"})
+		}, want: []cluster.ClusterID{"a"}},
+		"a move catches up after the old one ended": {write: func(l ledger) {
+			l.dayOne("a")
+			l.claim(cluster.Identity{Cluster: "b", FromCluster: "a", TakesOver: "a"})
+			l.end("a", "")
+		}, want: []cluster.ClusterID{"a", "b"}},
+		"moved to one copy and back to three": {write: func(l ledger) {
+			l.dayOne("a")
+			l.move("b", "a", "a")
+			l.move("c", "b", "b")
+		}, want: []cluster.ClusterID{"a", "b", "c"}},
+		"a recovery is claimed and the old one has not ended": {write: func(l ledger) {
+			l.dayOne("a")
+			l.claimRecovery("b", "a")
+		}, want: []cluster.ClusterID{"a"}},
+		"recovered, upgraded, recovered": {write: func(l ledger) {
+			l.dayOne("a")
+			l.recover("b", "a")
+			l.upgrade("c", "b")
+			l.recover("d", "c")
+		}, want: []cluster.ClusterID{"a", "b", "c", "d"}},
+		"back to the version before an upgrade": {write: func(l ledger) {
+			l.dayOne("a")
+			l.upgrade("b", "a")
+			l.move("c", "a", "b")
+		}, want: []cluster.ClusterID{"a", "b", "c"}},
+		"back to the version before an upgrade of one copy": {write: func(l ledger) {
+			l.dayOne("a")
+			l.move("b", "a", "a")
+			l.move("c", "a", "b")
+		}, want: []cluster.ClusterID{"a", "b", "c"}},
+		"the original of a restore": {write: func(l ledger) {
+			l.dayOne("a")
+			l.claim(cluster.Identity{Cluster: "b", FromCluster: "a", Endpoint: "orders-back"})
+			l.found("b", "")
+		}, want: []cluster.ClusterID{"a"}},
+		"a restore under its new name, then recovered": {write: func(l ledger) {
+			l.dayOne("a")
+			l.claim(cluster.Identity{Cluster: "b", FromCluster: "a", Endpoint: "orders-back"})
+			l.found("b", "")
+			l.claim(cluster.Identity{Cluster: "c", FromCluster: "b", TakesOver: "b", Endpoint: "orders-back"})
+			l.found("c", "b")
+		}, name: "orders-back", want: []cluster.ClusterID{"b", "c"}},
+		"two recoveries were claimed and one was founded": {write: func(l ledger) {
+			l.dayOne("a")
+			l.claimRecovery("b", "a")
+			l.recover("c", "a")
+		}, err: chain.ErrAmbiguous},
+		"the name was born twice": {write: func(l ledger) {
+			l.dayOne("a")
+			l.dayOne("b")
+		}, err: chain.ErrAmbiguous},
+		"the name was born twice and one never got its first copy": {write: func(l ledger) {
+			l.claim(cluster.Identity{Cluster: "a"})
+			l.dayOne("b")
+		}, want: []cluster.ClusterID{"b"}},
+		"the last one ended and nothing came after": {write: func(l ledger) {
+			l.dayOne("a")
+			l.end("a", "")
+		}, err: chain.ErrOver},
+		"an end names a database with no record of its birth": {write: func(l ledger) {
+			l.dayOne("a")
+			l.end("a", "b")
+		}, err: cluster.ErrNoCurrent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := s3test.NewServer()
+			defer server.Close()
+			l := ledger{t: t, store: server.URL + "/bucket"}
+			tc.write(l)
+			if tc.name == "" {
+				tc.name = "orders"
+			}
+			got, err := l.under("").Chain(t.Context(), tc.name, tc.handed)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("answers %v, want %v", err, tc.err)
+			}
+			if ids := idsOf(got); !slices.Equal(ids, tc.want) {
+				t.Fatalf("the chain is %v, want %v", ids, tc.want)
+			}
+		})
+	}
+}
+
+func idsOf(births []cluster.Identity) []cluster.ClusterID {
+	var ids []cluster.ClusterID
+	for _, b := range births {
+		ids = append(ids, b.Cluster)
+	}
+	return ids
+}
