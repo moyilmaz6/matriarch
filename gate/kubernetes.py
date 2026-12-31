@@ -1141,15 +1141,15 @@ def scenario_badday():
     emptied = time.monotonic()
     say(f"emptied the disks of {', '.join(lost)} and deleted their pods; the primary {primary} stays")
 
-    def confirmed_gone(text):
-        _, _, named = report_doc(text).get("question", "").partition("confirmed gone: ")
+    def called_lost(text):
+        _, _, named = report_doc(text).get("question", "").partition("Not serving, lost: ")
         return set(re.split(r", | and ", re.split(r"[;.]", named, maxsplit=1)[0])) if named else set()
 
     def asked():
         text = report()
-        return text if answer_of(text) == "needs you" and set(lost.values()) <= confirmed_gone(text) else None
+        return text if answer_of(text) == "needs you" and set(lost.values()) <= called_lost(text) else None
     text = wait_until("the operator asks which members are gone", asked, 90)
-    g.check("badday: the answer is needs you and its question names both wiped members as confirmed gone",
+    g.check("badday: the answer is needs you and its question calls both wiped members lost",
             bool(text), f"after {time.monotonic() - emptied:.0f}s; {(text or report())[:500]}")
     if not text:
         return

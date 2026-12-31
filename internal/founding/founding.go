@@ -268,8 +268,8 @@ type Outcome struct {
 }
 
 type Question struct {
-	Gone        []cluster.MemberID
-	Silent      []cluster.MemberID
+	Lost        []cluster.MemberID
+	Unreachable []cluster.MemberID
 	Unreadable  []cluster.MemberID
 	Unconfirmed []cluster.MemberID
 	LastKnown   bool
@@ -297,15 +297,18 @@ func (q Question) Ask(declare func(lost []string, folder string) string) string 
 	for _, part := range []struct {
 		what string
 		ids  []cluster.MemberID
-	}{{"confirmed gone", q.Gone}, {"silent", q.Silent}, {"answering with a disk that cannot be read", q.Unreadable}} {
+	}{{"lost", q.Lost}, {"unreachable", q.Unreachable}, {"answering with a disk that cannot be read", q.Unreadable}} {
 		if len(part.ids) > 0 {
 			says = append(says, part.what+": "+names(part.ids))
 		}
 	}
 	if q.LastKnown {
-		b.WriteString("Every disk is lost; the members named are the last known. ")
+		b.WriteString("No disk that can be reached holds the database; the members named are the last known. ")
 	}
 	fmt.Fprintf(&b, "Not serving, %s. Which of them are gone for good?", strings.Join(says, "; "))
+	if len(q.Unreachable) > 0 {
+		b.WriteString(" If an unreachable one can come back, bring it back instead: its disk may hold newer writes.")
+	}
 	if len(q.Unconfirmed) > 0 {
 		verb := "is"
 		if len(q.Unconfirmed) > 1 {
@@ -316,7 +319,7 @@ func (q Question) Ask(declare func(lost []string, folder string) string) string 
 	fmt.Fprintf(&b, " Recovery would found a new cluster from %s, cut at term %d, position %s; writes after the cut are lost.",
 		describe(q.Source), q.Source.History.Term, q.Source.History.End)
 	var lost []string
-	for _, id := range slices.Concat(q.Gone, q.Silent, q.Unreadable) {
+	for _, id := range slices.Concat(q.Lost, q.Unreachable, q.Unreadable) {
 		lost = append(lost, string(id))
 	}
 	b.WriteString(" " + declare(lost, q.Folder))

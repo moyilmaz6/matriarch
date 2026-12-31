@@ -286,9 +286,9 @@ func question(day badDay) string {
 		exits = append(exits, fmt.Sprintf("%s (%s)", e.member, e.why))
 	}
 	switch {
-	case len(q.Gone)+len(q.Silent)+len(q.Unreadable) > 0 && len(exits) > 0:
+	case len(q.Lost)+len(q.Unreachable)+len(q.Unreadable) > 0 && len(exits) > 0:
 		return q.Ask(v1alpha1.Declaration) + " Not serving either, as its Postgres exits at every start: " + strings.Join(exits, ", ") + "."
-	case len(q.Gone)+len(q.Silent)+len(q.Unreadable) > 0:
+	case len(q.Lost)+len(q.Unreachable)+len(q.Unreadable) > 0:
 		return q.Ask(v1alpha1.Declaration)
 	case len(exits) > 0:
 		return "Not serving, as its Postgres exits at every start: " + strings.Join(exits, ", ") + ". Which of them are gone for good?"

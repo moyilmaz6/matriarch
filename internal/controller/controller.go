@@ -882,8 +882,8 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 
 	serving, answering := v.Serving(), v.Answered()
 	members := v.Membership
-	allLost := !v.Known() && answering && placeKnown && k.Recovery.Founded && everyDiskLost(*k)
-	if allLost {
+	lastKnownOnly := !v.Known() && answering && placeKnown && k.Recovery.Founded && noAnsweringDiskHolds(*k)
+	if lastKnownOnly {
 		members = lastKnown(*k, read.place.Identity.Membership)
 	}
 	for _, id := range members.Members() {
@@ -916,19 +916,22 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 	if day.outcome.Verdict != founding.Ask {
 		return
 	}
-	q := founding.Question{Source: day.outcome.Question.Source, LastKnown: allLost, Folder: folder}
+	q := founding.Question{Source: day.outcome.Question.Source, LastKnown: lastKnownOnly, Folder: folder}
 	var exiting []exit
 	for _, id := range members.Members() {
 		switch at := slices.IndexFunc(k.Slots[:], func(s housekeeping.Slot) bool { return s.Standing != nil && s.Standing.Status.Member == id }); {
 		case slices.Contains(serving, id):
+		case v.Gone(id) && len(k.SilentUnknown) > 0:
+			q.Unreachable = append(q.Unreachable, id)
+			q.Unconfirmed = append(q.Unconfirmed, id)
 		case v.Gone(id):
-			q.Gone = append(q.Gone, id)
+			q.Lost = append(q.Lost, id)
 		case v.Unreadable(id):
 			q.Unreadable = append(q.Unreadable, id)
 		case at >= 0 && k.Slots[at].Standing.Status.Exited != "":
 			exiting = append(exiting, exit{member: id, why: k.Slots[at].Standing.Status.Exited})
 		case unanswered[id]:
-			q.Silent = append(q.Silent, id)
+			q.Unreachable = append(q.Unreachable, id)
 			if slices.ContainsFunc(k.Slots[:], func(s housekeeping.Slot) bool { return s.Member == id && s.Pod.Exists && !s.Pod.Ended }) {
 				q.Unconfirmed = append(q.Unconfirmed, id)
 			}
@@ -1040,7 +1043,7 @@ func rebuildDue(k housekeeping.Knowledge, v housekeeping.View, every time.Durati
 	return oldest
 }
 
-func everyDiskLost(k housekeeping.Knowledge) bool {
+func noAnsweringDiskHolds(k housekeeping.Knowledge) bool {
 	return !slices.ContainsFunc(k.Slots[:], func(s housekeeping.Slot) bool {
 		a := s.Standing
 		return a != nil && (a.Status.Cluster != "" || a.Status.Marked || a.Status.Unreadable)
