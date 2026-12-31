@@ -44,7 +44,7 @@ func (c *Cable) Fill(ctx context.Context, f cluster.Fill) (cluster.Copy, error) 
 	if err != nil {
 		return cluster.Copy{}, err
 	}
-	copy, ok := choose(l.counting(), f.Point)
+	copy, ok := c.choose(place, l, f.Point)
 	if !ok {
 		return cluster.Copy{}, fmt.Errorf("fill from %s: %w", place, cluster.ErrNoCopy)
 	}
@@ -63,6 +63,9 @@ func (c *Cable) Fill(ctx context.Context, f cluster.Fill) (cluster.Copy, error) 
 	c.log.Info("filling the disk", "place", place, "copy", copy.Name)
 	if err := c.fill(ctx, client, place, copy.Name, m, f, inStore); err != nil {
 		err = failed(fmt.Errorf("fill from copy %s of %s: %w", copy.Name, place, err))
+		if ctx.Err() == nil && errors.Is(err, ErrBadCopy) {
+			c.broken.Store(place+" "+copy.Name, true)
+		}
 		if inStore && ctx.Err() == nil && errors.Is(err, ErrBadCopy) {
 			c.note(ctx, client, copy, err)
 		}
@@ -110,6 +113,18 @@ func (c *Cable) fill(ctx context.Context, client *seal.Store, place, name string
 		return c.pg.Replay(ctx, place, f.Highest, f.Point, inStore)
 	}
 	return nil
+}
+
+func (c *Cable) choose(place string, l listing, p cluster.Point) (cluster.Copy, bool) {
+	newest, ok := choose(l.counting(), p)
+	sound, found := choose(slices.DeleteFunc(l.counting(), func(copy cluster.Copy) bool {
+		_, broken := c.broken.Load(place + " " + copy.Name)
+		return broken
+	}), p)
+	if !found || l.gapInside(sound.Start, newest.Start) {
+		return newest, ok
+	}
+	return sound, true
 }
 
 func choose(copies []cluster.Copy, p cluster.Point) (cluster.Copy, bool) {

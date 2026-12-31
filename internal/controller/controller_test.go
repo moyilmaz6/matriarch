@@ -315,7 +315,7 @@ func (k *configMapKube) UpdateConfigMap(_ context.Context, cm kube.ConfigMap) er
 	return nil
 }
 
-// A rebuild cannot be undone, so no instance may hear of a declaration a person can still cancel.
+// A rebuild cannot be undone, so no instance may hear of a declaration a person can still cancel, or of one the cluster has served without.
 func TestADeclarationReachesTheInstancesOnlyAfterItsWholeCountdown(t *testing.T) {
 	before := config.Default()
 	before.Name, before.New, before.Archive.Store = "orders", true, "s"
@@ -323,40 +323,38 @@ func TestADeclarationReachesTheInstancesOnlyAfterItsWholeCountdown(t *testing.T)
 	declared.New, declared.Recover, declared.Archive.RestoreFrom = false, config.Recover{Lost: []string{"b", "c"}, By: "ops"}, []string{"s/c1"}
 	other := declared
 	other.Recover.Lost = []string{"b", "d"}
-	at := func(seconds int) time.Time { return time.Unix(1_000_000+int64(seconds), 0) }
 	type round struct {
-		config    config.Config
-		does      effect
-		restarted bool
-		at        int
-		told      bool
-		cutsOff   bool
+		at      int
+		config  config.Config
+		does    effect
+		told    bool
+		cutsOff bool
 	}
 	for name, rounds := range map[string][]round{
-		"left to run out":            {{declared, effectRebuild, false, 0, false, false}, {declared, effectRebuild, false, 59, false, false}, {declared, effectRebuild, false, 60, true, false}},
-		"the operator restarts":      {{declared, effectRebuild, false, 0, false, false}, {declared, effectUnknown, true, 30, false, false}, {declared, effectRebuild, false, 59, false, false}, {declared, effectRebuild, false, 60, true, false}},
-		"an answer is missed":        {{declared, effectRebuild, false, 0, false, false}, {declared, effectUnknown, false, 30, false, false}, {declared, effectUnknown, false, 60, false, false}, {declared, effectRebuild, false, 61, true, false}},
-		"a member comes back":        {{declared, effectRebuild, false, 0, false, false}, {declared, effectNone, false, 30, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}, {declared, effectRebuild, false, 120, true, false}},
-		"cancelled, then declared":   {{declared, effectRebuild, false, 0, false, false}, {before, effectRebuild, false, 30, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}},
-		"another is declared":        {{declared, effectRebuild, false, 0, false, false}, {other, effectRebuild, false, 60, false, false}, {other, effectRebuild, false, 119, false, false}},
-		"a disk is given up":         {{declared, effectCutOff, false, 0, false, false}, {declared, effectCutOff, false, 59, false, false}, {declared, effectCutOff, false, 60, false, true}},
-		"then a rebuild is possible": {{declared, effectCutOff, false, 0, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}},
+		"left to run out":            {{0, declared, effectRebuild, false, false}, {59, declared, effectRebuild, false, false}, {60, declared, effectRebuild, true, false}},
+		"the operator restarts":      {{0, declared, effectRebuild, false, false}, {30, declared, effectUnknown, false, false}, {60, declared, effectRebuild, true, false}},
+		"an answer is missed":        {{0, declared, effectRebuild, false, false}, {60, declared, effectUnknown, false, false}, {61, declared, effectRebuild, true, false}},
+		"a member comes back":        {{0, declared, effectRebuild, false, false}, {30, declared, effectNone, false, false}, {60, declared, effectRebuild, false, false}, {9000, declared, effectRebuild, false, false}},
+		"cancelled, then declared":   {{0, declared, effectRebuild, false, false}, {30, before, effectRebuild, false, false}, {60, declared, effectRebuild, false, false}, {119, declared, effectRebuild, false, false}, {120, declared, effectRebuild, true, false}},
+		"another is declared":        {{0, declared, effectRebuild, false, false}, {60, other, effectRebuild, false, false}, {119, other, effectRebuild, false, false}},
+		"a disk is given up":         {{0, declared, effectCutOff, false, false}, {59, declared, effectCutOff, false, false}, {60, declared, effectCutOff, false, true}},
+		"then a rebuild is possible": {{0, declared, effectCutOff, false, false}, {60, declared, effectRebuild, false, false}, {119, declared, effectRebuild, false, false}},
 	} {
-		first := objects{n: 1, last: render(before, 1, objects{}, marks{}, ""), cm: &kube.ConfigMap{}}
-		for _, r := range rounds {
-			k := &configMapKube{written: *first.cm}
-			c := &Controller{kube: k, runs: map[string]*Cluster{"orders": {declaredDoes: r.does}}}
-			if r.restarted {
-				c.runs = nil
+		for number := 1; number <= 2; number++ {
+			serving := objects{n: number, last: render(before, number, objects{}, marks{}, ""), cm: &kube.ConfigMap{}}
+			for _, r := range rounds {
+				k := &configMapKube{written: *serving.cm}
+				c := &Controller{kube: k}
+				now := time.Unix(1_000_000+int64(r.at), 0)
+				d, err := c.declaration(t.Context(), r.config, serving, marks{folder: "c1"}, judged{lines: declaredLines(r.config), does: r.does}, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if d.goes != r.told || !d.goes && len(d.runs.Recover.Lost) > 0 || d.cutsOff != r.cutsOff {
+					t.Errorf("%s, cluster %d: after %d s, told %v and cuts off %v; want %v and %v", name, number, r.at, d.goes, d.cutsOff, r.told, r.cutsOff)
+				}
+				serving.cm = &k.written
 			}
-			d, err := c.declaration(t.Context(), r.config, first, at(r.at))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if told := len(d.runs.Recover.Lost) > 0; told != r.told || d.cutsOff != r.cutsOff {
-				t.Errorf("%s: after %d s, told %v and cuts off %v; want %v and %v", name, r.at, told, d.cutsOff, r.told, r.cutsOff)
-			}
-			first.cm = &k.written
 		}
 	}
 }

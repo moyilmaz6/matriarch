@@ -9,6 +9,8 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
+const readAgain = 10 * time.Second
+
 type StopPlace interface {
 	Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error)
 	Holds(ctx context.Context, id cluster.ClusterID) (cluster.Holds, error)
@@ -27,6 +29,7 @@ type Stopping struct {
 
 	on      bool
 	read    cluster.ClusterID
+	readAt  time.Time
 	stopped cluster.ClusterID
 	closing *closing
 }
@@ -47,20 +50,21 @@ func (s *Stopping) Stopped(ctx context.Context, id cluster.ClusterID) (stopped, 
 		return false, false
 	case s.stopped == id:
 		return true, true
-	case s.read == id:
+	case s.read == id && s.body.Clock().Now().Sub(s.readAt) < readAgain:
 		return false, true
 	}
+	known = s.read == id
 	s.run(ctx, func(ctx context.Context) (bool, error) {
 		stopped, err := s.place.Stopped(ctx, id)
 		return stopped.Cluster == id, err
 	}, func(stopped bool) {
-		s.read = id
+		s.read, s.readAt = id, s.body.Clock().Now()
 		if stopped {
 			s.stopped = id
 			s.body.log.Info("the cluster's folder holds its \"stopped here\" marker: it never lets the application in again")
 		}
 	}, "read whether the folder is stopped here")
-	return false, false
+	return false, known
 }
 
 func (s *Stopping) Close(ctx context.Context, do func(context.Context) (cluster.Position, error)) (at cluster.Position, closed bool) {

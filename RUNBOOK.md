@@ -141,6 +141,10 @@ Declared by mistake? Put `recover` and `restore` back as they were, in one edit,
 
 Otherwise leave those lines in the file afterwards.
 
+**No instance answers at all?** After 30 minutes, or what `timing.replaceAfter` says, the status asks which are gone. First check whether your application still works. If it does, the database is fine and only Matriarch can't reach it. If you do declare them, power off their machines first. One that still runs unseen can keep taking writes, and those are lost.
+
+If Matriarch asks again with other names, answer again. It learns who the last instances were only once it has read the backup.
+
 ## Someone deleted the database
 
 If `kubectl delete postgres` was a mistake, its disks are still there. Apply `orders.yaml` again and it comes back with its data.
@@ -195,9 +199,11 @@ kubectl get secret orders-key -n shop -o jsonpath='{.data.key}' | base64 -d > or
 helm rollback matriarch -n matriarch
 ```
 
+v0.2.6 and older can't look after a database that a newer version recovered from lost disks after a major upgrade or a change of instances. It keeps working, but isn't repaired or changed until you upgrade Matriarch again.
+
 **Postgres, a newer minor version:** put the old `image` back and apply.
 
-**Postgres, a newer major version:** put the old `image` back and apply. The database returns to how it was just before the upgrade took over, and everything written since is lost. This works while the backup from before the upgrade is kept (`backup.keep`).
+**Postgres, a newer major version:** put the old `image` back and apply. The database returns to how it was just before the upgrade took over, and everything written since is lost. This works while the backup from before the upgrade is kept (`backup.keep`), and not once the upgraded database was recovered from lost disks.
 
 ## The password leaked
 

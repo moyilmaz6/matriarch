@@ -138,9 +138,9 @@ type Cluster struct {
 	given   map[cluster.ClusterID]cluster.GivenUp
 	owner   kube.ObjectRef
 
-	waiting      config.Config
-	cutsOff      bool
-	declaredDoes effect
+	waiting config.Config
+	cutsOff bool
+	judged  judged
 }
 
 type disk struct {
@@ -255,7 +255,7 @@ func (c *Cluster) round(ctx context.Context, desired rendered.Config) error {
 	if err != nil {
 		return err
 	}
-	c.declaredDoes = day.does
+	c.judged = judged{lines: declaredLines(c.declares(desired)), does: day.does}
 	c.heard = housekeeping.Look(k).Primary
 	change := housekeeping.Decide(k)
 	c.reports.mu.Lock()
@@ -414,6 +414,13 @@ func (c *Cluster) logOnce(topic, text string, log func()) {
 	}
 }
 
+func (c *Cluster) declares(desired rendered.Config) config.Config {
+	if len(c.waiting.Recover.Lost) > 0 {
+		return c.waiting
+	}
+	return desired.Config
+}
+
 func (c *Cluster) observe(ctx context.Context, desired rendered.Config) (housekeeping.Knowledge, badDay, error) {
 	var k housekeeping.Knowledge
 	var day badDay
@@ -423,16 +430,16 @@ func (c *Cluster) observe(ctx context.Context, desired rendered.Config) (houseke
 	k.Members, k.Replicas = desired.Instances, desired.Replica.Instances
 	k.Follows = desired.Change.Follows != ""
 	waits := len(c.waiting.Recover.Lost) > 0
-	declared := desired.Config
-	if waits {
-		declared = c.waiting
-	}
+	declared := c.declares(desired)
 	day.waits, day.restoreFrom = waits, declared.Archive.RestoreFrom
 	for _, lost := range declared.Recover.Lost {
 		day.declared = append(day.declared, founding.Declaration{Member: cluster.MemberID(lost), By: declared.Recover.By})
-		if !waits || c.cutsOff {
+		if c.cutsOff && !slices.Contains(desired.Recover.Lost, lost) {
 			k.Declared = append(k.Declared, cluster.MemberID(lost))
 		}
+	}
+	for _, lost := range desired.Recover.Lost {
+		k.Declared = append(k.Declared, cluster.MemberID(lost))
 	}
 	c.seen = seen{cfg: desired, cutOff: map[string]bool{}, strays: map[string]kube.Claim{}}
 	member, replica := Selector(c.cfg.Name, ComponentMember), Selector(c.cfg.Name, ComponentReplica)
@@ -896,18 +903,25 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 		k.Rebuild = rebuildDue(*k, v, rendered.TimersOf(c.seen.cfg.Timing).RebuildEvery, now)
 	}
 
-	serving, answering := v.Serving(), v.Answered()
-	members := v.Membership
+	silent := noneAnswers(*k, unanswered) && placeKnown && day.place.Reachable && now.Sub(time.UnixMicro(int64(day.place.Holds.ShippedAt))) >= rendered.TimersOf(c.seen.cfg.Timing).ReplaceAfter
+	serving, answering := v.Serving(), v.Answered() || silent
+	members := v.Membership.Members()
 	lastKnownOnly := !v.Known() && answering && placeKnown && k.Recovery.Founded && noAnsweringDiskHolds(*k)
 	if lastKnownOnly {
-		members = lastKnown(*k, read.place.Identity.Membership)
+		members = with(read.place.Identity.Membership.Members(), unheardMembers(*k))
 	}
-	for _, id := range members.Members() {
+	if len(k.Declared) > 0 && placeKnown && !k.Recovery.Claimed && noAnsweringDiskHolds(*k) {
+		members = with(k.Declared, unheardMembers(*k))
+	}
+	if claim := day.place.Identity; placeKnown && len(claim.Declared) > 0 && !k.Recovery.Founded && !answers(*k, claim.Founder) {
+		members = with(members, slices.DeleteFunc(claim.Membership.Members(), func(id cluster.MemberID) bool { return answers(*k, id) }))
+	}
+	for _, id := range members {
 		if v.Gone(id) {
 			day.gone = append(day.gone, id)
 		}
 	}
-	missing := answering && members.Size() > 0 && len(slices.DeleteFunc(members.Members(), func(id cluster.MemberID) bool { return !slices.Contains(serving, id) })) < members.Majority()
+	missing := answering && len(members) > 0 && len(slices.DeleteFunc(slices.Clone(members), func(id cluster.MemberID) bool { return !slices.Contains(serving, id) })) <= len(members)/2
 	w.mu.Lock()
 	w.want, w.wantSources, w.running = places, len(k.Declared) > 0 || missing, running
 	w.mu.Unlock()
@@ -915,9 +929,10 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 	if !missing || !placeKnown || !read.withSources {
 		return
 	}
+	members = with(members, slices.DeleteFunc(unheardMembers(*k), v.Membership.Removed))
 	sources := append(slices.Clone(read.sources), v.Sources()...)
 	recovered := cmp.Or(identity, v.Cluster)
-	if len(k.Declared) > 0 && k.Recovery.Claimed {
+	if len(k.Declared) > 0 && k.Recovery.Claimed && !k.Recovery.Founded {
 		recovered = k.Recovery.From
 	}
 	var folder string
@@ -925,7 +940,7 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 		folder = cluster.Folder(c.seen.cfg.Archive.Store, recovered)
 	}
 	day.outcome = founding.Recover(founding.BadDay{
-		Membership: members, Declared: day.declared, Serving: serving, Sources: sources, Folder: folder, RestoreFrom: day.restoreFrom,
+		Members: members, Declared: day.declared, Serving: serving, Sources: sources, Folder: folder, RestoreFrom: day.restoreFrom,
 	})
 	day.does = whatDeclaredDoes(v, *day, missing)
 	if k.Recovery.Goes = day.does == effectRebuild && !day.waits; k.Recovery.Goes {
@@ -934,9 +949,9 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 	if day.outcome.Verdict != founding.Ask {
 		return
 	}
-	q := founding.Question{Source: day.outcome.Question.Source, LastKnown: lastKnownOnly, Folder: folder}
+	q := founding.Question{Source: day.outcome.Question.Source, LastKnown: lastKnownOnly, NoneAnswers: silent, Folder: cmp.Or(folder, day.outcome.Question.Source.Place)}
 	var exiting []exit
-	for _, id := range members.Members() {
+	for _, id := range members {
 		switch at := slices.IndexFunc(k.Slots[:], func(s housekeeping.Slot) bool { return s.Standing != nil && s.Standing.Status.Member == id }); {
 		case slices.Contains(serving, id):
 		case v.Gone(id) && len(k.SilentUnknown) > 0:
@@ -1068,18 +1083,22 @@ func noAnsweringDiskHolds(k housekeeping.Knowledge) bool {
 	})
 }
 
-func lastKnown(k housekeeping.Knowledge, founded cluster.Membership) cluster.Membership {
-	ids := founded.Members()
+func answers(k housekeeping.Knowledge, id cluster.MemberID) bool {
+	return slices.ContainsFunc(k.Slots[:], func(s housekeeping.Slot) bool { return s.Standing != nil && s.Standing.Status.Member == id })
+}
+
+func with(members, more []cluster.MemberID) []cluster.MemberID {
+	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(members, more))))
+}
+
+func unheardMembers(k housekeeping.Knowledge) []cluster.MemberID {
+	var ids []cluster.MemberID
 	for _, s := range k.Slots {
-		if s.Member != "" && (s.Standing == nil || s.Standing.Status.Member != s.Member) && !slices.Contains(ids, s.Member) {
+		if s.Member != "" && (s.Standing == nil || s.Standing.Status.Member != s.Member) {
 			ids = append(ids, s.Member)
 		}
 	}
-	members, err := cluster.NewMembership(ids...)
-	if err != nil {
-		return founded
-	}
-	return members
+	return ids
 }
 
 func placesOf(cfg rendered.Config, running cluster.ClusterID) string {
@@ -1228,7 +1247,7 @@ func (c *Cluster) getSecret(ctx context.Context, name string) (secret kube.Secre
 
 func (c *Cluster) foundingMark() string {
 	cfg := c.seen.cfg
-	if cfg.Change.Built || !cfg.New && len(cfg.Recover.Lost) == 0 {
+	if len(cfg.Recover.Lost) == 0 && (cfg.Change.Built.Is || !cfg.New) {
 		return ""
 	}
 	return rendered.FoundingMark(cfg)
@@ -1779,4 +1798,18 @@ func (c *Cluster) take(ctx context.Context, act cluster.Act, do func(context.Con
 	clear(c.logged)
 	c.log.Info("taking away", "act", act, "yes_from", yes.From, "term", yes.Term)
 	return do(ctx)
+}
+
+func noneAnswers(k housekeeping.Knowledge, unanswered map[cluster.MemberID]bool) bool {
+	disks := 0
+	for i, s := range k.Slots {
+		if s.Disk == "" || s.Member == "" && s.Standing == nil && !s.Pod.Started {
+			continue
+		}
+		disks++
+		if s.Standing != nil || s.Pod.Ready || !unanswered[s.Member] && !slices.Contains(k.SilentUnknown, i) {
+			return false
+		}
+	}
+	return disks > 0
 }

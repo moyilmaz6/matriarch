@@ -19,12 +19,35 @@ type Config struct {
 }
 
 type Change struct {
-	Built          bool   `json:"built"`
+	Built          Built  `json:"built"`
 	Follows        string `json:"follows"`
 	FollowsMembers string `json:"followsMembers"`
 	TakesOver      string `json:"takesOver"`
 	CountImage     string `json:"countImage"`
 	Stop           bool   `json:"stop"`
+}
+
+// Built is false, true for a cluster built from another one, or the folder a built cluster was recovered from.
+// Releases up to v0.2.6 cannot read a folder here and leave the cluster alone; they would otherwise stop it for good.
+type Built struct {
+	Is        bool
+	Recovered string
+}
+
+func (b Built) MarshalJSON() ([]byte, error) {
+	if b.Recovered != "" {
+		return json.Marshal(b.Recovered)
+	}
+	return json.Marshal(b.Is)
+}
+
+func (b *Built) UnmarshalJSON(data []byte) error {
+	*b = Built{}
+	if json.Unmarshal(data, &b.Is) == nil {
+		return nil
+	}
+	b.Is = true
+	return json.Unmarshal(data, &b.Recovered)
 }
 
 func Parse(data []byte) (Config, error) {
@@ -46,8 +69,11 @@ func FoundingMark(cfg Config) string {
 		Lost         []string    `json:"lost"`
 		By           string      `json:"by"`
 	}{cfg.Name, cfg.Archive.Store, cfg.Archive.RestoreFrom, cfg.Archive.RestoreUntil, cfg.Recover.Lost, cfg.Recover.By}
-	if cfg.Change.Built {
+	if cfg.Change.Built.Is {
 		lines.RestoreFrom, lines.RestoreUntil, lines.Lost, lines.By = nil, config.Time{}, nil, ""
+	}
+	if recovered := cfg.Change.Built.Recovered; recovered != "" {
+		lines.RestoreFrom = []string{recovered}
 	}
 	body, err := json.Marshal(lines)
 	if err != nil {
