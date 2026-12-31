@@ -154,7 +154,7 @@ func Decide(k Knowledge) (d Decision, ok bool) {
 		return do(Discard{}), true
 	case claimed && marker.Founder == k.Self && !Done(k.Place):
 		return found(k), true
-	case k.Place.Reachable && marker.Empty() && survivor(k):
+	case k.Place.Reachable && marker.Empty() && survivor(k) && !majorityServes(k):
 		if len(emptyDisks(k)) < k.Members-1 {
 			return Decision{}, false
 		}

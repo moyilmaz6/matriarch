@@ -1480,7 +1480,7 @@ def scenario_exits():
         return current if current and old not in ids and len(ids) == 3 else None
     done = wait_until("the member is replaced and the old identity leaves the membership", swapped, 150)
     g.check("exits: the member that cannot start is replaced, and the old identity leaves the membership", bool(done), rule_of(done) if done else "")
-    g.check("exits: no question is asked while it is replaced", not asked, "; ".join(asked)[:300])
+    g.check("exits: no question is asked while it is replaced", not asked, "; ".join(asked))
     now = {n: (pod_info(n) or {}).get("uid") for n in others}
     g.check("exits: no other pod is replaced", now == others, f"{others} then {now}")
     gone = wait_until("the old member is erased", lambda: before["claim"] not in claims() and len(claims()) == 3, 120)
@@ -2126,7 +2126,7 @@ def dump():
         api_down = False
     for args in (["get", "pods,pvc", "-o", "wide"], ["get", "services"], ["get", "secrets"], ["get", "events", "--sort-by=.lastTimestamp"], ["get", "postgres,certificates", "-o", "wide"]):
         print(f"---- kubectl {' '.join(args)}", kubectl(*args, check=False, timeout=20).stdout[-4000:], sep="\n", flush=True)
-    print("---- the operator's log", kubectl("logs", f"deploy/{RELEASE}", "--tail=40", check=False, timeout=20, ns=OPERATOR_NS).stdout[-4000:], sep="\n", flush=True)
+    print("---- the operator's log", kubectl("logs", f"deploy/{RELEASE}", check=False, timeout=20, ns=OPERATOR_NS).stdout, sep="\n", flush=True)
     try:
         said = report()[:1500]
     except Exception as e:

@@ -26,6 +26,7 @@ type Knowledge struct {
 	Recovery         Recovery
 	Silent           []cluster.MemberID
 	SilentUnadmitted []int
+	SilentUnknown    []int
 	SilentReplicas   []int
 	StrayReplicas    []string
 	Whole            bool
@@ -675,6 +676,13 @@ func marks(k Knowledge, v View) (change Change, why string) {
 				}
 			}
 		}
+		if slices.ContainsFunc(v.Unheard(), v.Gone) {
+			for _, i := range k.SilentUnknown {
+				if v.stays(k.Slots[i]) {
+					return SetLeaving{Slot: i, Leaving: true}, ""
+				}
+			}
+		}
 	}
 	members, domains, most := 0, map[string]int{}, 0
 	for _, s := range k.Slots {
@@ -916,6 +924,7 @@ type View struct {
 	clusters         []cluster.ClusterID
 	silent           []cluster.MemberID
 	silentUnadmitted []int
+	silentUnknown    []int
 	disks            int
 	exists           bool
 	claimed          int
@@ -923,7 +932,7 @@ type View struct {
 }
 
 func Look(k Knowledge) View {
-	v := View{slots: k.Slots, clusters: k.Clusters, silent: k.Silent, silentUnadmitted: k.SilentUnadmitted}
+	v := View{slots: k.Slots, clusters: k.Clusters, silent: k.Silent, silentUnadmitted: k.SilentUnadmitted, silentUnknown: k.SilentUnknown}
 	var newest cluster.History
 	counts := func(a *cluster.StatusAnswer) bool {
 		return a != nil && a.Membership.Size() > 0 && cluster.Ours(k.Clusters, a.Status.Cluster)
@@ -1011,8 +1020,12 @@ func (v View) Claimed(id cluster.MemberID) bool {
 	return slices.ContainsFunc(v.slots[:], func(s Slot) bool { return s.Standing != nil && s.Standing.Status.Member == id })
 }
 
+func (v View) streams(id cluster.MemberID) bool {
+	return v.Primary != nil && slices.Contains(v.Primary.Streaming, id) && !v.Claimed(id)
+}
+
 func (v View) Serves(id cluster.MemberID) bool {
-	return slices.ContainsFunc(v.slots[:], func(s Slot) bool {
+	return v.streams(id) || slices.ContainsFunc(v.slots[:], func(s Slot) bool {
 		return s.Standing != nil && s.Standing.Status.Member == id && s.Standing.Status.Serves()
 	})
 }
@@ -1022,6 +1035,11 @@ func (v View) Serving() []cluster.MemberID {
 	for _, s := range v.slots {
 		if a := s.Standing; a != nil && a.Status.Serves() {
 			ids = append(ids, a.Status.Member)
+		}
+	}
+	for _, id := range v.Membership.Members() {
+		if v.streams(id) {
+			ids = append(ids, id)
 		}
 	}
 	return ids
@@ -1038,12 +1056,20 @@ func (v View) Unreadable(id cluster.MemberID) bool {
 }
 
 func (v View) Gone(id cluster.MemberID) bool {
-	if v.Claimed(id) {
+	if v.Claimed(id) || v.streams(id) {
 		return false
 	}
-	return !slices.ContainsFunc(v.slots[:], func(s Slot) bool {
-		return s.Disk != "" && s.Member == id && (s.Standing == nil || s.Standing.Status.Member == "")
-	})
+	for i, s := range v.slots {
+		if s.Disk != "" && s.Member == id && (s.Standing == nil || s.Standing.Status.Member == "") || v.mayHold(i) {
+			return false
+		}
+	}
+	return true
+}
+
+func (v View) mayHold(slot int) bool {
+	s := v.slots[slot]
+	return s.Disk != "" && s.Member == "" && s.Standing == nil && s.Pod.Started && !slices.Contains(v.silentUnknown, slot)
 }
 
 func (v View) Seated(s Slot) bool {
@@ -1099,9 +1125,12 @@ func (v View) lost() (cluster.MemberID, bool) {
 }
 
 func (v View) waitsForSilence() bool {
-	return slices.ContainsFunc(v.slots[:], func(s Slot) bool {
-		return s.Disk != "" && s.Standing == nil && !v.Seated(s) && !(s.Member != "" && slices.Contains(v.silent, s.Member))
-	})
+	for i, s := range v.slots {
+		if s.Disk != "" && s.Standing == nil && !v.Seated(s) && !slices.Contains(v.silentUnknown, i) && !(s.Member != "" && slices.Contains(v.silent, s.Member)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (v View) extra() (cluster.MemberID, bool) {

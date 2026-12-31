@@ -40,6 +40,7 @@ func (a *Member) round(ctx context.Context) error {
 	}
 	k, err := a.observe(ctx)
 	if err != nil {
+		a.known.Postgres.Replicas = nil
 		a.body.Confirm(cluster.Confirmed{})
 		a.unserve()
 		a.announce(ctx)
