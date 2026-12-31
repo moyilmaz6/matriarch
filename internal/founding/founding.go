@@ -244,7 +244,7 @@ type Declaration struct {
 }
 
 type BadDay struct {
-	Membership  cluster.Membership
+	Members     []cluster.MemberID
 	Declared    []Declaration
 	Serving     []cluster.MemberID
 	Sources     []cluster.Source
@@ -273,6 +273,7 @@ type Question struct {
 	Unreadable  []cluster.MemberID
 	Unconfirmed []cluster.MemberID
 	LastKnown   bool
+	NoneAnswers bool
 	Source      cluster.Source
 	Folder      string
 }
@@ -302,12 +303,22 @@ func (q Question) Ask(declare func(lost []string, folder string) string) string 
 			says = append(says, part.what+": "+names(part.ids))
 		}
 	}
+	if q.NoneAnswers {
+		b.WriteString("First check whether your application still works. If it does, the database is running and only the operator cannot reach it: declare nothing, and repair the operator's connection. ")
+	}
 	if q.LastKnown {
 		b.WriteString("No disk that can be reached holds the database; the members named are the last known. ")
 	}
-	fmt.Fprintf(&b, "Not serving, %s. Which of them are gone for good?", strings.Join(says, "; "))
+	serving := "Not serving"
+	if q.NoneAnswers {
+		serving = "Not answering the operator"
+	}
+	fmt.Fprintf(&b, "%s, %s. Which of them are gone for good?", serving, strings.Join(says, "; "))
 	if len(q.Unreachable) > 0 {
 		b.WriteString(" If an unreachable one can come back, bring it back instead: its disk may hold newer writes.")
+	}
+	if q.NoneAnswers {
+		b.WriteString(" Before you declare them, power off their machines: one that still runs unseen keeps taking writes, and those are lost.")
 	}
 	if len(q.Unconfirmed) > 0 {
 		verb := "is"
@@ -326,20 +337,26 @@ func (q Question) Ask(declare func(lost []string, folder string) string) string 
 	return b.String()
 }
 
+func missesLog(s cluster.Source) bool {
+	return s.Place != "" && !s.Gap.Empty() && s.Gap.From >= s.History.End
+}
+
 func Recover(b BadDay) Outcome {
-	members := b.Membership.Members()
 	gone := declaredIDs(b.Declared)
 	if i := slices.IndexFunc(b.Serving, func(id cluster.MemberID) bool { return slices.Contains(gone, id) }); i >= 0 {
 		return Outcome{Verdict: Refused, Why: fmt.Sprintf("%s is declared gone but still serves", b.Serving[i])}
 	}
-	if serving := filter(members, func(id cluster.MemberID) bool { return slices.Contains(b.Serving, id) }); len(serving) >= b.Membership.Majority() {
+	if serving := filter(b.Members, func(id cluster.MemberID) bool { return slices.Contains(b.Serving, id) }); len(serving) > len(b.Members)/2 {
 		return Outcome{Verdict: Refused, Why: "a majority of the members serves, so the cluster recovers by itself"}
 	}
 	source, ok := Choose(b.Sources, 0)
 	if !ok {
 		return Outcome{Verdict: Refused, Why: "no surviving disk and no place to recover from"}
 	}
-	if slices.ContainsFunc(members, func(id cluster.MemberID) bool { return !slices.Contains(b.Serving, id) && !slices.Contains(gone, id) }) {
+	if missesLog(source) {
+		return Outcome{Verdict: Refused, Why: fmt.Sprintf("the archive in %s misses a piece of the log after %s, so a recovery from it would never finish. Bring back a disk that holds the database, or make a new database with restore.from this folder and restore.until a time before the missing piece", source.Place, source.History.End)}
+	}
+	if slices.ContainsFunc(b.Members, func(id cluster.MemberID) bool { return !slices.Contains(b.Serving, id) && !slices.Contains(gone, id) }) {
 		return Outcome{Verdict: Ask, Question: Question{Source: source}}
 	}
 	if b.Folder != "" && !slices.Contains(b.RestoreFrom, b.Folder) {

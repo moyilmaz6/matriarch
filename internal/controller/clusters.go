@@ -86,6 +86,7 @@ type objects struct {
 	one, ran     bool
 	cm           *kube.ConfigMap
 	last         rendered.Config
+	before       rendered.Config
 }
 
 type marks struct {
@@ -93,6 +94,11 @@ type marks struct {
 	folder   cluster.ClusterID
 	identity cluster.Identity
 	stopped  bool
+
+	recovered cluster.ClusterID
+	first     cluster.Identity
+	ended     bool
+	tookOver  bool
 }
 
 func (m marks) one() (bool, bool) {
@@ -104,6 +110,7 @@ type link struct {
 	marks
 	handedTo cluster.ClusterID
 	founded  bool
+	took     bool
 }
 
 type removal struct {
@@ -186,6 +193,7 @@ func (c *Controller) logOnce(topic, text string, log func()) {
 }
 
 func (c *Controller) round(ctx context.Context) error {
+	judged := c.takeJudged()
 	data, err := c.desired.Config(ctx)
 	var u config.Config
 	if err == nil {
@@ -206,8 +214,10 @@ func (c *Controller) round(ctx context.Context) error {
 		return err
 	}
 	if len(u.Recover.Lost) == 0 {
-		if err := c.countFrom(ctx, clusters[1], ""); err != nil {
-			return err
+		for _, o := range clusters {
+			if err := c.countFrom(ctx, o, ""); err != nil {
+				return err
+			}
 		}
 	}
 	if err := immutable(u, c.cfg.Name, clusters); err != nil {
@@ -248,14 +258,33 @@ func (c *Controller) round(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	d := declaration{runs: u}
-	if s == 1 {
-		if d, err = c.declaration(readCtx, u, clusters[1], time.Now()); err != nil {
-			return err
-		}
-		u = d.runs
-		c.now = u
+	ms, err := c.marks(readCtx, u, s, stopped)
+	if err != nil {
+		return err
 	}
+	d, err := c.declaration(readCtx, u, clusters[s], ms, judged[config.ClusterName(u.Name, s)], time.Now())
+	if err != nil {
+		return err
+	}
+	serving := clusters[s]
+	switch {
+	case d.goes:
+		clusters[s] = handsOver(serving)
+	case d.back:
+		clusters[s] = takesBack(serving, time.Now())
+	}
+	switch first := clusters[1].last; {
+	case s == 1:
+		u = d.runs
+	case d.goes:
+		clusters[s] = recovers(clusters[s], ms.folder, u.Recover, u.Archive.RestoreFrom)
+		fallthrough
+	default:
+		if first.Name != "" {
+			u = withLines(u, first)
+		}
+	}
+	c.now = u
 	if err := c.builtAbove(readCtx, u, clusters, s, stopped); err != nil {
 		return err
 	}
@@ -327,7 +356,7 @@ func immutable(u config.Config, name string, clusters map[int]objects) error {
 			say(fmt.Errorf("certificates.issuer cannot change: the database's certificates come from %s %s", r.Certificates.Issuer.Kind, r.Certificates.Issuer.Name))
 		}
 		declares := !sameSet(u.Recover.Lost, r.Recover.Lost)
-		if n == 1 && u.Name == name && !u.Replicas() && !r.Change.Built && !declares && rendered.FoundingMark(r) != foundingMark(u, 1) {
+		if n == 1 && u.Name == name && !u.Replicas() && !r.Change.Built.Is && !declares && rendered.FoundingMark(r) != foundingMark(u, 1) {
 			say(errors.New("archive.restoreFrom, archive.restoreUntil and recover are the lines the running cluster was founded under: they stay as they are, and change only to declare a recovery in recover.lost or to cancel one, which puts them all back as they were"))
 		}
 	}
@@ -379,6 +408,11 @@ func (c *Controller) observe(ctx context.Context) (map[int]objects, error) {
 		if o, n, ok := at(cm.Meta.Labels[LabelCluster]); ok && cm.Meta.Name == ClusterConfig(o.name) {
 			if err := json.Unmarshal([]byte(cm.Data[KeyConfig]), &o.last); err != nil {
 				return nil, fmt.Errorf("read the config of %s: %w", o.name, err)
+			}
+			if before := cm.Meta.Annotations[AnnotationBeforeRecover]; before != "" {
+				if err := json.Unmarshal([]byte(before), &o.before); err != nil {
+					return nil, fmt.Errorf("read the config of %s from before its recovery: %w", o.name, err)
+				}
 			}
 			o.cm = &cm
 			clusters[n] = o
@@ -476,10 +510,27 @@ func (c *Controller) links(ctx context.Context, u config.Config, from int, stopp
 			if err != nil {
 				return nil, fmt.Errorf("read the founded marker of folder %s: %w", m.folder, err)
 			}
-			l.founded = !founded.Empty()
+			l.founded = !founded.Empty() || m.recovered != ""
+			if l.took, err = c.took(ctx, m.first, stopped); err != nil {
+				return nil, err
+			}
 		}
 		links[n] = l
 	}
+}
+
+func (c *Controller) took(ctx context.Context, claim cluster.Identity, stopped map[cluster.ClusterID]bool) (bool, error) {
+	if claim.TakesOver != "" {
+		return stopped[claim.TakesOver], nil
+	}
+	if claim.FromCluster == "" || !stopped[claim.FromCluster] {
+		return false, nil
+	}
+	marker, err := c.store.Stopped(ctx, claim.FromCluster)
+	if err != nil {
+		return false, fmt.Errorf("read whether folder %s is stopped: %w", claim.FromCluster, err)
+	}
+	return marker.HandedTo == claim.Cluster, nil
 }
 
 func serves(links map[int]link) int {
@@ -497,16 +548,19 @@ func serves(links map[int]link) int {
 	for links[at].stopped {
 		var takers []int
 		for _, n := range numbers {
-			if n > at && links[n].claimed && links[n].identity.TakesOver == links[at].folder {
+			if n > at && links[n].claimed && links[n].first.TakesOver == links[at].folder {
 				takers = append(takers, n)
 			}
 		}
 		if len(takers) == 0 {
 			for _, n := range numbers {
-				if n > at && links[n].claimed && links[at].handedTo != "" && links[n].folder == links[at].handedTo {
+				if n > at && links[n].claimed && links[at].handedTo != "" && links[n].first.Cluster == links[at].handedTo {
 					takers = append(takers, n)
 				}
 			}
+		}
+		if i := slices.IndexFunc(numbers, func(n int) bool { return n > at && links[n].took && links[n].founded }); len(takers) == 0 && i >= 0 {
+			takers = append(takers, numbers[i])
 		}
 		if len(takers) != 1 || !links[takers[0]].founded {
 			return at
@@ -549,10 +603,20 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 		}
 	}
 	if n > 1 {
-		r.New, r.Recover, r.Change.Built = true, config.Recover{}, true
+		r.New, r.Recover, r.Change.Built = true, config.Recover{}, rendered.Built{Is: true}
 		r.Archive.RestoreFrom, r.Archive.RestoreUntil = nil, config.Time{}
 		if from != "" {
 			r.Archive.RestoreFrom = []string{from}
+		}
+		switch recovered := last.Change.Built.Recovered; {
+		case recovered != "" && recovered == string(m.folder):
+			r.New, r.Recover, r.Archive.RestoreFrom, r.Change.Built = false, last.Recover, last.Archive.RestoreFrom, last.Change.Built
+		case m.recovered != "":
+			r.New, r.Change.Built.Recovered = false, string(m.recovered)
+			r.Recover = config.Recover{By: cmp.Or(last.Recover.By, "an earlier declaration")}
+			for _, id := range m.identity.Declared {
+				r.Recover.Lost = append(r.Recover.Lost, string(id))
+			}
 		}
 	}
 	return r
@@ -560,6 +624,17 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 
 func foundingMark(u config.Config, n int) string {
 	return rendered.FoundingMark(render(u, n, objects{}, marks{}, ""))
+}
+
+func recoveryMark(u config.Config, n int, folder cluster.ClusterID) string {
+	r := render(u, n, objects{}, marks{}, "")
+	r.Change.Built.Recovered = string(folder)
+	return rendered.FoundingMark(r)
+}
+
+func recovers(o objects, folder cluster.ClusterID, recover config.Recover, from []string) objects {
+	o.last.Recover, o.last.Archive.RestoreFrom, o.last.Change.Built = recover, from, rendered.Built{Is: true, Recovered: string(folder)}
+	return o
 }
 
 func source(store string, m marks) string {
@@ -583,7 +658,17 @@ func (c *Controller) marks(ctx context.Context, u config.Config, n int, stopped 
 	if err != nil {
 		return marks{}, fmt.Errorf("read the founding claim of %s: %w", config.ClusterName(u.Name, n), err)
 	}
-	m := marks{claimed: !claim.Empty(), folder: claim.Cluster, identity: claim}
+	m := marks{claimed: !claim.Empty(), folder: claim.Cluster, identity: claim, first: claim, ended: stopped[claim.Cluster], tookOver: stopped[claim.TakesOver]}
+	for n > 1 && m.folder != "" {
+		recovery, err := c.store.Claimed(ctx, recoveryMark(u, n, m.folder))
+		if err != nil {
+			return marks{}, fmt.Errorf("read the founding claim of the recovery of %s: %w", config.ClusterName(u.Name, n), err)
+		}
+		if recovery.Empty() {
+			break
+		}
+		m.recovered, m.folder, m.identity = m.folder, recovery.Cluster, recovery
+	}
 	if running := c.running(config.ClusterName(u.Name, n)); n == 1 && running != "" && running != claim.Cluster {
 		if m.identity, err = c.store.Identity(ctx, running); err != nil {
 			return marks{}, fmt.Errorf("read the identity of folder %s: %w", running, err)

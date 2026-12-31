@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -92,6 +93,7 @@ type Cable struct {
 	inFlight  inFlight
 	stopped   stopped
 	supersede supersession
+	broken    sync.Map
 }
 
 func New(cfg Config, pg Postgres, log *slog.Logger) *Cable {

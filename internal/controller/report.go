@@ -484,8 +484,9 @@ func refusals(k housekeeping.Knowledge, v housekeeping.View, day badDay) []strin
 			says = append(says, a.Refused)
 		}
 	}
+	rebuilds := len(k.Declared) > 0 && k.Recovery.Claimed && !k.Recovery.Founded
 	for _, d := range day.declared {
-		if v.Membership.Contains(d.Member) && v.Serves(d.Member) {
+		if v.Membership.Contains(d.Member) && v.Serves(d.Member) && !rebuilds {
 			says = append(says, fmt.Sprintf("%s is declared gone but still serves. Take it out of recover.lost, and if none is left there, put restore back as it was.", d.Member))
 		}
 	}

@@ -307,9 +307,9 @@ func TestChoose(t *testing.T) {
 
 func TestRecover(t *testing.T) {
 	b := founding.BadDay{
-		Membership: members("a", "b", "c"),
-		Serving:    []cluster.MemberID{"a"},
-		Sources:    []cluster.Source{disk("a", 7, 100), place("s3://old", 7, 50)},
+		Members: members("a", "b", "c").Members(),
+		Serving: []cluster.MemberID{"a"},
+		Sources: []cluster.Source{disk("a", 7, 100), place("s3://old", 7, 50)},
 	}
 	if o := founding.Recover(b); o.Verdict != founding.Ask || o.Question.Source.Member != "a" {
 		t.Fatalf("ask: %+v", o)
@@ -326,10 +326,10 @@ func TestRecover(t *testing.T) {
 
 func TestRecoverAsksWhileAMissingMemberIsUndeclared(t *testing.T) {
 	b := founding.BadDay{
-		Membership: members("a", "b", "c", "d", "e"),
-		Serving:    []cluster.MemberID{"d"},
-		Sources:    []cluster.Source{disk("d", 7, 100)},
-		Declared:   []founding.Declaration{{Member: "a", By: "ops"}, {Member: "b", By: "ops"}, {Member: "c", By: "ops"}},
+		Members:  members("a", "b", "c", "d", "e").Members(),
+		Serving:  []cluster.MemberID{"d"},
+		Sources:  []cluster.Source{disk("d", 7, 100)},
+		Declared: []founding.Declaration{{Member: "a", By: "ops"}, {Member: "b", By: "ops"}, {Member: "c", By: "ops"}},
 	}
 	if o := founding.Recover(b); o.Verdict != founding.Ask {
 		t.Fatalf("e neither serves nor is declared: %+v", o)
@@ -391,7 +391,7 @@ func TestQuestionSaysLostUnreachableAndUnreadable(t *testing.T) {
 }
 
 func TestRecoverCountsServing(t *testing.T) {
-	b := founding.BadDay{Membership: members("a", "b", "c"), Sources: []cluster.Source{place("s3://old", 7, 50)}}
+	b := founding.BadDay{Members: members("a", "b", "c").Members(), Sources: []cluster.Source{place("s3://old", 7, 50)}}
 	if o := founding.Recover(b); o.Verdict != founding.Ask {
 		t.Fatalf("a and b answer with disks that cannot be read: %+v", o)
 	}

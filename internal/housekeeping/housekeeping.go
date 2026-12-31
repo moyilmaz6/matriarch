@@ -590,7 +590,7 @@ func cutOff(k Knowledge, v View) (CutOff, bool) {
 		if s.Disk == "" || !slices.Contains(k.Declared, s.Member) || s.Standing != nil && s.Standing.Status.Member != s.Member {
 			continue
 		}
-		if k.Recovery.Goes || v.Primary != nil && v.Membership.Contains(s.Member) && !v.Serves(s.Member) {
+		if k.Recovery.Goes || v.Primary != nil && !slices.Contains(k.Declared, v.Primary.Status.Member) && v.Membership.Contains(s.Member) && !v.Serves(s.Member) {
 			return CutOff{Member: s.Member, Slot: i}, true
 		}
 	}
@@ -604,6 +604,11 @@ func recoveryDisks(k Knowledge, v View) Change {
 		from = "the disk of " + string(id)
 		if source = slices.IndexFunc(k.Slots[:], func(s Slot) bool { return s.Standing != nil && s.Standing.Status.Member == id }); source >= 0 {
 			from = fmt.Sprintf("the disk of %s in slot %d", id, source)
+		}
+	}
+	for i, s := range k.Slots {
+		if s.old() && !s.Pod.Deleting {
+			return DeletePod{Slot: i}
 		}
 	}
 	empty := 0

@@ -19,6 +19,10 @@ jobs:
           - standby ended primary wipe resize renew hung outage
           - silent badday
           - cancel
+          - unheard
+          - gone
+          - later
+          - twice
           - roll
           - trial
           - exits rebuild

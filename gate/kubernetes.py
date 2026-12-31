@@ -40,6 +40,7 @@ BROKEN_IMAGE = "localhost:1/none:1"
 SHAPE = "matriarch.io/shape"
 IMAGES = [g.IMAGE, g.S3_IMAGE]
 OLD_IMAGE = "postgres:18"
+RELEASED = "ghcr.io/moyilmaz6/matriarch:0.2.6"
 NS = "mtrgate"
 NAME = "db"
 CREDENTIALS = "s3-credentials"
@@ -61,7 +62,7 @@ PGDATA = DATA + "/pgdata"
 BIN = ""
 POD_PREFIX = f"{NAME}-slot-"
 RUN_A = ["dayone", "standby", "ended", "primary", "wipe", "resize", "renew", "hung", "outage"]
-SCENARIOS = RUN_A + ["silent", "badday", "roll", "trial", "exits", "rebuild", "replica", "upgrade", "moves", "rotate", "single", "cancel"]
+SCENARIOS = RUN_A + ["silent", "badday", "roll", "trial", "exits", "rebuild", "replica", "upgrade", "moves", "rotate", "single", "cancel", "unheard", "gone", "later", "twice"]
 REPLACE_AFTER = 30
 CANCEL_WITHIN = 40
 ROTATE_ARCHIVE = {"copyEvery": "20s", "keep": "20s"}
@@ -83,6 +84,7 @@ run_b = False
 run_rotate = False
 run_upgrade = False
 run_cancel = False
+run_unheard = False
 node_of = {}
 
 
@@ -369,15 +371,15 @@ def create_cluster():
     say(f"k3d cluster {CLUSTER}: one server, three agents, one zone each")
 
 
-def import_images(archive):
+def import_images(archive, nodes=NODES):
     def load(node):
         with open(archive, "rb") as f:
             p = subprocess.run(["docker", "exec", "-i", node, "ctr", "-n", "k8s.io", "images", "import", "-"], stdin=f, capture_output=True,
                                text=True, timeout=180)
         if p.returncode != 0:
             raise RuntimeError(f"importing the images into {node} failed: {p.stderr.strip()[-300:]}")
-    pool(load, NODES)
-    say(f"the images are in {len(NODES)} nodes")
+    pool(load, nodes)
+    say(f"the images are in {len(nodes)} nodes")
 
 
 def apply(*objects, ns=NS):
@@ -390,7 +392,7 @@ def start_s3():
     set_key(g.KEY)
     g.run(["go", "build", "-o", os.path.join(work, "readstore"), "./gate/readstore"], timeout=120)
     apply(
-        {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "s3", "labels": {"app": "s3"}}, "spec": {"containers": [{
+        {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "s3", "labels": {"app": "s3"}}, "spec": {**({"nodeName": SERVER, "tolerations": [{"operator": "Exists"}]} if run_unheard else {}), "containers": [{
             "name": "s3", "image": g.S3_IMAGE, "imagePullPolicy": "IfNotPresent", "args": ["--port", f":{S3_PORT}", "--keep-alive", "posix", "/tmp"],
             "env": [{"name": "ROOT_ACCESS_KEY", "value": g.ACCESS}, {"name": "ROOT_SECRET_KEY", "value": g.SECRET}],
             "ports": [{"containerPort": S3_PORT}]}]}},
@@ -1270,6 +1272,289 @@ def scenario_cancel():
     on = well and wait_until("every confirmed row is there", lambda: (r := rows(settled(3))) is not None and kept <= r, 60)
     g.check("cancel: with the lines put back it is healthy, and holds every write confirmed before the loss", bool(on), report()[:600])
     hold_confirmed("cancel", 3)
+
+
+def question():
+    return report_doc(report()).get("question") or ""
+
+
+def asked_for():
+    asked = question()
+    lost, places = re.search(r'lost: \[(.*?)\]', asked), re.search(r'from: \[(.*?)\]', asked)
+    return (json.loads(f"[{lost[1]}]"), json.loads(f"[{places[1]}]")) if "gone for good" in asked and lost and places else None
+
+
+def asked_lost(label):
+    asked = wait_until("the operator asks which members are gone", asked_for, 240)
+    g.check(f"{label}: the operator asks which members are gone and how to declare them", bool(asked), report()[:900])
+    return asked or ([], [])
+
+
+def declare_lost(lost, places):
+    config["recover"] = {"lost": lost, "by": "gate"}
+    config["archive"] = {**config["archive"], "restoreFrom": places}
+    install(config)
+
+
+def cut_off(name=NAME):
+    disks = json.loads(kubectl("get", "pvc", "-l", f"matriarch.io/cluster={name}", "-o", "json").stdout)["items"]
+    return [d["metadata"]["name"] for d in disks if "matriarch.io/cut-off" in d["metadata"].get("annotations", {})]
+
+
+def check_recovered(label, name, kept, declared=False, within=300):
+    def healthy():
+        if declared and (asked := asked_for()) and not set(asked[0]) <= set(config["recover"]["lost"]):
+            info(f"{label}: asked again, and answered again", f"{asked[0]}")
+            declare_lost(*asked)
+        return answer_of(report()) == "healthy" and settled(3, name)
+    now = wait_until("a cluster of three, and the operator says healthy", healthy, within)
+    on = now and wait_until("every confirmed row is there", lambda: (r := rows(now)) is not None and kept <= r, 60)
+    g.check(f"{label}: {name} is healthy, and holds every write confirmed before", bool(on), f"{len(kept)} confirmed; {report()[:700]}")
+    return now
+
+
+def lose(label, name, every=False):
+    primary = wait_until(f"{name} is settled", lambda: settled(3, name), 120)
+    if every:
+        hold()
+        time.sleep(10)
+    kept = set(confirmed())
+    victims = [pod_info(n, name) for n in live_names(name) if every or n != primary]
+    for victim in victims:
+        empty_disk(victim)
+    kubectl("delete", "pod", *[v["name"] for v in victims], "--grace-period=2", "--wait=true", timeout=60)
+    say(f"{label}: emptied the disks of {', '.join(v['name'] for v in victims)}")
+    return kept
+
+
+def policy(verb, name, pods, sources):
+    kubectl(verb, "-f", "-", input=json.dumps({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": name}, "spec": {
+        "podSelector": pods, "policyTypes": ["Ingress"], "ingress": [{"from": sources}]}}))
+
+
+def only_the_namespace(verb):
+    policy(verb, "unheard", {"matchLabels": {"unheard": "yes"}}, [{"podSelector": {}}])
+
+
+def without_the_unheard(verb):
+    heard = {"matchExpressions": [{"key": "unheard", "operator": "DoesNotExist"}]}
+    policy(verb, "heard", {**heard, "matchLabels": {"matriarch.io/component": "member"}},
+           [{"podSelector": heard}, {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": OPERATOR_NS}}}])
+
+
+def unhear():
+    kubectl("label", "pod", *live_names(), "unheard=yes", "--overwrite")
+    only_the_namespace("apply")
+    kubectl("delete", "pod", "--all", "--grace-period=2", "--wait=true", ns=OPERATOR_NS, timeout=60)
+    return wait_until("no member answers the operator", lambda: "no slot answers" in report(), 90)
+
+
+def scenario_unheard():
+    lost, old, before = [identity(n) for n in live_names()], folder(), json.dumps(config)
+    unheard, since = unhear(), time.time()
+    time.sleep(3 * REPLACE_AFTER)
+    g.check("unheard: when only the operator cannot reach the members, it does not ask which are gone, and writes go on",
+            bool(unheard) and "gone for good" not in question() and bool(writes_resume("unheard", since)), report()[:700])
+    declare_lost(lost, [f"{store_url()}/{old}"])
+    time.sleep(REPLACE_AFTER)
+    g.check("unheard: declared lost all the same, no disk is given up, and writes go on", not cut_off() and folder() == old and bool(writes_resume("unheard", time.time())), report()[:700])
+    config.clear()
+    config.update(json.loads(before))
+    install(config)
+    only_the_namespace("delete")
+    g.check("unheard: heard again, the same database is healthy", bool(wait_until("healthy", lambda: settled(3) and answer_of(report()) == "healthy" and folder() == old, 120)), report()[:700])
+    hold_confirmed("unheard", 3)
+
+    fresh = [f"k3d-{CLUSTER}-fresh-{i}-0" for i in range(3)]
+    for i in range(3):
+        k3d("node", "create", f"{CLUSTER}-fresh-{i}", "--cluster", CLUSTER, "--role", "agent", "--image", K3S_IMAGE, "--runtime-label", f"{common.OWNER}={common.owner()}",
+            "--k3s-node-label", f"topology.kubernetes.io/zone=zone-{i}", "--wait", timeout=120)
+    import_images(os.path.join(work, "images.tar"), fresh)
+    kubectl("cordon", *NODES, namespaced=False)
+    primary, url = settled(3), secret(APP_SECRET).get("uri", "")
+    address = pod_info(primary)["ip"]
+    kept, before = set(confirmed()), folder()
+    kubectl("delete", "pod", CLIENT, "--grace-period=1", "--wait=true", timeout=60)
+    for namespace in ("kube-system", "cert-manager", OPERATOR_NS):
+        kubectl("delete", "pod", "--field-selector", f"spec.nodeName!={SERVER}", "--grace-period=2", "--wait=true", ns=namespace, timeout=120)
+    for namespace in ("cert-manager", OPERATOR_NS):
+        kubectl("wait", "--for=condition=Available", "deployment", "--all", "--timeout=120s", ns=namespace, timeout=130)
+    apply({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": CLIENT}, "spec": {"terminationGracePeriodSeconds": 1, "containers": [
+        {"name": CLIENT, "image": g.IMAGE, "imagePullPolicy": "IfNotPresent", "command": ["sleep", "infinity"], "volumeMounts": [{"name": "app", "mountPath": g.APP_DIR, "readOnly": True}]}],
+        "volumes": [{"name": "app", "secret": {"secretName": APP_SECRET, "defaultMode": 0o440}}]}})
+    kubectl("wait", "--for=condition=Ready", f"pod/{CLIENT}", "--timeout=60s", timeout=70)
+
+    took = []
+
+    def old_primary_writes():
+        took.append(len(took))
+        p = in_client(["sh", "-c", f'timeout 5 psql "$(sed "s#/postgres?#/{common.DB}?hostaddr={address}\\&#" {URI_FILE})" -XAtq -c "INSERT INTO gate_writes VALUES ({-len(took)})"'], 10)
+        took[-1] = p.stderr.strip()[-300:]
+        return True if p.returncode == 0 else False if "too many connections" in p.stderr else None
+    unhear()
+    for node in NODES:
+        g.docker("exec", node, "sh", "-c", "kill -STOP $(pidof k3s || pgrep -o k3s)", timeout=20)
+    say(f"unheard: stopped the kubelets of {', '.join(NODES)}; their members run on, unseen by Kubernetes and the operator")
+    writes = old_primary_writes()
+    g.check("unheard: the old primary still takes writes, unseen", writes, f"{primary} at {address}: {took[-1]}")
+    lost, places = asked_lost("unheard")
+    g.check("unheard: the question says to check first whether the application still works", "First check whether your application still works" in question(), question()[:400])
+    declare_lost(lost, places)
+    refused = wait_until("the operator says a declared member still serves", lambda: "is declared gone but still serves" in report(), 180)
+    time.sleep(20)
+    g.check("unheard: while the new pods hear the old primary no new cluster is founded, the operator says it still serves, and it takes writes",
+            bool(refused) and folder() == before and old_primary_writes(), f"{took[-1]}; {report()[:500]}")
+    without_the_unheard("apply")
+    kubectl("delete", "pod", "-l", "matriarch.io/component=member,!unheard", "--grace-period=2", "--wait=false")
+    healthy = wait_until("a new cluster is healthy", lambda: answer_of(report()) == "healthy", 300)
+    founded = time.time()
+    closed = wait_until("the old primary takes no more writes", lambda: old_primary_writes() is False, 60)
+    info("unheard: the old primary took writes after the new cluster was healthy", f"{time.time() - founded:.0f}s")
+    g.check("unheard: a new cluster is healthy, and the old primary, still unseen, stops taking writes by itself", bool(healthy) and bool(closed), f"{took[-1]}; {report()[:700]}")
+    time.sleep(20)
+    g.check("unheard: it stays closed", old_primary_writes() is False, took[-1])
+    for node in NODES:
+        g.docker("exec", node, "sh", "-c", "kill -CONT $(pidof k3s || pgrep -o k3s)", timeout=20)
+    say("unheard: the old nodes are back")
+    without_the_unheard("delete")
+    only_the_namespace("delete")
+    time.sleep(60)
+    check_recovered("unheard: with the old nodes back", NAME, kept)
+
+
+def damage_newest_copy():
+    names = stored_at("", f"{folder()}/copies/")
+    copies = sorted({n.split("/")[2] for n in names if "/manifest-" in n})
+    packs = [n for n in stored_at("", f"{folder()}/packs/") if copies and copies[-1] in n]
+    with s3_forward() as port:
+        for pack in packs:
+            key = f"{g.BUCKET}/{store_name()}/{pack}"
+            size = len(store_raw("", pack) or b"")
+            subprocess.run(["curl", "-s", "-f", "-X", "PUT", "--data-binary", "@-", "--aws-sigv4", "aws:amz:us-east-1:s3", "--user", f"{g.ACCESS}:{g.SECRET}",
+                            "-H", "x-amz-content-sha256: UNSIGNED-PAYLOAD", f"http://127.0.0.1:{port}/{key}"], input=bytes(size), capture_output=True, timeout=20, check=True)
+    say(f"damaged {len(packs)} packs of the newest of {len(copies)} copies, {copies[-1:]}")
+    return len(copies) > 1 and bool(packs)
+
+
+def scenario_gone():
+    old = folder()
+    config["archive"] = {**config["archive"], "copyEvery": "30s"}
+    install(config)
+    wait_until("three copies", lambda: len({n.split("/")[2] for n in stored_at("", f"{old}/copies/") if "/manifest-" in n}) >= 3, 180)
+    config["archive"]["copyEvery"] = "24h"
+    install(config)
+    time.sleep(45)
+    hold()
+    kept, groups = set(confirmed()), [cgroup_of(n) for n in live_names()]
+    time.sleep(5)
+    for node, group in groups:
+        freeze(node, group, True)
+    say("gone: froze every member")
+    damaged = damage_newest_copy()
+    lost, places = asked_lost("gone")
+    g.check("gone: with no member answering it names all three", len(lost) == 3 and damaged, f"{lost}")
+    declare_lost(lost, places)
+    check_recovered("gone: rebuilt from an older copy, as the newest is damaged", NAME, kept, declared=True)
+    g.check("gone: the damaged copy was tried and an older one used", any(len(set(re.findall(r'"filling the disk".*?"copy":"([^"]+)"', kubectl("logs", n, "-c", "postgres", check=False).stdout))) > 1 for n in live_names()))
+    resume()
+    for node, group in groups:
+        with contextlib.suppress(Exception):
+            freeze(node, group, False)
+    time.sleep(20)
+    check_recovered("gone: with the old members let go", NAME, kept)
+    g.check("gone: writes resume", bool(writes_resume("gone", time.time())))
+
+
+def upgrade_to_second():
+    unlink()
+    config["postgres"]["image"] = g.IMAGE
+    install(config)
+    second = cluster_name(2)
+    wait_until(f"the endpoint's names point at {second}", lambda: alias_targets() == alias_wanted(second), 400)
+    wait_until(f"{NAME}'s pods and disks are gone", lambda: removed(NAME), 180)
+    return second
+
+
+def scenario_twice():
+    second = upgrade_to_second()
+    check_recovered("twice: upgraded", second, set(confirmed()))
+    old = folder()
+    kept = lose("twice", second, every=True)
+    declare_lost(*asked_lost("twice"))
+    claim = wait_until("the recovery is claimed", lambda: next((c for c in store_claims() if c.get("TakesOver") == old), None), 240)
+    founder = claim and next((n for n in live_names(second) if identity(n) == claim["Founder"]), None)
+    if not g.check("twice: the recovery is claimed, and its founder runs", bool(founder), f"{claim}"):
+        return
+    victims = [pod_info(founder, second), pod_info(next(n for n in live_names(second) if n != founder and identity(n) in claim["Membership"]["Members"]), second)]
+    for victim in victims:
+        empty_disk(victim)
+    kubectl("delete", "pod", *[v["name"] for v in victims], "--grace-period=0", "--force", "--wait=true", timeout=60)
+    kubectl("delete", "service", WRITE_SERVICE)
+    g.check("twice: the disks of the founder and one more are lost before the new cluster is founded", store_doc("", f"{claim['Cluster']}/founded.json") is None, founder)
+    lost, places = asked_lost("twice: a loss in the middle of the recovery")
+    g.check("twice: it names the founder, and the same archive as before", claim["Founder"] in lost and places == [f"{store_url()}/{old}"], f"{lost} from {places}")
+    declare_lost(lost, places)
+    check_recovered("twice: recovered after a second loss", second, kept, declared=True)
+    resume()
+    g.check("twice: writes resume", bool(writes_resume("twice", time.time())))
+
+
+def run_released(name):
+    set_operator_image(RELEASED)
+    wait_until("the members run the released image", lambda: settled(3, name) and answer_of(report()) == "healthy" and all(RELEASED in json.dumps(p["spec"]) for p in member_pods(name)), 300)
+
+
+def scenario_later():
+    run_released(NAME)
+    first = lose("later", NAME)
+    set_operator_image(IMAGE)
+    declare_lost(*asked_lost("later: cluster 1"))
+    check_recovered("later: cluster 1", NAME, first, declared=True)
+    second = upgrade_to_second()
+    check_recovered("later: upgraded with the old recover lines still in the file", second, first)
+    own = folder()
+
+    run_released(second)
+    kept = lose("later", second, every=True)
+    lost, places = asked_lost("later: cluster 2")
+    declare_lost(lost, places)
+    time.sleep(40)
+    info("later: v0.2.6 follows the answer for cluster 2", folder() != own)
+    set_operator_image(IMAGE)
+    check_recovered("later: once Matriarch is upgraded it follows the answer for cluster 2", second, kept, declared=True)
+    resume()
+    recovered = folder()
+    g.check("later: the old folder is stopped and a new one is live", recovered not in ("", own), f"{own}, then {recovered}")
+
+    set_operator_image(RELEASED)
+    since = time.time()
+    time.sleep(60)
+    g.check("later: with Matriarch rolled back to v0.2.6 the database keeps serving", folder() == recovered and bool(writes_resume("later", since + 50)), f"{folder()}")
+    set_operator_image(IMAGE)
+    check_recovered("later: and is healthy once Matriarch is upgraded again", second, kept)
+
+    config["recover"]["by"] = "someone else"
+    install(config)
+    primary = settled(3, second)
+    victim = pod_info(next(n for n in live_names(second) if n != primary), second)
+    empty_disk(victim)
+    kubectl("delete", "pod", victim["name"], "--grace-period=2", "--wait=true", timeout=60)
+    time.sleep(10)
+    check_recovered("later: with another name in the lines, a lost disk is still replaced", second, kept)
+
+    hold()
+    time.sleep(10)
+    kept = set(confirmed())
+    kubectl("delete", "postgres", NAME, "--wait=true", timeout=120)
+    kubectl("delete", "pods,pvc,configmaps,services", "-l", f"matriarch.io/config={NAME}", "--grace-period=1", "--wait=true", timeout=180)
+    say("later: nothing of the database is left in Kubernetes")
+    install(config)
+    lost, places = asked_lost("later: the Kubernetes objects gone")
+    g.check("later: with old recover lines in the file it asks, and founds nothing by itself", folder() == recovered, f"{recovered}, then {folder()}")
+    declare_lost(lost, places)
+    check_recovered("later: rebuilt from the newest folder", second, kept, declared=True)
+    resume()
+    g.check("later: writes resume", bool(writes_resume("later", time.time())))
 
 
 def pods_now():
@@ -2247,17 +2532,18 @@ def clean_up(keep):
 
 
 def main():
-    global work, kubeconfig, run_b, BIN, run_rotate, run_upgrade, run_cancel
+    global work, kubeconfig, run_b, BIN, run_rotate, run_upgrade, run_cancel, run_unheard
     args = sys.argv[1:]
     keep = "--keep" in args
     chosen = [a for a in args if a != "--keep"] or RUN_A
     unknown = [s for s in chosen if s not in SCENARIOS]
     if unknown:
         sys.exit(f"unknown scenario {', '.join(unknown)}; choose from {', '.join(SCENARIOS)}")
-    run_b = bool({"silent", "badday", "cancel"} & set(chosen))
+    run_b = bool({"silent", "badday", "cancel", "unheard", "gone"} & set(chosen))
     run_cancel = "cancel" in chosen
     run_rotate = "rotate" in chosen
-    run_upgrade = bool({"upgrade", "moves"} & set(chosen))
+    run_unheard = "unheard" in chosen
+    run_upgrade = bool({"upgrade", "moves", "later", "twice"} & set(chosen))
     if run_upgrade:
         IMAGES.append(OLD_IMAGE)
     if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
@@ -2279,7 +2565,7 @@ def main():
         thread.join()
         if built.get("error"):
             raise built["error"]
-        import_images(os.path.join(work, "images.tar"))
+        import_images(os.path.join(work, "images.tar"), [*NODES, SERVER] if run_unheard else NODES)
         start_s3()
         start_cert_manager()
         set_password(NS)
