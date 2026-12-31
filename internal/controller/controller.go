@@ -911,9 +911,7 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 	w.mu.Lock()
 	w.want, w.wantSources, w.running = places, len(k.Declared) > 0 || missing, running
 	w.mu.Unlock()
-	if answering && !missing {
-		day.does = whatDeclaredDoes(v, *day)
-	}
+	day.does = whatDeclaredDoes(v, *day, missing)
 	if !missing || !placeKnown || !read.withSources {
 		return
 	}
@@ -929,7 +927,7 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 	day.outcome = founding.Recover(founding.BadDay{
 		Membership: members, Declared: day.declared, Serving: serving, Sources: sources, Folder: folder, RestoreFrom: day.restoreFrom,
 	})
-	day.does = whatDeclaredDoes(v, *day)
+	day.does = whatDeclaredDoes(v, *day, missing)
 	if k.Recovery.Goes = day.does == effectRebuild && !day.waits; k.Recovery.Goes {
 		k.Recovery.Source = day.outcome.Source.Member
 	}

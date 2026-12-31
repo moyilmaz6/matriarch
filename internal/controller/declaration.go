@@ -15,13 +15,13 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/kube"
 )
 
-type effect uint8
+type effect string
 
 const (
-	effectUnknown effect = iota
-	effectNone
-	effectCutOff
-	effectRebuild
+	effectUnknown effect = ""
+	effectNone    effect = "none"
+	effectCutOff  effect = "cut-off"
+	effectRebuild effect = "rebuild"
 )
 
 type declaration struct {
@@ -48,30 +48,35 @@ func (c *Controller) declaration(ctx context.Context, u config.Config, first obj
 	if run := c.run(last.Name); run != nil {
 		does = run.declaredDoes
 	}
-	switch does {
-	case effectUnknown:
-		return d, nil
-	case effectNone:
+	if does == effectNone {
 		return d, c.countFrom(ctx, first, "")
 	}
-	counts, err := json.Marshal([]any{does, u.Recover, u.Archive.RestoreFrom})
+	lines, err := json.Marshal([]any{u.Recover, u.Archive.RestoreFrom})
 	if err != nil {
 		return d, err
 	}
-	at, of, _ := strings.Cut(first.cm.Meta.Annotations[AnnotationCountsFrom], " ")
-	from, err := time.Parse(time.RFC3339, at)
-	if err != nil || of != string(counts) || from.After(now) {
-		return d, c.countFrom(ctx, first, now.UTC().Format(time.RFC3339)+" "+string(counts))
+	var from time.Time
+	counted := effectUnknown
+	if at := strings.SplitN(first.cm.Meta.Annotations[AnnotationCountsFrom], " ", 3); len(at) == 3 && at[2] == string(lines) {
+		if from, err = time.Parse(time.RFC3339, at[0]); err == nil && !from.After(now) {
+			counted = effect(at[1])
+		}
+	}
+	switch {
+	case does == effectUnknown && counted == effectUnknown:
+		return d, nil
+	case does != effectUnknown && does != counted:
+		return d, c.countFrom(ctx, first, fmt.Sprintf("%s %s %s", now.UTC().Format(time.RFC3339), does, lines))
 	}
 	ends := from.Add(u.Timing.RecoverAfter.Duration)
 	switch {
-	case now.Before(ends) && does == effectRebuild:
+	case now.Before(ends) && counted == effectRebuild:
 		d.asks = fmt.Sprintf("The rebuild declared in recover.lost starts at %s. To cancel it, put recover and restore back as they were.", ends.Format(time.RFC3339))
 	case now.Before(ends):
 		d.asks = fmt.Sprintf("The members in recover.lost that do not serve are given up at %s. To cancel it, put recover and restore back as they were.", ends.Format(time.RFC3339))
 	case does == effectRebuild:
 		return declaration{runs: u}, nil
-	default:
+	case does == effectCutOff:
 		d.cutsOff = true
 	}
 	return d, nil
@@ -89,13 +94,15 @@ func (c *Controller) countFrom(ctx context.Context, first objects, value string)
 	return nil
 }
 
-func whatDeclaredDoes(v housekeeping.View, day badDay) effect {
+func whatDeclaredDoes(v housekeeping.View, day badDay, missing bool) effect {
 	switch {
 	case day.outcome.Verdict == founding.Proceed:
 		return effectRebuild
-	case v.Primary != nil && slices.ContainsFunc(day.declared, func(d founding.Declaration) bool {
-		return v.Membership.Contains(d.Member) && !v.Serves(d.Member)
-	}):
+	case slices.ContainsFunc(day.declared, func(d founding.Declaration) bool { return v.Serves(d.Member) }):
+		return effectNone
+	case missing || v.Primary == nil:
+		return effectUnknown
+	case slices.ContainsFunc(day.declared, func(d founding.Declaration) bool { return v.Membership.Contains(d.Member) }):
 		return effectCutOff
 	}
 	return effectNone

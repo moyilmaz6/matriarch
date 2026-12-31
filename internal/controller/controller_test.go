@@ -335,6 +335,7 @@ func TestADeclarationReachesTheInstancesOnlyAfterItsWholeCountdown(t *testing.T)
 	for name, rounds := range map[string][]round{
 		"left to run out":            {{declared, effectRebuild, false, 0, false, false}, {declared, effectRebuild, false, 59, false, false}, {declared, effectRebuild, false, 60, true, false}},
 		"the operator restarts":      {{declared, effectRebuild, false, 0, false, false}, {declared, effectUnknown, true, 30, false, false}, {declared, effectRebuild, false, 59, false, false}, {declared, effectRebuild, false, 60, true, false}},
+		"an answer is missed":        {{declared, effectRebuild, false, 0, false, false}, {declared, effectUnknown, false, 30, false, false}, {declared, effectUnknown, false, 60, false, false}, {declared, effectRebuild, false, 61, true, false}},
 		"a member comes back":        {{declared, effectRebuild, false, 0, false, false}, {declared, effectNone, false, 30, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}, {declared, effectRebuild, false, 120, true, false}},
 		"cancelled, then declared":   {{declared, effectRebuild, false, 0, false, false}, {before, effectRebuild, false, 30, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}},
 		"another is declared":        {{declared, effectRebuild, false, 0, false, false}, {other, effectRebuild, false, 60, false, false}, {other, effectRebuild, false, 119, false, false}},
