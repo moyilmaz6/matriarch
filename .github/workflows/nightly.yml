@@ -18,6 +18,7 @@ jobs:
         scenarios:
           - standby ended primary wipe resize renew hung outage
           - silent badday
+          - cancel
           - roll
           - trial
           - exits rebuild

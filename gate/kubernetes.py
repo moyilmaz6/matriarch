@@ -61,8 +61,9 @@ PGDATA = DATA + "/pgdata"
 BIN = ""
 POD_PREFIX = f"{NAME}-slot-"
 RUN_A = ["dayone", "standby", "ended", "primary", "wipe", "resize", "renew", "hung", "outage"]
-SCENARIOS = RUN_A + ["silent", "badday", "roll", "trial", "exits", "rebuild", "replica", "upgrade", "moves", "rotate", "single"]
+SCENARIOS = RUN_A + ["silent", "badday", "roll", "trial", "exits", "rebuild", "replica", "upgrade", "moves", "rotate", "single", "cancel"]
 REPLACE_AFTER = 30
+CANCEL_WITHIN = 40
 ROTATE_ARCHIVE = {"copyEvery": "20s", "keep": "20s"}
 POSTGRES = {"cpu": "1", "memory": "512Mi"}
 APP_SECRET = f"{NAME}-app"
@@ -81,6 +82,7 @@ api_down = False
 run_b = False
 run_rotate = False
 run_upgrade = False
+run_cancel = False
 node_of = {}
 
 
@@ -569,7 +571,7 @@ def day_one():
     watch = Stopwatch()
     config.update({"name": NAME, "instances": 3,
                    "postgres": {**POSTGRES, **({"image": OLD_IMAGE} if run_upgrade else {})}, "archive": {"store": store_url(), "credentials": CREDENTIALS, "key": KEY_SECRET, **(ROTATE_ARCHIVE if run_rotate else {})},
-                   "timing": {"primaryLost": "2s", **({"replaceAfter": f"{REPLACE_AFTER}s"} if run_b else {})}})
+                   "timing": {"primaryLost": "2s", "recoverAfter": f"{CANCEL_WITHIN if run_cancel else 0}s", **({"replaceAfter": f"{REPLACE_AFTER}s"} if run_b else {})}})
     hand_over(3)
     start_client()
     primary = wait_until("one primary, followed by the other two", lambda: settled(3), 120)
@@ -1186,6 +1188,88 @@ def scenario_badday():
     g.check("badday: a loss event is on the Postgres object", bool(said), f"events {sorted({r for r, _ in events()})}")
     check_healthy("badday", healthy_before)
     hold_confirmed("badday", 3)
+
+
+def scenario_cancel():
+    primary, old, disks, before = settled(3), folder(), set(claims()), json.dumps(config)
+    standbys = {n: identity(n) for n in live_names() if n != primary}
+
+    def told():
+        items = json.loads(kubectl("get", "configmap", "-l", f"matriarch.io/cluster={NAME}", "-o", "json").stdout)["items"]
+        return any(json.loads(v)["recover"].get("lost") for i in items for k, v in i["data"].items() if k == "config.json")
+
+    def untouched():
+        cut = [c["metadata"]["name"] for c in json.loads(kubectl("get", "pvc", "-o", "json").stdout)["items"] if "matriarch.io/cut-off" in c["metadata"].get("annotations", {})]
+        return not cut and not told() and set(claims()) == disks and folder() == old
+
+    def declare():
+        config.update({"recover": {"lost": list(standbys.values()), "by": "gate"}})
+        config["archive"] = {**config["archive"], "restoreFrom": [f"{store_url()}/{old}"]}
+        install(config)
+        return time.time()
+
+    def cancel():
+        config.clear()
+        config.update(json.loads(before))
+        install(config)
+
+    def asked():
+        return wait_until("the operator asks which members are gone", lambda: all(i in report_doc(report()).get("question", "") for i in ("gone for good", *standbys.values())), 120)
+
+    def starts():
+        found = wait_until("the status says when the rebuild starts and how to cancel it", lambda: re.search(r"rebuild declared in recover.lost starts at (\S+)\. To cancel it", report()), 30)
+        return found[1] if found else ""
+
+    groups = [cgroup_of(n) for n in standbys]
+    for node, group in groups:
+        freeze(node, group, True)
+    say(f"cancel: froze both standbys, {standbys}")
+    try:
+        question = asked()
+        declare()
+        counting = starts()
+    finally:
+        for node, group in groups:
+            freeze(node, group, False)
+    g.check("cancel: with both standbys unreachable the operator asks, and once they are declared lost the status says when the rebuild starts and how to cancel it", bool(question) and bool(counting), report()[:600])
+    refused_lost = wait_until("the declared members serve again", lambda: "is declared gone but still serves" in report(), 60)
+    time.sleep(CANCEL_WITHIN + 10)
+    g.check("cancel: the members come back during the countdown, so it stops: past its end no disk is given up and no instance is told", bool(refused_lost) and untouched(), report()[:600])
+    since = time.time()
+    cancel()
+    well = wait_until("the operator says healthy", lambda: settled(3) and answer_of(report()) == "healthy", 90)
+    g.check("cancel: with the lines put back the same database is healthy on the same disks, and writes go on", bool(well) and untouched() and bool(writes_resume("cancel", since)), report()[:600])
+    hold_confirmed("cancel", 3)
+
+    primary, kept = settled(3), set(confirmed())
+    standbys = {n: identity(n) for n in live_names() if n != primary}
+    for victim in [pod_info(n) for n in standbys]:
+        empty_disk(victim)
+    kubectl("delete", "pod", *standbys, "--grace-period=2", "--wait=true", timeout=60)
+    say(f"cancel: emptied the disks of {', '.join(standbys)}; {primary} stays")
+    question = asked()
+    declare()
+    counting = starts()
+    cancel()
+    time.sleep(CANCEL_WITHIN + 10)
+    g.check("cancel: cancelled during the countdown, past its end no disk is given up, no instance is told, and the operator asks again", bool(question) and bool(counting) and untouched() and bool(asked()), report()[:600])
+
+    declared = declare()
+    counting = starts()
+    restarted = restart_operator("cancel")
+    again = starts()
+    g.check("cancel: declared again, the operator restarted during the countdown keeps its end", restarted and bool(counting) and again == counting, f"{counting}, then {again}")
+    began = wait_until("the instances are told", lambda: told() and time.time(), CANCEL_WITHIN + 60)
+    g.check("cancel: left to run out, the instances are told no sooner than the countdown's end", bool(began) and began - declared >= CANCEL_WITHIN - 1, f"after {began - declared if began else 0:.0f}s of {CANCEL_WITHIN}")
+    cancel()
+    late = wait_until("the status says it cannot be cancelled", lambda: "has started and cannot be cancelled" in report(), 60)
+    rebuilt = wait_until("a new cluster of three", lambda: folder() not in ("", old) and settled(3), 240)
+    g.check("cancel: cancelled too late, the status says so and the rebuild finishes", bool(late) and bool(rebuilt), report()[:600])
+    declare()
+    well = wait_until("the operator says healthy", lambda: settled(3) and answer_of(report()) == "healthy", 120)
+    on = well and wait_until("every confirmed row is there", lambda: (r := rows(settled(3))) is not None and kept <= r, 60)
+    g.check("cancel: with the lines put back it is healthy, and holds every write confirmed before the loss", bool(on), report()[:600])
+    hold_confirmed("cancel", 3)
 
 
 def pods_now():
@@ -2163,14 +2247,15 @@ def clean_up(keep):
 
 
 def main():
-    global work, kubeconfig, run_b, BIN, run_rotate, run_upgrade
+    global work, kubeconfig, run_b, BIN, run_rotate, run_upgrade, run_cancel
     args = sys.argv[1:]
     keep = "--keep" in args
     chosen = [a for a in args if a != "--keep"] or RUN_A
     unknown = [s for s in chosen if s not in SCENARIOS]
     if unknown:
         sys.exit(f"unknown scenario {', '.join(unknown)}; choose from {', '.join(SCENARIOS)}")
-    run_b = bool({"silent", "badday"} & set(chosen))
+    run_b = bool({"silent", "badday", "cancel"} & set(chosen))
+    run_cancel = "cancel" in chosen
     run_rotate = "rotate" in chosen
     run_upgrade = bool({"upgrade", "moves"} & set(chosen))
     if run_upgrade:

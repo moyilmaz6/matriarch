@@ -97,14 +97,17 @@ type Cable interface {
 }
 
 type badDay struct {
-	outcome   founding.Outcome
-	question  founding.Question
-	exiting   []exit
-	gone      []cluster.MemberID
-	silent    []cluster.MemberID
-	declared  []founding.Declaration
-	place     cluster.PlaceState
-	placeRead bool
+	waits       bool
+	restoreFrom []string
+	does        effect
+	outcome     founding.Outcome
+	question    founding.Question
+	exiting     []exit
+	gone        []cluster.MemberID
+	silent      []cluster.MemberID
+	declared    []founding.Declaration
+	place       cluster.PlaceState
+	placeRead   bool
 }
 
 type exit struct {
@@ -134,6 +137,10 @@ type Cluster struct {
 	counted string
 	given   map[cluster.ClusterID]cluster.GivenUp
 	owner   kube.ObjectRef
+
+	waiting      config.Config
+	cutsOff      bool
+	declaredDoes effect
 }
 
 type disk struct {
@@ -248,6 +255,7 @@ func (c *Cluster) round(ctx context.Context, desired rendered.Config) error {
 	if err != nil {
 		return err
 	}
+	c.declaredDoes = day.does
 	c.heard = housekeeping.Look(k).Primary
 	change := housekeeping.Decide(k)
 	c.reports.mu.Lock()
@@ -414,9 +422,17 @@ func (c *Cluster) observe(ctx context.Context, desired rendered.Config) (houseke
 	}
 	k.Members, k.Replicas = desired.Instances, desired.Replica.Instances
 	k.Follows = desired.Change.Follows != ""
-	for _, lost := range desired.Recover.Lost {
-		k.Declared = append(k.Declared, cluster.MemberID(lost))
-		day.declared = append(day.declared, founding.Declaration{Member: cluster.MemberID(lost), By: desired.Recover.By})
+	waits := len(c.waiting.Recover.Lost) > 0
+	declared := desired.Config
+	if waits {
+		declared = c.waiting
+	}
+	day.waits, day.restoreFrom = waits, declared.Archive.RestoreFrom
+	for _, lost := range declared.Recover.Lost {
+		day.declared = append(day.declared, founding.Declaration{Member: cluster.MemberID(lost), By: declared.Recover.By})
+		if !waits || c.cutsOff {
+			k.Declared = append(k.Declared, cluster.MemberID(lost))
+		}
 	}
 	c.seen = seen{cfg: desired, cutOff: map[string]bool{}, strays: map[string]kube.Claim{}}
 	member, replica := Selector(c.cfg.Name, ComponentMember), Selector(c.cfg.Name, ComponentReplica)
@@ -895,6 +911,9 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 	w.mu.Lock()
 	w.want, w.wantSources, w.running = places, len(k.Declared) > 0 || missing, running
 	w.mu.Unlock()
+	if answering && !missing {
+		day.does = whatDeclaredDoes(v, *day)
+	}
 	if !missing || !placeKnown || !read.withSources {
 		return
 	}
@@ -908,9 +927,10 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 		folder = cluster.Folder(c.seen.cfg.Archive.Store, recovered)
 	}
 	day.outcome = founding.Recover(founding.BadDay{
-		Membership: members, Declared: day.declared, Serving: serving, Sources: sources, Folder: folder, RestoreFrom: c.seen.cfg.Archive.RestoreFrom,
+		Membership: members, Declared: day.declared, Serving: serving, Sources: sources, Folder: folder, RestoreFrom: day.restoreFrom,
 	})
-	if k.Recovery.Goes = day.outcome.Verdict == founding.Proceed; k.Recovery.Goes {
+	day.does = whatDeclaredDoes(v, *day)
+	if k.Recovery.Goes = day.does == effectRebuild && !day.waits; k.Recovery.Goes {
 		k.Recovery.Source = day.outcome.Source.Member
 	}
 	if day.outcome.Verdict != founding.Ask {
@@ -1328,7 +1348,7 @@ func (c *Cluster) act(ctx context.Context, k housekeeping.Knowledge, change hous
 		pod := c.seen.pod(change.Slot, change.Replica)
 		err = c.kube.DeletePod(ctx, pod.Meta.Name, pod.Meta.UID, c.seen.cutOff[dataClaim(pod)] && !stopped(instance(k, change.Slot, change.Replica).Pod))
 	case housekeeping.CutOff:
-		by, pod := c.seen.cfg.Recover.By, k.Slots[change.Slot].Pod
+		by, pod := cmp.Or(c.waiting.Recover.By, c.seen.cfg.Recover.By), k.Slots[change.Slot].Pod
 		if !stopped(pod) {
 			by += "; " + notStopped
 		}

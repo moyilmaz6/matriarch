@@ -484,9 +484,9 @@ func refusals(k housekeeping.Knowledge, v housekeeping.View, day badDay) []strin
 			says = append(says, a.Refused)
 		}
 	}
-	for _, id := range k.Declared {
-		if v.Membership.Contains(id) && v.Serves(id) {
-			says = append(says, fmt.Sprintf("%s is declared gone but still serves. Take it out of recover.lost.", id))
+	for _, d := range day.declared {
+		if v.Membership.Contains(d.Member) && v.Serves(d.Member) {
+			says = append(says, fmt.Sprintf("%s is declared gone but still serves. Take it out of recover.lost, and if none is left there, put restore back as it was.", d.Member))
 		}
 	}
 	if day.outcome.Verdict == founding.Refused && day.outcome.Why != "" && !slices.ContainsFunc(says, func(s string) bool { return strings.HasPrefix(s, day.outcome.Why) }) {

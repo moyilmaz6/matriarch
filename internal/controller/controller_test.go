@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/housekeeping"
@@ -301,5 +302,60 @@ func TestNoKeyIsFreeWhileAnAgentMaySealWithIt(t *testing.T) {
 				t.Fatalf("free %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+type configMapKube struct {
+	Kubernetes
+	written kube.ConfigMap
+}
+
+func (k *configMapKube) UpdateConfigMap(_ context.Context, cm kube.ConfigMap) error {
+	k.written = cm
+	return nil
+}
+
+// A rebuild cannot be undone, so no instance may hear of a declaration a person can still cancel.
+func TestADeclarationReachesTheInstancesOnlyAfterItsWholeCountdown(t *testing.T) {
+	before := config.Default()
+	before.Name, before.New, before.Archive.Store = "orders", true, "s"
+	declared := before
+	declared.New, declared.Recover, declared.Archive.RestoreFrom = false, config.Recover{Lost: []string{"b", "c"}, By: "ops"}, []string{"s/c1"}
+	other := declared
+	other.Recover.Lost = []string{"b", "d"}
+	at := func(seconds int) time.Time { return time.Unix(1_000_000+int64(seconds), 0) }
+	type round struct {
+		config    config.Config
+		does      effect
+		restarted bool
+		at        int
+		told      bool
+		cutsOff   bool
+	}
+	for name, rounds := range map[string][]round{
+		"left to run out":            {{declared, effectRebuild, false, 0, false, false}, {declared, effectRebuild, false, 59, false, false}, {declared, effectRebuild, false, 60, true, false}},
+		"the operator restarts":      {{declared, effectRebuild, false, 0, false, false}, {declared, effectUnknown, true, 30, false, false}, {declared, effectRebuild, false, 59, false, false}, {declared, effectRebuild, false, 60, true, false}},
+		"a member comes back":        {{declared, effectRebuild, false, 0, false, false}, {declared, effectNone, false, 30, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}, {declared, effectRebuild, false, 120, true, false}},
+		"cancelled, then declared":   {{declared, effectRebuild, false, 0, false, false}, {before, effectRebuild, false, 30, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}},
+		"another is declared":        {{declared, effectRebuild, false, 0, false, false}, {other, effectRebuild, false, 60, false, false}, {other, effectRebuild, false, 119, false, false}},
+		"a disk is given up":         {{declared, effectCutOff, false, 0, false, false}, {declared, effectCutOff, false, 59, false, false}, {declared, effectCutOff, false, 60, false, true}},
+		"then a rebuild is possible": {{declared, effectCutOff, false, 0, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}},
+	} {
+		first := objects{n: 1, last: render(before, 1, objects{}, marks{}, ""), cm: &kube.ConfigMap{}}
+		for _, r := range rounds {
+			k := &configMapKube{written: *first.cm}
+			c := &Controller{kube: k, runs: map[string]*Cluster{"orders": {declaredDoes: r.does}}}
+			if r.restarted {
+				c.runs = nil
+			}
+			d, err := c.declaration(t.Context(), r.config, first, at(r.at))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if told := len(d.runs.Recover.Lost) > 0; told != r.told || d.cutsOff != r.cutsOff {
+				t.Errorf("%s: after %d s, told %v and cuts off %v; want %v and %v", name, r.at, told, d.cutsOff, r.told, r.cutsOff)
+			}
+			first.cm = &k.written
+		}
 	}
 }

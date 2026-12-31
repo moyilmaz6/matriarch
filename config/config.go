@@ -73,6 +73,8 @@ type Timing struct {
 	PrimaryLost  Duration `json:"primaryLost"`
 	ReplaceAfter Duration `json:"replaceAfter"`
 	RebuildEvery Duration `json:"rebuildEvery"`
+	// RecoverAfter is how long a declaration in recover.lost can be cancelled before it takes effect.
+	RecoverAfter Duration `json:"recoverAfter,omitzero"`
 }
 
 const (
@@ -80,6 +82,7 @@ const (
 	MaxPrimaryLost  = 30 * time.Second
 	MinReplaceAfter = 30 * time.Second
 	MaxReplaceAfter = 24 * time.Hour
+	MaxRecoverAfter = 24 * time.Hour
 	MinRebuildEvery = 30 * time.Second
 	MaxRebuildEvery = 90 * 24 * time.Hour
 )
@@ -246,7 +249,7 @@ func Default() Config {
 			Hold:      Size{3 << 30},
 		},
 		Reads:        Reads{MaxLag: Duration{10 * time.Second}},
-		Timing:       Timing{PrimaryLost: Duration{4 * time.Second}, ReplaceAfter: Duration{30 * time.Minute}, RebuildEvery: Duration{7 * 24 * time.Hour}},
+		Timing:       Timing{PrimaryLost: Duration{4 * time.Second}, ReplaceAfter: Duration{30 * time.Minute}, RebuildEvery: Duration{7 * 24 * time.Hour}, RecoverAfter: Duration{time.Minute}},
 		Certificates: Certificates{Issuer: Issuer{Kind: IssuerKind}},
 		Kubernetes:   Kubernetes{SpreadOver: "topology.kubernetes.io/zone"},
 	}
@@ -319,6 +322,9 @@ func (c Config) Validate() error {
 	}
 	if r := c.Timing.RebuildEvery.Duration; r < MinRebuildEvery || r > MaxRebuildEvery {
 		errs = append(errs, fmt.Errorf("timing.rebuildEvery is from %s to %s, not %s", MinRebuildEvery, MaxRebuildEvery, c.Timing.RebuildEvery))
+	}
+	if r := c.Timing.RecoverAfter.Duration; r < 0 || r > MaxRecoverAfter {
+		errs = append(errs, fmt.Errorf("timing.recoverAfter is from 0s to %s, not %s", MaxRecoverAfter, c.Timing.RecoverAfter))
 	}
 	if len(c.Recover.Lost) > 0 && c.Recover.By == "" {
 		errs = append(errs, errors.New("recover.by says who declares the lost members"))

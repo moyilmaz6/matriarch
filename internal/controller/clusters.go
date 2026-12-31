@@ -205,6 +205,11 @@ func (c *Controller) round(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if len(u.Recover.Lost) == 0 {
+		if err := c.countFrom(ctx, clusters[1], ""); err != nil {
+			return err
+		}
+	}
 	if err := immutable(u, c.cfg.Name, clusters); err != nil {
 		c.refuse(ctx, fingerprint, err)
 		return fmt.Errorf("read the desired state: %w", err)
@@ -243,6 +248,14 @@ func (c *Controller) round(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	d := declaration{runs: u}
+	if s == 1 {
+		if d, err = c.declaration(readCtx, u, clusters[1], time.Now()); err != nil {
+			return err
+		}
+		u = d.runs
+		c.now = u
+	}
 	if err := c.builtAbove(readCtx, u, clusters, s, stopped); err != nil {
 		return err
 	}
@@ -267,8 +280,12 @@ func (c *Controller) round(ctx context.Context) error {
 		cfg := st.runs[n]
 		run.part = st.parts[n]
 		run.part.config = fingerprint
-		run.part.settles = n == s && settles(u, st, s)
+		run.part.settles = n == s && d.asks == "" && settles(u, st, s)
 		if n == s {
+			run.waiting, run.cutsOff = d.waiting, d.cutsOff
+			if d.asks != "" {
+				run.part.asks = append(run.part.asks, d.asks)
+			}
 			c.mu.Lock()
 			c.serving = run
 			c.mu.Unlock()
@@ -309,9 +326,9 @@ func immutable(u config.Config, name string, clusters map[int]objects) error {
 		if r.Certificates.Issuer != u.Certificates.Issuer {
 			say(fmt.Errorf("certificates.issuer cannot change: the database's certificates come from %s %s", r.Certificates.Issuer.Kind, r.Certificates.Issuer.Name))
 		}
-		declares := len(u.Recover.Lost) > 0 && !sameSet(u.Recover.Lost, r.Recover.Lost)
+		declares := !sameSet(u.Recover.Lost, r.Recover.Lost)
 		if n == 1 && u.Name == name && !u.Replicas() && !r.Change.Built && !declares && rendered.FoundingMark(r) != foundingMark(u, 1) {
-			say(errors.New("archive.restoreFrom, archive.restoreUntil and recover are the lines the running cluster was founded under: they stay as they are, and change only to declare a new recovery in recover.lost"))
+			say(errors.New("archive.restoreFrom, archive.restoreUntil and recover are the lines the running cluster was founded under: they stay as they are, and change only to declare a recovery in recover.lost or to cancel one, which puts them all back as they were"))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -506,6 +523,7 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 	if u.Replicas() {
 		r.Endpoint, r.Members = "", ReplicasService(r.Name)
 	}
+	r.Timing.RecoverAfter = config.Duration{}
 	last := o.last
 	switch {
 	case u.Replicas():
@@ -922,10 +940,10 @@ func (c *Controller) render(ctx context.Context, have *kube.ConfigMap, cfg rende
 	case have == nil:
 		err = c.kube.CreateConfigMap(ctx, want)
 	case have.Data[KeyConfig] != string(data):
-		want.Meta.ResourceVersion = have.Meta.ResourceVersion
+		want.Meta.ResourceVersion, want.Meta.Annotations = have.Meta.ResourceVersion, have.Meta.Annotations
 		err = c.kube.UpdateConfigMap(ctx, want)
 	}
-	if err != nil && !errors.Is(err, kube.ErrConflict) {
+	if err != nil {
 		return fmt.Errorf("write the config of %s: %w", cfg.Name, err)
 	}
 	return nil

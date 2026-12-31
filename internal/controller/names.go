@@ -110,6 +110,7 @@ const (
 	AnnotationSetAside        = "matriarch.io/set-aside"
 	AnnotationMember          = "matriarch.io/member"
 	AnnotationShape           = "matriarch.io/shape"
+	AnnotationCountsFrom      = "matriarch.io/recover-counts-from"
 	AnnotationFounding        = "matriarch.io/founding"
 	AnnotationSilentSince     = "matriarch.io/silent-since"
 	AnnotationUnansweredSince = "matriarch.io/unanswered-since"
