@@ -421,6 +421,16 @@ func TestASurvivorFoundsOnlyWithItsEmptyDisks(t *testing.T) {
 	only[founding.Claim](t, steps(t, k))
 }
 
+// Two clusters would serve the same data if a survivor founded a new one while the old one works.
+func TestASurvivorFoundsNothingWhileAMajorityServes(t *testing.T) {
+	k := knowledge("b", founding.Recovering, empty("d"), empty("e"), of("old", "a"))
+	k.Log, k.Sources = oldLog(7, 100), []cluster.Source{disk("b", 7, 100)}
+	k.Intent.Declared = []founding.Declaration{{Member: "c", By: "ops"}}
+	if d, ok := founding.Decide(k); ok {
+		t.Fatalf("a and b of three serve, yet b founds: %+v", d)
+	}
+}
+
 func TestAFollowerIsFoundedFromTheSlotOfTheClusterThatServes(t *testing.T) {
 	const old cluster.ClusterID = "0123456789abcdef0123456789abcdef"
 	slot := cluster.FollowAnswer{From: "x", Cluster: old, Term: 7, Address: "10.0.0.9", Slot: "mtr_green_a", At: 0x5000}

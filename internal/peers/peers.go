@@ -4,6 +4,7 @@ package peers
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
 	"slices"
@@ -27,6 +28,7 @@ type Network struct {
 	client   *client
 	incoming chan cluster.Inbound
 	refused  refused
+	silent   silent
 	sending  sync.WaitGroup
 }
 
@@ -96,9 +98,7 @@ func (n *Network) AskUntil(ctx context.Context, to []string, message cluster.Mes
 	for _, address := range to {
 		go func() {
 			answer, err := n.ask(ctx, address, env)
-			if err != nil {
-				n.log.Debug("no answer", "from", address, "err", err)
-			}
+			n.heard(address, err)
 			arrived <- answer
 		}()
 	}
@@ -117,6 +117,43 @@ func (n *Network) AskUntil(ctx context.Context, to []string, message cluster.Mes
 		}
 	}
 	return answers
+}
+
+type silent struct {
+	mu   sync.Mutex
+	said map[string][]string
+}
+
+func (n *Network) heard(from string, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	n.silent.mu.Lock()
+	defer n.silent.mu.Unlock()
+	said, silent := n.silent.said[from]
+	if err == nil {
+		if silent {
+			delete(n.silent.said, from)
+			n.log.Info("answers again", "from", from)
+		}
+		return
+	}
+	why := cause(err)
+	if slices.Contains(said, why) {
+		return
+	}
+	if n.silent.said == nil {
+		n.silent.said = map[string][]string{}
+	}
+	n.silent.said[from] = append(said, why)
+	n.log.Info("no answer", "from", from, "err", err)
+}
+
+func cause(err error) string {
+	for inner := errors.Unwrap(err); inner != nil; inner = errors.Unwrap(err) {
+		err = inner
+	}
+	return err.Error()
 }
 
 func (n *Network) ask(ctx context.Context, to string, env envelope) (cluster.Answer, error) {

@@ -843,10 +843,16 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 				k.Silent = append(k.Silent, s.Member)
 			}
 		}
-		if c.past(claim, AnnotationUnansweredSince, s.Disk != "" && s.Member != "" && s.Standing == nil, now) {
-			unanswered[s.Member] = true
+		unknown := s.Member == ""
+		if c.past(claim, AnnotationUnansweredSince, s.Disk != "" && s.Standing == nil && (!unknown || s.Pod.Started), now) {
+			if unknown {
+				k.SilentUnknown = append(k.SilentUnknown, i)
+			} else {
+				unanswered[s.Member] = true
+			}
 		}
 	}
+	v = housekeeping.Look(*k)
 	if p := v.Primary; p != nil {
 		if w.lastPrimary == nil {
 			w.lastPrimary = map[cluster.ClusterID]time.Time{}

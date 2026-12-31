@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/moyilmaz6/matriarch/internal/cluster"
+	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/housekeeping"
 	"github.com/moyilmaz6/matriarch/internal/kube"
 	"github.com/moyilmaz6/matriarch/internal/rendered"
@@ -193,6 +194,73 @@ func TestLossIsWrittenOnceWithTheOldClustersUntil(t *testing.T) {
 	}
 	if !loss.Until.Equal(lost) || loss.Old != "c1" || !loss.Since.Equal(time.UnixMicro(5_000_000)) {
 		t.Fatalf("until %v, old %s, since %v; want until %v, old c1, since the source's last shipping", loss.Until, loss.Old, loss.Since, lost)
+	}
+}
+
+// A false question can make a person give up a working database, and a missing one leaves a lost database down.
+func TestOnlyADatabaseThatLostItsMajorityAsksToBeRecovered(t *testing.T) {
+	const old = time.Hour
+	running := housekeeping.Pod{Exists: true, Started: true}
+	unplaced := housekeeping.Slot{Disk: "d", Pod: housekeeping.Pod{Exists: true, Unplaced: "no room"}}
+	silent := func(noted cluster.MemberID) housekeeping.Slot {
+		return housekeeping.Slot{Disk: "d", Member: noted, Pod: running}
+	}
+	for name, tc := range map[string]struct {
+		members   []cluster.MemberID
+		streaming []cluster.MemberID
+		exits     bool
+		rest      []housekeeping.Slot
+		since     time.Duration
+		asks      bool
+	}{
+		"a new member streams before it is heard, while another exits": {[]cluster.MemberID{"a", "b", "new"}, []cluster.MemberID{"new"}, true, []housekeeping.Slot{silent("")}, 0, false},
+		"a new member is not heard and no stream is seen":              {[]cluster.MemberID{"a", "b", "new"}, nil, true, []housekeeping.Slot{silent("")}, 0, false},
+		"both standbys stream but only the operator cannot reach them": {[]cluster.MemberID{"a", "b", "c"}, []cluster.MemberID{"b", "c"}, false, []housekeeping.Slot{silent("b"), silent("c")}, old, false},
+		"both standbys are silent":                                     {[]cluster.MemberID{"a", "b", "c"}, nil, false, []housekeeping.Slot{silent("b"), silent("c")}, old, true},
+		"both standbys are lost and nothing can be placed":             {[]cluster.MemberID{"a", "b", "c"}, nil, false, []housekeeping.Slot{unplaced, unplaced}, 0, true},
+		"a new member stays unheard and does not stream":               {[]cluster.MemberID{"a", "b", "new"}, nil, true, []housekeeping.Slot{silent("")}, old, true},
+	} {
+		ids, err := cluster.NewMembership(tc.members...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := func(id cluster.MemberID, role cluster.Role) *cluster.StatusAnswer {
+			return &cluster.StatusAnswer{Status: cluster.Status{Member: id, Cluster: "c1", Role: role, History: cluster.History{Term: 1, End: 100}}, Membership: ids}
+		}
+		primary := answer("a", cluster.Primary)
+		primary.Streaming = tc.streaming
+		slots := []housekeeping.Slot{{Disk: "d", Member: "a", Standing: primary, Pod: running}}
+		if tc.exits {
+			exits := answer("b", cluster.Standby)
+			exits.Status.Exited = "FATAL"
+			slots = append(slots, housekeeping.Slot{Disk: "d", Member: "b", Standing: exits, Pod: running})
+		}
+		slots = append(slots, tc.rest...)
+		for _, declared := range []bool{false, true} {
+			k, day, now := housekeeping.Knowledge{Members: 3}, badDay{}, time.Now()
+			copy(k.Slots[:], slots)
+			c := newCluster(rendered.Config{}, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler))
+			c.seen.cfg.Timing.ReplaceAfter.Duration = old / 2
+			for i := range slots {
+				c.seen.claims[i] = kube.Claim{Meta: kube.Meta{Name: "d", Annotations: map[string]string{AnnotationUnansweredSince: now.Add(-tc.since).UTC().Format(time.RFC3339)}}}
+			}
+			running := cluster.ClusterID("c1")
+			if declared {
+				running = ""
+				for _, id := range tc.members[1:] {
+					k.Declared = append(k.Declared, id)
+					day.declared = append(day.declared, founding.Declaration{Member: id, By: "ops"})
+				}
+			}
+			c.watch.read = placeRead{places: placesOf(c.seen.cfg, running), at: now, withSources: true, place: cluster.PlaceState{Reachable: true, Identity: cluster.Identity{Cluster: "c1"}}}
+			c.judgeDay(&k, &day, now)
+			if asks := question(day) != ""; !declared && asks != tc.asks {
+				t.Errorf("%s: asks %v, want %v: %s", name, asks, tc.asks, question(day))
+			}
+			if recovers := k.Recovery.Goes; declared && recovers != (len(tc.streaming) == 0) {
+				t.Errorf("%s: declared lost, recovers %v while %v stream", name, recovers, tc.streaming)
+			}
+		}
 	}
 }
 

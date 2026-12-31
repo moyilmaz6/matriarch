@@ -358,3 +358,11 @@ func describe(s cluster.Source) string {
 	}
 	return fmt.Sprintf("the archive in %s", s.Place)
 }
+
+func majorityServes(k Knowledge) bool {
+	members := k.Log.Membership()
+	serving := filter(heard(k), func(p cluster.Status) bool {
+		return p.Serves() && p.Cluster == k.Log.Cluster && members.Contains(p.Member)
+	})
+	return members.Contains(k.Self) && len(serving)+1 >= members.Majority()
+}
