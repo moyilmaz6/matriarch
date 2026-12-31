@@ -135,7 +135,11 @@ If they're gone for good, the question ends with the lines to add to `orders.yam
   restore: {from: ["https://.../orders/..."]}
 ```
 
-Leave those lines in the file afterwards.
+The status then says when the rebuild starts, one minute later unless you changed `timing.recoverAfter`.
+
+Declared by mistake? Put `recover` and `restore` back as they were, in one edit, before that time. Once the rebuild has started it can't be cancelled.
+
+Otherwise leave those lines in the file afterwards.
 
 ## Someone deleted the database
 

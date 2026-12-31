@@ -378,12 +378,12 @@ func TestFounderTakesTheLowestEmptyDisks(t *testing.T) {
 	}
 }
 
-func TestQuestionSaysGoneSilentAndUnreadable(t *testing.T) {
+func TestQuestionSaysLostUnreachableAndUnreadable(t *testing.T) {
 	q := founding.Question{
-		Gone: []cluster.MemberID{"a"}, Silent: []cluster.MemberID{"b", "d"}, Unreadable: []cluster.MemberID{"c"},
+		Lost: []cluster.MemberID{"a"}, Unreachable: []cluster.MemberID{"b", "d"}, Unreadable: []cluster.MemberID{"c"},
 		Unconfirmed: []cluster.MemberID{"b"}, Source: disk("e", 7, 100),
 	}.String()
-	for _, want := range []string{"confirmed gone: a", "silent: b and d", "cannot be read: c", "b is stopped", "term 7"} {
+	for _, want := range []string{"lost: a", "unreachable: b and d", "cannot be read: c", "b is stopped", "term 7"} {
 		if !strings.Contains(q, want) {
 			t.Errorf("question %q does not say %q", q, want)
 		}

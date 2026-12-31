@@ -286,9 +286,9 @@ func question(day badDay) string {
 		exits = append(exits, fmt.Sprintf("%s (%s)", e.member, e.why))
 	}
 	switch {
-	case len(q.Gone)+len(q.Silent)+len(q.Unreadable) > 0 && len(exits) > 0:
+	case len(q.Lost)+len(q.Unreachable)+len(q.Unreadable) > 0 && len(exits) > 0:
 		return q.Ask(v1alpha1.Declaration) + " Not serving either, as its Postgres exits at every start: " + strings.Join(exits, ", ") + "."
-	case len(q.Gone)+len(q.Silent)+len(q.Unreadable) > 0:
+	case len(q.Lost)+len(q.Unreachable)+len(q.Unreadable) > 0:
 		return q.Ask(v1alpha1.Declaration)
 	case len(exits) > 0:
 		return "Not serving, as its Postgres exits at every start: " + strings.Join(exits, ", ") + ". Which of them are gone for good?"
@@ -484,9 +484,9 @@ func refusals(k housekeeping.Knowledge, v housekeeping.View, day badDay) []strin
 			says = append(says, a.Refused)
 		}
 	}
-	for _, id := range k.Declared {
-		if v.Membership.Contains(id) && v.Serves(id) {
-			says = append(says, fmt.Sprintf("%s is declared gone but still serves. Take it out of recover.lost.", id))
+	for _, d := range day.declared {
+		if v.Membership.Contains(d.Member) && v.Serves(d.Member) {
+			says = append(says, fmt.Sprintf("%s is declared gone but still serves. Take it out of recover.lost, and if none is left there, put restore back as it was.", d.Member))
 		}
 	}
 	if day.outcome.Verdict == founding.Refused && day.outcome.Why != "" && !slices.ContainsFunc(says, func(s string) bool { return strings.HasPrefix(s, day.outcome.Why) }) {

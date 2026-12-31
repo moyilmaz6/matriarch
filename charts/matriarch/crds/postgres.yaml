@@ -42,18 +42,6 @@ spec:
                   message: backup.store cannot change once set
                 - rule: self.issuer == oldSelf.issuer
                   message: issuer cannot change once set
-                - rule: >-
-                    !has(oldSelf.restore) || !has(oldSelf.restore.from) ||
-                    (has(self.restore) && has(self.restore.from) && self.restore.from == oldSelf.restore.from) ||
-                    (has(self.recover) && has(self.recover.lost) && size(self.recover.lost) > 0 &&
-                    !(has(oldSelf.recover) && has(oldSelf.recover.lost) && self.recover.lost == oldSelf.recover.lost))
-                  message: restore.from cannot change once set, except together with a new recover.lost
-                - rule: >-
-                    !has(oldSelf.restore) || !has(oldSelf.restore.until) ||
-                    (has(self.restore) && has(self.restore.until) && self.restore.until == oldSelf.restore.until) ||
-                    (has(self.recover) && has(self.recover.lost) && size(self.recover.lost) > 0 &&
-                    !(has(oldSelf.recover) && has(oldSelf.recover.lost) && self.recover.lost == oldSelf.recover.lost))
-                  message: restore.until cannot change once set, except together with a new recover.lost
               properties:
                 image:
                   type: string
@@ -121,6 +109,8 @@ spec:
                     replaceAfter:
                       type: string
                     rebuildEvery:
+                      type: string
+                    recoverAfter:
                       type: string
                 spreadOver:
                   type: string

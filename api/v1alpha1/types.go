@@ -82,6 +82,7 @@ type Timing struct {
 	PrimaryLost  string `json:"primaryLost,omitempty"`
 	ReplaceAfter string `json:"replaceAfter,omitempty"`
 	RebuildEvery string `json:"rebuildEvery,omitempty"`
+	RecoverAfter string `json:"recoverAfter,omitempty"`
 }
 
 // Restore: From are folders, <store>/<cluster id>; Until is an RFC 3339 time.

@@ -26,7 +26,7 @@ func (p Postgres) Config(image string) ([]byte, error) {
 		},
 		Reads:        readsJSON{MaxLag: s.Reads.MaxLag},
 		Replica:      replicaJSON{Instances: s.Replica.Instances, Endpoint: s.Replica.Endpoint, WriteName: s.Replica.WriteName},
-		Timing:       timingJSON{PrimaryLost: s.Timing.PrimaryLost, ReplaceAfter: s.Timing.ReplaceAfter, RebuildEvery: s.Timing.RebuildEvery},
+		Timing:       timingJSON{PrimaryLost: s.Timing.PrimaryLost, ReplaceAfter: s.Timing.ReplaceAfter, RebuildEvery: s.Timing.RebuildEvery, RecoverAfter: s.Timing.RecoverAfter},
 		App:          appJSON{PasswordSecret: s.Password},
 		Certificates: certificatesJSON{Issuer: issuerJSON{Name: s.Issuer.Name, Kind: kind}},
 		Kubernetes:   kubernetesJSON{Namespace: p.Metadata.Namespace, Image: image, SpreadOver: s.SpreadOver, ServiceAccountName: s.ServiceAccountName},
@@ -91,6 +91,7 @@ type timingJSON struct {
 	PrimaryLost  string `json:"primaryLost,omitempty"`
 	ReplaceAfter string `json:"replaceAfter,omitempty"`
 	RebuildEvery string `json:"rebuildEvery,omitempty"`
+	RecoverAfter string `json:"recoverAfter,omitempty"`
 }
 
 type appJSON struct {

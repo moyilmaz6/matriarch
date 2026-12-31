@@ -23,4 +23,6 @@ spec:
     key: orders-key         # Secret with key "key"
     copyEvery: 24h
     keep: 168h
+  timing:
+    recoverAfter: 1m        # time to cancel after you declare instances lost, 0s for none
   spreadOver: topology.kubernetes.io/zone
