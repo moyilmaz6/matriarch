@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.6 (2026-12-31)
+
+### Fixes
+
+- an instance the operator has not heard from is not called gone (#61) (31bd5d8)
+
 ## v0.2.5 (2026-12-30)
 
 ### Fixes
