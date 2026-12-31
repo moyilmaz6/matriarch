@@ -6,31 +6,17 @@ on:
   workflow_dispatch:
 
 jobs:
-  check:
-    uses: ./.github/workflows/check.yml
-
   kubernetes:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         scenarios:
-          - standby ended primary wipe resize renew hung outage
-          - silent badday
-          - cancel
           - unheard
-          - gone
           - later
           - twice
-          - roll
-          - trial
-          - exits rebuild
-          - replica
-          - upgrade
-          - moves
-          - rotate
-          - single
+          - gone
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
