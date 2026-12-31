@@ -20,7 +20,10 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-var ErrOtherCluster = errors.New("the place belongs to another cluster")
+var (
+	ErrOtherCluster = errors.New("the place belongs to another cluster")
+	errRewrites     = errors.New("the database does not run")
+)
 
 const (
 	foundingsDir = "foundings/"
@@ -28,6 +31,7 @@ const (
 	foundedKey   = "founded.json"
 	lossKey      = "loss.json"
 	stoppedKey   = "stopped.json"
+	onceKey      = "written-once"
 )
 
 type Config struct {
@@ -55,8 +59,9 @@ type Place struct {
 	listing Listing
 	log     *slog.Logger
 
-	mu   sync.Mutex
-	said map[string]bool
+	mu     sync.Mutex
+	said   map[string]bool
+	proven bool
 }
 
 func New(cfg Config, listing Listing, log *slog.Logger) *Place {
@@ -153,7 +158,39 @@ func (p *Place) Founded(ctx context.Context, id cluster.ClusterID) (cluster.Foun
 	return f, failed(err)
 }
 
+func (p *Place) proveWrittenOnce(ctx context.Context) error {
+	p.mu.Lock()
+	proven := p.proven
+	p.mu.Unlock()
+	if proven {
+		return nil
+	}
+	store := p.cfg.Places().Store
+	c, err := p.client(store)
+	if err != nil {
+		return err
+	}
+	for range 2 {
+		switch err := c.PutRaw(ctx, onceKey, []byte(onceKey), s3.IfAbsent); {
+		case errors.Is(err, s3.ErrExists):
+			p.mu.Lock()
+			p.proven = true
+			p.mu.Unlock()
+			return nil
+		case err != nil:
+			return fmt.Errorf("check that the storage never writes a file twice: %w", failed(err))
+		}
+	}
+	return fmt.Errorf("%w: the storage at %s lets a file that is already there be written again, so nothing kept in it is safe. Use storage that supports conditional writes (If-None-Match)", errRewrites, store)
+}
+
 func (p *Place) State(ctx context.Context) (cluster.PlaceState, error) {
+	switch err := p.proveWrittenOnce(ctx); {
+	case errors.Is(err, errRewrites):
+		return cluster.PlaceState{Refused: err.Error()}, nil
+	case err != nil:
+		return cluster.PlaceState{}, err
+	}
 	c, id, by, claimed, err := p.own(ctx)
 	switch {
 	case errors.Is(err, seal.ErrNotOurKey):
@@ -375,6 +412,9 @@ func (p *Place) Holds(ctx context.Context, id cluster.ClusterID) (cluster.Holds,
 }
 
 func (p *Place) Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error) {
+	if err := p.proveWrittenOnce(ctx); err != nil {
+		return cluster.Stopped{}, err
+	}
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
 		return cluster.Stopped{}, err
