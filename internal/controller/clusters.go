@@ -100,12 +100,6 @@ func (m marks) one() (bool, bool) {
 	return size == 1, size > 0
 }
 
-type link struct {
-	marks
-	handedTo cluster.ClusterID
-	founded  bool
-}
-
 type removal struct {
 	why    string
 	folder cluster.ClusterID
@@ -185,7 +179,7 @@ func (c *Controller) logOnce(topic, text string, log func()) {
 	}
 }
 
-func (c *Controller) round(ctx context.Context) error {
+func (c *Controller) round(ctx context.Context) (failed error) {
 	data, err := c.desired.Config(ctx)
 	var u config.Config
 	if err == nil {
@@ -195,6 +189,11 @@ func (c *Controller) round(ctx context.Context) error {
 		err = errors.Join(ValidateHanded(u), u.ValidateKubernetes())
 	}
 	fingerprint := config.Fingerprint(data)
+	defer func() {
+		if errors.Is(failed, cluster.ErrNoCurrent) {
+			c.refuse(ctx, fingerprint, failed)
+		}
+	}()
 	if err != nil {
 		c.refuse(ctx, fingerprint, err)
 		return fmt.Errorf("read the desired state: %w", err)
@@ -263,6 +262,7 @@ func (c *Controller) round(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	delete(c.logged, "refused")
 	runs := map[int]*Cluster{}
 	for _, n := range slices.Sorted(maps.Keys(st.runs)) {
 		if err := c.render(readCtx, clusters[n].cm, st.runs[n]); err != nil {
@@ -412,11 +412,32 @@ func (c *Controller) servingNumber(ctx context.Context, u config.Config, cluster
 	if u.Replicas() {
 		return 1, nil
 	}
-	links, err := c.links(ctx, c.handed(u), 1, stopped)
-	if err != nil {
-		return 0, err
+	w := c.handed(u)
+	chain, err := c.store.Chain(ctx, w.EndpointName(), cluster.Stopped{})
+	if errors.Is(err, cluster.ErrNoCurrent) && len(clusters) == 1 {
+		return slices.Collect(maps.Keys(clusters))[0], nil
 	}
-	return serves(links), nil
+	if err != nil || len(chain) == 0 {
+		return 1, err
+	}
+	last := chain[len(chain)-1]
+	if founded, err := c.store.Founded(ctx, last.Cluster); err != nil {
+		return 0, fmt.Errorf("read the founded marker of folder %s: %w", last.Cluster, err)
+	} else if founded.Empty() && len(chain) > 1 {
+		last = chain[len(chain)-2]
+	}
+	for n := 2; ; n++ {
+		claim, err := c.store.Claimed(ctx, foundingMark(w, n))
+		if err != nil {
+			return 0, fmt.Errorf("read the founding claim of %s: %w", config.ClusterName(w.Name, n), err)
+		}
+		switch claim.Cluster {
+		case last.Cluster:
+			return n, nil
+		case "":
+			return 1, nil
+		}
+	}
 }
 
 func (c *Controller) handed(u config.Config) config.Config {
@@ -431,18 +452,21 @@ func (c *Controller) builtAbove(ctx context.Context, u config.Config, clusters m
 		return nil
 	}
 	w := c.handed(u)
-	links, err := c.links(ctx, w, s+1, stopped)
-	if err != nil {
-		return err
-	}
-	for n, l := range links {
-		if !l.claimed || l.stopped {
+	for n := s + 1; ; n++ {
+		m, err := c.marks(ctx, w, n, stopped)
+		if err != nil {
+			return err
+		}
+		if !m.claimed {
+			return nil
+		}
+		if m.stopped {
 			continue
 		}
-		if l.identity.Follows {
-			identity, err := c.store.Identity(ctx, l.folder)
+		if m.identity.Follows {
+			identity, err := c.store.Identity(ctx, m.folder)
 			if err != nil {
-				return fmt.Errorf("read the identity of folder %s: %w", l.folder, err)
+				return fmt.Errorf("read the identity of folder %s: %w", m.folder, err)
 			}
 			if identity.Empty() {
 				continue
@@ -450,70 +474,6 @@ func (c *Controller) builtAbove(ctx context.Context, u config.Config, clusters m
 		}
 		clusters[n] = objects{n: n, name: config.ClusterName(w.Name, n)}
 	}
-	return nil
-}
-
-func (c *Controller) links(ctx context.Context, u config.Config, from int, stopped map[cluster.ClusterID]bool) (map[int]link, error) {
-	links := map[int]link{}
-	for n := from; ; n++ {
-		m, err := c.marks(ctx, u, n, stopped)
-		if err != nil {
-			return nil, err
-		}
-		if n > 1 && !m.claimed {
-			return links, nil
-		}
-		l := link{marks: m}
-		if m.folder != "" {
-			if m.stopped {
-				marker, err := c.store.Stopped(ctx, m.folder)
-				if err != nil {
-					return nil, fmt.Errorf("read whether folder %s is stopped: %w", m.folder, err)
-				}
-				l.handedTo = marker.HandedTo
-			}
-			founded, err := c.store.Founded(ctx, m.folder)
-			if err != nil {
-				return nil, fmt.Errorf("read the founded marker of folder %s: %w", m.folder, err)
-			}
-			l.founded = !founded.Empty()
-		}
-		links[n] = l
-	}
-}
-
-func serves(links map[int]link) int {
-	numbers := slices.Sorted(maps.Keys(links))
-	at := 0
-	for _, n := range numbers {
-		if links[n].claimed {
-			at = n
-			break
-		}
-	}
-	if at == 0 {
-		return 1
-	}
-	for links[at].stopped {
-		var takers []int
-		for _, n := range numbers {
-			if n > at && links[n].claimed && links[n].identity.TakesOver == links[at].folder {
-				takers = append(takers, n)
-			}
-		}
-		if len(takers) == 0 {
-			for _, n := range numbers {
-				if n > at && links[n].claimed && links[at].handedTo != "" && links[n].folder == links[at].handedTo {
-					takers = append(takers, n)
-				}
-			}
-		}
-		if len(takers) != 1 || !links[takers[0]].founded {
-			return at
-		}
-		at = takers[0]
-	}
-	return at
 }
 
 func render(u config.Config, n int, o objects, m marks, from string) rendered.Config {
@@ -579,16 +539,24 @@ func mode(instances int) string {
 func (c *Controller) run(name string) *Cluster { return c.runs[name] }
 
 func (c *Controller) marks(ctx context.Context, u config.Config, n int, stopped map[cluster.ClusterID]bool) (marks, error) {
-	claim, err := c.store.Claimed(ctx, foundingMark(u, n))
-	if err != nil {
-		return marks{}, fmt.Errorf("read the founding claim of %s: %w", config.ClusterName(u.Name, n), err)
-	}
-	m := marks{claimed: !claim.Empty(), folder: claim.Cluster, identity: claim}
-	if running := c.running(config.ClusterName(u.Name, n)); n == 1 && running != "" && running != claim.Cluster {
-		if m.identity, err = c.store.Identity(ctx, running); err != nil {
-			return marks{}, fmt.Errorf("read the identity of folder %s: %w", running, err)
+	var m marks
+	var err error
+	if n > 1 {
+		if m.identity, err = c.store.Claimed(ctx, foundingMark(u, n)); err != nil {
+			return marks{}, fmt.Errorf("read the founding claim of %s: %w", config.ClusterName(u.Name, n), err)
 		}
-		m.folder = running
+		m.folder, m.claimed = m.identity.Cluster, !m.identity.Empty()
+	} else {
+		if m.folder = c.running(u.Name); m.folder == "" {
+			if m.folder, err = c.store.Folder(ctx); err != nil {
+				return marks{}, fmt.Errorf("read which database %s is: %w", u.Name, err)
+			}
+		}
+		if m.folder != "" {
+			if m.identity, err = c.store.Identity(ctx, m.folder); err != nil {
+				return marks{}, fmt.Errorf("read the identity of folder %s: %w", m.folder, err)
+			}
+		}
 	}
 	m.stopped = m.folder != "" && stopped[m.folder]
 	return m, nil
@@ -1075,11 +1043,12 @@ func (c *Controller) refuse(ctx context.Context, fingerprint string, err error) 
 		why = err.Error()
 	}
 	c.mu.Lock()
-	said := c.refusal
 	c.refusal, c.refused = why, fingerprint
 	c.mu.Unlock()
-	if why != "" && why != said {
-		tell(ctx, c.kube, c.owner, report.Event{Warning: true, Reason: ReasonSpecRefused, Message: refusal(why)}, c.log)
+	if why != "" {
+		c.logOnce("refused", why, func() {
+			tell(ctx, c.kube, c.owner, report.Event{Warning: true, Reason: ReasonSpecRefused, Message: refusal(why)}, c.log)
+		})
 	}
 }
 

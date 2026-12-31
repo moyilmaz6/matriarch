@@ -20,7 +20,7 @@ type Postgres interface {
 }
 
 type Place interface {
-	Live(ctx context.Context, endpoint string, handedTo cluster.ClusterID) (cluster.Identity, error)
+	Chain(ctx context.Context, name string, handed cluster.Stopped) ([]cluster.Identity, error)
 }
 
 type Desired interface {
@@ -60,7 +60,7 @@ type folder struct {
 	identity cluster.Identity
 	live     bool
 	moved    string
-	chains   string
+	unknown  string
 	reading  bool
 }
 
@@ -246,20 +246,28 @@ func (r *Replica) readFolder(ctx context.Context) {
 		return
 	}
 	r.folder.reading = true
-	var handedTo cluster.ClusterID
+	var handed cluster.Stopped
 	if r.known.Cluster != "" && r.known.Cluster == r.folder.id && r.known.Handed() {
-		handedTo = r.known.Follows().Cluster
+		handed = cluster.Stopped{Cluster: r.known.Cluster, HandedTo: r.known.Follows().Cluster}
 	}
 	endpoint := r.wanted.Endpoint
 	go func() {
 		read, cancel := context.WithTimeout(ctx, r.base.Timers.PrimaryLost)
 		defer cancel()
-		found, err := r.places.Live(read, endpoint, handedTo)
+		var found cluster.Identity
+		chain, err := r.places.Chain(read, endpoint, handed)
+		switch {
+		case err != nil:
+		case len(chain) == 0:
+			err = fmt.Errorf("%w: the storage holds no database named %s yet", cluster.ErrNoCurrent, endpoint)
+		default:
+			found = chain[len(chain)-1]
+		}
 		r.body.Deliver(ctx, func() {
 			r.folder.reading = false
-			r.folder.chains = ""
+			r.folder.unknown = ""
 			if errors.Is(err, cluster.ErrNoCurrent) {
-				r.folder.chains = err.Error()
+				r.folder.unknown = err.Error()
 			}
 			said := r.body.Changed("folder", agent.ErrText(err))
 			switch {
@@ -307,7 +315,7 @@ func (r *Replica) statusAnswer() cluster.StatusAnswer {
 			History: r.known.History(), Lineage: r.known.Lineage, Exited: r.exited, ServesReads: r.serves,
 			NeedsReplacing: r.unreadable, Unreadable: r.unreadable,
 		},
-		Refused:         r.folder.chains,
+		Refused:         r.folder.unknown,
 		LiveMajor:       r.folder.identity.Major,
 		Lag:             r.lag,
 		Restart:         r.postgres.Restart,

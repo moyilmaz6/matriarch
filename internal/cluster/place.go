@@ -11,7 +11,7 @@ var (
 	ErrNoCopy      = errors.New("no copy counts in the place")
 	ErrShort       = errors.New("the fill ends short of the source's end")
 	ErrTaken       = errors.New("the place is taken")
-	ErrNoCurrent   = errors.New("no one database is current")
+	ErrNoCurrent   = errors.New("it is not known which database is current")
 )
 
 // Moment is a point in time, in microseconds since the Unix epoch.
@@ -33,6 +33,8 @@ type Identity struct {
 }
 
 func (i Identity) Empty() bool { return i.Cluster == "" }
+
+func (i Identity) Rebuilds() bool { return len(i.Declared) > 0 }
 
 func (i Identity) Clusters(restoresFrom []Source) []ClusterID {
 	ids := []ClusterID{i.Cluster, i.FromCluster}

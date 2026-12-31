@@ -169,12 +169,13 @@ func Decide(k Knowledge) (d Decision, ok bool) {
 		return Decision{}, false
 	case marker.Empty():
 		return claim(k), true
+	case k.Intent.Kind == Restoring && k.Place.Claimed == "":
+		return refuse(fmt.Sprintf("the storage already holds a database named %s, and a restore makes a new one: give it a new name", k.Intent.Endpoint)), true
+	case Done(k.Place):
+		return do(Rebuild{}), true
 	}
 	if err := checkPlace(k); err != nil {
 		return refuse(err.Error()), true
-	}
-	if Done(k.Place) {
-		return do(Rebuild{}), true
 	}
 	return wait(fmt.Sprintf("%s founds the cluster; waiting for the place to be founded", marker.Founder)), true
 }

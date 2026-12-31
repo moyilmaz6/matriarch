@@ -86,6 +86,7 @@ type Place interface {
 	Stop(ctx context.Context, s cluster.Stopped) error
 	Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error)
 	Claimed(ctx context.Context, mark string) (cluster.Identity, error)
+	Chain(ctx context.Context, name string, handed cluster.Stopped) ([]cluster.Identity, error)
 }
 
 type Cable interface {

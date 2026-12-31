@@ -53,7 +53,7 @@ var allowed = map[string][]string{
 	"cmd/matriarch": {
 		"internal/agent", "internal/authority", "internal/cable", "internal/cluster", "config", "endpoint", "internal/rendered", "internal/controller",
 		"internal/disk", "internal/door", "internal/founding", "internal/kube", "internal/member", "internal/peers", "internal/place", "internal/postgres", "internal/replica", "internal/s3",
-		"internal/seal", "internal/single", "internal/standin",
+		"internal/s3/s3test", "internal/seal", "internal/single", "internal/standin",
 	},
 }
 

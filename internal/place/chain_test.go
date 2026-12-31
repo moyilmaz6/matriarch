@@ -74,7 +74,8 @@ func (l ledger) claimRecovery(id, of cluster.ClusterID) {
 
 func (l ledger) recover(id, of cluster.ClusterID) {
 	l.claimRecovery(id, of)
-	l.found(id, of)
+	l.end(of, "")
+	l.found(id, "")
 }
 
 func (l ledger) move(id, from, takesOver cluster.ClusterID) {
@@ -160,12 +161,25 @@ func TestTheCurrentDatabaseIsFoundFromWhatTheStoreHolds(t *testing.T) {
 			l.claim(cluster.Identity{Cluster: "b", FromCluster: "a", Endpoint: "orders-back"})
 			l.found("b", "")
 			l.claim(cluster.Identity{Cluster: "c", FromCluster: "b", TakesOver: "b", Endpoint: "orders-back"})
-			l.found("c", "b")
+			l.end("b", "")
+			l.found("c", "")
 		}, name: "orders-back", want: []cluster.ClusterID{"b", "c"}},
-		"two recoveries were claimed and one was founded": {write: func(l ledger) {
+		"a recovery whose end names it": {write: func(l ledger) {
+			l.dayOne("a")
+			l.claimRecovery("b", "a")
+			l.claimRecovery("c", "a")
+			l.found("c", "a")
+		}, want: []cluster.ClusterID{"a", "c"}},
+		"two recoveries were claimed and one got its first copy": {write: func(l ledger) {
 			l.dayOne("a")
 			l.claimRecovery("b", "a")
 			l.recover("c", "a")
+		}, want: []cluster.ClusterID{"a", "c"}},
+		"two recoveries were claimed and none got its first copy": {write: func(l ledger) {
+			l.dayOne("a")
+			l.claimRecovery("b", "a")
+			l.claimRecovery("c", "a")
+			l.end("a", "")
 		}, err: chain.ErrAmbiguous},
 		"the name was born twice": {write: func(l ledger) {
 			l.dayOne("a")

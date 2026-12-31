@@ -400,7 +400,14 @@ func newPlace(read func() rendered.Config, creds aws.CredentialsProvider, sealed
 	return place.New(place.Config{
 		Places: func() place.Places {
 			now := read()
-			return place.Places{Store: now.Archive.Store, RestoreFrom: now.Archive.RestoreFrom, Mark: rendered.FoundingMark(now)}
+			places := place.Places{Store: now.Archive.Store, RestoreFrom: now.Archive.RestoreFrom, Mark: rendered.FoundingMark(now)}
+			if !now.Change.Built && !now.Replicas() {
+				places.Name = now.EndpointName()
+			}
+			if len(now.Recover.Lost) > 0 && len(now.Archive.RestoreFrom) > 0 {
+				_, places.Recovers, _ = cluster.FolderOf(now.Archive.RestoreFrom[0])
+			}
+			return places
 		},
 		Running:     running,
 		Credentials: creds,
