@@ -414,7 +414,9 @@ func (s *Single) yes(ctx context.Context, act cluster.Act) (cluster.YesAnswer, e
 	if err != nil {
 		return cluster.YesAnswer{}, err
 	}
-	d, answer := safety.AnswerYes(s.knowledge(ctx, log, state), act)
+	k := s.knowledge(ctx, log, state)
+	k.Next = s.stopping.Next(ctx, act.To.Cluster)
+	d, answer := safety.AnswerYes(k, act)
 	within, cancel := s.body.WithinRound(ctx)
 	defer cancel()
 	for _, step := range d.Steps {

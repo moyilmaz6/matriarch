@@ -1017,6 +1017,7 @@ func TestTheSwitchIsTheServingClustersYes(t *testing.T) {
 	act := cluster.Act{ID: "switch-green", Kind: cluster.Switch, Follower: slot, To: cluster.Follows{Cluster: "green", Name: "green"}}
 	live := cluster.Follower{Name: "green", Slot: slot, At: end - 1000, Streaming: true}
 	k.Postgres.Followers = []cluster.Follower{live}
+	k.Next = cluster.Identity{Cluster: "green", FromCluster: k.Log.Cluster, Follows: true}
 	refused := func(name string, k safety.Knowledge, why string) {
 		t.Helper()
 		if d, a := safety.AnswerYes(k, act); a.Yes || a.Why != why || len(d.Steps) > 0 {
@@ -1027,6 +1028,12 @@ func TestTheSwitchIsTheServingClustersYes(t *testing.T) {
 	follower := k
 	follower.Log.Term.Follows = cluster.Follows{Cluster: "old", Name: "old", Term: 3}
 	refused("a cluster that follows", follower, "this cluster follows old itself")
+	unread := k
+	unread.Next = cluster.Identity{}
+	refused("its birth is not read", unread, "the birth of green is being read")
+	gone := k
+	gone.Next = cluster.Identity{Cluster: "green"}
+	refused("its birth comes after another, or it ended", gone, "green was not born to come after this cluster")
 	uncarried := k
 	uncarried.Uncarried = cluster.Uncarried{LargeObjects: 1}
 	refused("a large object", uncarried, "cannot be carried row by row: large objects: 1")

@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -48,7 +49,10 @@ func (f *folder) Identity(_ context.Context, id cluster.ClusterID) (cluster.Iden
 
 func (f *folder) Opened(context.Context, cluster.ClusterID) (bool, error) { return f.opened, f.err }
 
-func (f *folder) Open(context.Context, cluster.Opened) error {
+func (f *folder) Open(_ context.Context, o cluster.Opened) error {
+	if f.err == nil && f.ends[f.births[o.Cluster].FromCluster].HandedTo != o.Cluster {
+		return errors.New("the end names another")
+	}
 	if f.opened = f.err == nil; !f.ending.Empty() {
 		f.ends[f.ending.Cluster] = f.ending
 	}

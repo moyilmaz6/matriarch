@@ -40,6 +40,7 @@ type Stopping struct {
 	stopped cluster.ClusterID
 	held    cluster.ClusterID
 	holds   cluster.Holds
+	next    cluster.Identity
 	closed  safety.Closed
 	since   time.Time
 	said    string
@@ -152,6 +153,27 @@ func (s *Stopping) Holds(ctx context.Context, id cluster.ClusterID, enough func(
 	return false
 }
 
+// Next is the birth of a cluster that asks to be handed over to, once it is read. One that has ended comes after nothing.
+func (s *Stopping) Next(ctx context.Context, id cluster.ClusterID) cluster.Identity {
+	if id == "" || s.next.Cluster == id {
+		return s.next
+	}
+	var birth cluster.Identity
+	s.run(ctx, func(ctx context.Context) (bool, error) {
+		end, err := s.place.Stopped(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		birth, err = s.place.Identity(ctx, id)
+		if !end.Empty() {
+			birth = cluster.Identity{}
+		}
+		birth.Cluster = id
+		return true, err
+	}, func(bool) { s.next = birth }, "read the birth of "+string(id))
+	return cluster.Identity{}
+}
+
 // Stored is how far the store holds the log of this history, asked again while it is short of end.
 func (s *Stopping) Stored(ctx context.Context, id cluster.ClusterID, end cluster.History) cluster.Position {
 	s.Holds(ctx, id, func(h cluster.Holds) bool { return h.Shipped.Term == end.Term && h.Shipped.End >= end.End })
@@ -205,12 +227,6 @@ func (s *Stopping) named(ctx context.Context, id, old cluster.ClusterID, before 
 		if err := s.place.Stop(ctx, before); err != nil && !errors.Is(err, cluster.ErrTaken) {
 			return err
 		}
-		if end, err = s.place.Stopped(ctx, old); err != nil {
-			return err
-		}
-	}
-	if end.HandedTo != id {
-		return fmt.Errorf("the end of %s does not name this cluster", old)
 	}
 	return nil
 }

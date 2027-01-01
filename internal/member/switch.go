@@ -60,6 +60,7 @@ func (a *Member) answerSwitch(ctx context.Context, k safety.Knowledge, act clust
 		}
 		k.Uncarried = uncarried
 	}
+	k.Next = a.stopping.Next(ctx, act.To.Cluster)
 	d, yes := safety.AnswerYes(k, act)
 	if err := a.carryOutSwitch(ctx, d); err != nil {
 		return cluster.YesAnswer{}, err

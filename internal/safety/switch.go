@@ -47,6 +47,10 @@ func approveSwitch(k Knowledge, act cluster.Act, refuse refusal) (Decision, clus
 		return refuse(Decision{}, followsItself(k))
 	case closed && k.Closed.Act != act.ID:
 		return refuse(Decision{}, "the cluster is closed for another switch")
+	case k.Next.Cluster != act.To.Cluster:
+		return refuse(Decision{}, fmt.Sprintf("the birth of %s is being read", name))
+	case k.Next.After() != k.Log.Cluster:
+		return reopen(fmt.Sprintf("%s was not born to come after this cluster", name))
 	case follows && !carried(k.Uncarried):
 		return reopen("cannot be carried row by row: " + uncarriedParts(k.Uncarried))
 	case follows && (!held || !f.Streaming):
