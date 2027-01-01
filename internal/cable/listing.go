@@ -41,6 +41,7 @@ type entry struct {
 	started  cluster.Moment
 	keys     []string
 	manifest string
+	ahead    string
 	packs    []string
 	read     bool
 	finished bool
@@ -172,6 +173,8 @@ func read(objects []s3.Object) listing {
 			e.keys = append(e.keys, o.Key)
 			if file == copyNote {
 				e.note = true
+			} else if file == copyAhead {
+				e.ahead = o.Key
 			} else if h, ok := manifestOf(file); ok {
 				e.finished, e.manifest = true, o.Key
 				e.copy.Term, e.copy.Start, e.copy.End, e.copy.Taken = h.Term, h.Start, h.End, h.Taken
@@ -427,12 +430,22 @@ func (l *listing) manifest(ctx context.Context, client *seal.Store, name string)
 	if i < 0 || !l.copies[i].read {
 		return Manifest{}, fmt.Errorf("the manifest of copy %s is not read", name)
 	}
-	e := l.copies[i]
-	body, err := getAll(ctx, client, e.manifest)
+	return readManifest(ctx, client, l.copies[i].manifest, l.copies[i].copy)
+}
+
+func readManifest(ctx context.Context, client *seal.Store, key string, copy cluster.Copy) (Manifest, error) {
+	body, err := getAll(ctx, client, key)
 	if err != nil {
-		return Manifest{}, failed(fmt.Errorf("read %s: %w", e.manifest, notInPlace(err)))
+		return Manifest{}, failed(fmt.Errorf("read %s: %w", key, notInPlace(err)))
 	}
-	return parseManifest(body, e.copy)
+	return parseManifest(body, copy)
+}
+
+func (l *listing) copiedAhead() *entry {
+	if i := slices.IndexFunc(l.copies, func(e *entry) bool { return e.ahead != "" && !e.filed }); i >= 0 {
+		return l.copies[i]
+	}
+	return nil
 }
 
 func (l *listing) shipFrom(lineage cluster.Lineage, size uint64, shipped cluster.History) cluster.Position {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -81,8 +82,6 @@ func (c *Cable) takeCopy(ctx context.Context, place string, client *seal.Store, 
 }
 
 func (c *Cable) take(ctx context.Context, place string, client *seal.Store, started cluster.Moment) (string, error) {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
 	name := momentName(started)
 	if err := noTablespaces(c.cfg.Data); err != nil {
 		return "", err
@@ -106,9 +105,66 @@ func (c *Cable) take(ctx context.Context, place string, client *seal.Store, star
 			c.pg.EndBackup(context.WithoutCancel(ctx))
 		}
 	}()
-	items, control, err := walkData(c.cfg.Data)
+	files, packs, _, err := c.upload(ctx, client, keys, started, start.Start, reuse)
 	if err != nil {
 		return "", err
+	}
+	ended = true
+	end, err := c.pg.EndBackup(ctx)
+	if err != nil {
+		return "", err
+	}
+	m := Manifest{
+		System: start.System, Term: end.Term, Start: start.Start, End: end.End, Taken: moment(time.Now()),
+		Label: end.Label, Files: files, Packs: packs,
+	}
+	body, err := m.Encode()
+	if err != nil {
+		return "", err
+	}
+	key := manifestKey(name, m.Term, m.Start, m.End, m.Taken)
+	return key, putOnce(ctx, client, key, body, true)
+}
+
+// CopyAhead stores the blocks of a disk that is at rest, so that the first copy its database takes stores only what changed since. It is no copy itself.
+func (c *Cable) CopyAhead(ctx context.Context) error {
+	place, err := c.place(ctx, "")
+	if err != nil {
+		return err
+	}
+	client, err := c.client(place)
+	if err != nil {
+		return err
+	}
+	l, err := c.list(ctx, place)
+	if err != nil || l.copiedAhead() != nil {
+		return err
+	}
+	client, keys, done, err := c.sealer(client)
+	if err != nil {
+		return err
+	}
+	defer done()
+	started := moment(time.Now())
+	files, packs, stored, err := c.upload(ctx, client, keys, started, math.MaxUint64, base{})
+	if err != nil {
+		return err
+	}
+	c.ahead.Store(&stored)
+	body, err := Manifest{Files: files, Packs: packs}.Encode()
+	if err != nil {
+		return err
+	}
+	return putOnce(ctx, client, copyDir(momentName(started))+copyAhead, body, true)
+}
+
+func (c *Cable) upload(ctx context.Context, client *seal.Store, keys seal.Keys, started cluster.Moment, start cluster.Position, reuse base) ([]File, []string, base, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	name := momentName(started)
+	items, control, err := walkData(c.cfg.Data)
+	if err != nil {
+		return nil, nil, base{}, err
 	}
 	packs := newPacker(ctx, cancel, client, keys, started)
 	defer func() {
@@ -117,24 +173,24 @@ func (c *Cable) take(ctx context.Context, place string, client *seal.Store, star
 	}()
 	reads := make([]scanned, len(items)+1)
 	err = parallel(ctx, runtime.GOMAXPROCS(0), len(items), func(ctx context.Context, i int) error {
-		r, err := c.scan(ctx, items[i], name, start.Start, reuse, packs)
+		r, err := c.scan(ctx, items[i], name, start, reuse, packs)
 		reads[i] = r
 		return err
 	})
 	if err != nil {
-		return "", err
+		return nil, nil, base{}, err
 	}
-	if reads[len(items)], err = c.scan(ctx, control, name, start.Start, reuse, packs); err != nil {
-		return "", err
+	if reads[len(items)], err = c.scan(ctx, control, name, start, reuse, packs); err != nil {
+		return nil, nil, base{}, err
 	}
 	if reads[len(items)].vanished {
-		return "", errors.New("the control file vanished")
+		return nil, nil, base{}, errors.New("the control file vanished")
 	}
 	if err := packs.flush(); err != nil {
-		return "", err
+		return nil, nil, base{}, err
 	}
 	reads = slices.DeleteFunc(reads, func(r scanned) bool { return r.vanished })
-	named := map[string]bool{}
+	named, stored := map[string]bool{}, base{blocks: map[[32]byte]Location{}, lists: map[[32]byte]Location{}}
 	files := make([]File, len(reads))
 	lists := make([]ref, len(reads))
 	for i, r := range reads {
@@ -145,6 +201,7 @@ func (c *Cable) take(ctx context.Context, place string, client *seal.Store, star
 		entries := make([]listEntry, len(r.refs))
 		for j, b := range r.refs {
 			entries[j] = listEntry{Hash: r.hashes[j], At: packs.location(b)}
+			stored.blocks[entries[j].Hash] = entries[j].At
 			if b.pack < 0 {
 				named[b.at.Pack.Name()] = true
 			}
@@ -159,31 +216,18 @@ func (c *Cable) take(ctx context.Context, place string, client *seal.Store, star
 		}
 	}
 	if err := packs.flush(); err != nil {
-		return "", err
+		return nil, nil, base{}, err
 	}
 	for i, r := range reads {
 		if !r.mode.IsDir() {
 			files[i].At = packs.location(lists[i])
+			stored.lists[files[i].List] = files[i].At
 		}
 	}
 	for _, pack := range packs.sealed {
 		named[pack.Name()] = true
 	}
-	ended = true
-	end, err := c.pg.EndBackup(ctx)
-	if err != nil {
-		return "", err
-	}
-	m := Manifest{
-		System: start.System, Term: end.Term, Start: start.Start, End: end.End, Taken: moment(time.Now()),
-		Label: end.Label, Files: files, Packs: slices.Sorted(maps.Keys(named)),
-	}
-	body, err := m.Encode()
-	if err != nil {
-		return "", err
-	}
-	key := manifestKey(name, m.Term, m.Start, m.End, m.Taken)
-	return key, putOnce(ctx, client, key, body, true)
+	return files, slices.Sorted(maps.Keys(named)), stored, nil
 }
 
 func (c *Cable) base(ctx context.Context, place string, client *seal.Store, sealing seal.KeyID) (base, error) {
@@ -191,15 +235,21 @@ func (c *Cable) base(ctx context.Context, place string, client *seal.Store, seal
 	if err != nil {
 		return base{}, err
 	}
-	counting := l.counting()
-	if len(counting) == 0 {
-		return base{}, nil
+	var newest cluster.Copy
+	var m Manifest
+	if counting := l.counting(); len(counting) > 0 {
+		newest = slices.MaxFunc(counting, func(x, y cluster.Copy) int {
+			return cmp.Or(cmp.Compare(x.Taken, y.Taken), cmp.Compare(x.Name, y.Name))
+		})
+		m, err = l.manifest(ctx, client, newest.Name)
+	} else if e := l.copiedAhead(); e != nil {
+		if stored := c.ahead.Swap(nil); stored != nil {
+			return *stored, nil
+		}
+		newest = e.copy
+		m, err = readManifest(ctx, client, e.ahead, e.copy)
 	}
-	newest := slices.MaxFunc(counting, func(x, y cluster.Copy) int {
-		return cmp.Or(cmp.Compare(x.Taken, y.Taken), cmp.Compare(x.Name, y.Name))
-	})
-	m, err := l.manifest(ctx, client, newest.Name)
-	if err != nil {
+	if err != nil || len(m.Files) == 0 {
 		return base{}, err
 	}
 	b := base{blocks: map[[32]byte]Location{}, lists: map[[32]byte]Location{}}

@@ -17,8 +17,10 @@ func (c *Cable) WriteAtOnce(ctx context.Context, flushed func() cluster.Confirme
 		case <-ctx.Done():
 			return nil
 		case <-tend:
-			c.write(ctx, flushed(), &w)
-			c.relistAtOnce(ctx, &w)
+			c.tend(ctx, flushed(), &w)
+			tend = time.After(shipEvery)
+		case <-c.now:
+			c.tend(ctx, flushed(), &w)
 			tend = time.After(shipEvery)
 		case <-arrived:
 			c.shipAtOnce(ctx, flushed(), &w)
@@ -28,6 +30,11 @@ func (c *Cable) WriteAtOnce(ctx context.Context, flushed func() cluster.Confirme
 			held(cluster.History{Term: r.term, End: r.cut})
 		}
 	}
+}
+
+func (c *Cable) tend(ctx context.Context, fact cluster.Confirmed, w *writer) {
+	c.write(ctx, fact, w)
+	c.relistAtOnce(ctx, w)
 }
 
 func (c *Cable) shipAtOnce(ctx context.Context, fact cluster.Confirmed, w *writer) {

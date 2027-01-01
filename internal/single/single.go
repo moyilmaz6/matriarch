@@ -98,6 +98,7 @@ type foundingState struct {
 	made    bool
 	unfit   string
 	ahead   bool
+	copied  bool
 	broken  string
 }
 
@@ -138,6 +139,9 @@ func (s *Single) Flushed() cluster.Confirmed {
 }
 
 func (s *Single) Round(ctx context.Context) error {
+	if s.stopping.Waits() || !s.place.takesOver.Empty() {
+		s.body.Hurry()
+	}
 	err := s.round(ctx)
 	s.body.Hold(s.founding.on)
 	return err
@@ -288,6 +292,9 @@ func (s *Single) run(ctx context.Context, log cluster.Log, state cluster.Postgre
 		s.stopping.Reopen(safety.NotAskedAgain)
 		k = s.knowledge(ctx, log, state)
 	}
+	if !safety.Open(k) || !s.stopping.Opened(log.Cluster) {
+		s.body.Hurry()
+	}
 	switch {
 	case log.Handed():
 		s.stopping.Forget()
@@ -308,6 +315,7 @@ func (s *Single) run(ctx context.Context, log cluster.Log, state cluster.Postgre
 		return nil
 	}
 	s.open = true
+	s.place.takesOver = cluster.Stopped{}
 	s.body.SetAccess(true)
 	s.serves = true
 	s.body.SetWrite(s.base.Address, s.clock.Now())

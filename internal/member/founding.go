@@ -77,7 +77,7 @@ func (a *Member) foundingKnowledge(k safety.Knowledge, h safety.Hearsay) foundin
 	return founding.Knowledge{
 		Self: a.base.Self, Members: a.wanted.Members, Intent: a.wanted.Founding,
 		Log: k.Log, Postgres: k.Postgres, Place: a.place.state, Sources: sources, Peers: h.Peers, Made: a.founding.made, Short: a.founding.short,
-		Followed: a.servingFollow(), Older: a.founding.made && a.pg.Older(), Unfit: a.founding.unfit, Ahead: a.founding.ahead, Uncarried: a.founding.uncarried, TakesOver: a.place.takesOver,
+		Followed: a.servingFollow(), Older: a.founding.made && a.pg.Older(), Unfit: a.founding.unfit, Ahead: a.founding.ahead, Copied: a.founding.copied, Uncarried: a.founding.uncarried, TakesOver: a.place.takesOver,
 	}
 }
 
@@ -139,9 +139,11 @@ func (a *Member) found(ctx context.Context, d founding.Decision) {
 				break
 			}
 		}
+		copied := err == nil && slices.Contains(d.Steps, founding.Step(founding.CopyAhead{}))
 		made := err == nil && slices.ContainsFunc(d.Steps, makesDisk)
 		return func() {
 			a.founding.short, a.founding.unfit, a.founding.ahead, a.founding.uncarried = short, unfit, ahead, uncarried
+			a.founding.copied = a.founding.copied || copied
 			if made && asked == a.place.asked {
 				a.founding.made = true
 			}
@@ -169,6 +171,8 @@ func (a *Member) foundStep(ctx context.Context, s founding.Step) error {
 		return a.pg.StartPrivately(ctx)
 	case founding.StartForMembers:
 		return a.pg.StartForMembers(ctx)
+	case founding.CopyAhead:
+		return a.cable.CopyAhead(ctx)
 	case founding.Hold:
 		return a.pg.Stop(ctx)
 	case founding.Subscribe:
@@ -224,7 +228,7 @@ func (a *Member) reaches(ctx context.Context, source cluster.Source, point clust
 }
 
 func (a *Member) ahead(ctx context.Context, s founding.Ahead, built, follows bool) (unfit, uncarried string, err error) {
-	if !built {
+	if !built || !follows {
 		if !s.Filled {
 			if _, err := a.cable.Fill(ctx, cluster.Fill{Place: s.Source.Place}); err != nil {
 				return "", "", err

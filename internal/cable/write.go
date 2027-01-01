@@ -104,9 +104,18 @@ func (c *Cable) Write(ctx context.Context, confirmed func() cluster.Confirmed) e
 		case <-ctx.Done():
 			return nil
 		case <-next:
-			c.write(ctx, confirmed(), &w)
-			next = time.After(shipEvery)
+		case <-c.now:
 		}
+		c.write(ctx, confirmed(), &w)
+		next = time.After(shipEvery)
+	}
+}
+
+// Ship ships what is confirmed now rather than at the next interval.
+func (c *Cable) Ship() {
+	select {
+	case c.now <- struct{}{}:
+	default:
 	}
 }
 

@@ -105,6 +105,8 @@ func buildFounder(k Knowledge, from cluster.Source) Decision {
 	switch {
 	case k.Unfit != "":
 		return refuse(k.Unfit)
+	case k.Intent.Kind == Moving && !written && !k.Made && k.TakesOver.Empty() && !k.Copied:
+		return do(CopyAhead{}, Ahead{Source: from, Filled: true}, Hold{})
 	case !written && !k.Made:
 		return catchUp(k, from)
 	case firstCopied(k, from):

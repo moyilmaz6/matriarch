@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -95,12 +96,15 @@ type Cable struct {
 	inFlight  inFlight
 	stopped   stopped
 	supersede supersession
+	now       chan struct{}
+	ahead     atomic.Pointer[base]
 }
 
 func New(cfg Config, pg Postgres, log *slog.Logger) *Cable {
 	return &Cable{
 		cfg: cfg, pg: pg, log: log.With("component", "cable"),
 		manifests: manifests{read: map[string]named{}}, sealers: sealers{read: map[string]seal.KeyID{}},
+		now:      make(chan struct{}, 1),
 		inFlight: inFlight{writes: map[seal.KeyID]int{}},
 	}
 }

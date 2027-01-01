@@ -90,6 +90,10 @@ func (cable) Unopened() string { return "" }
 
 func (cable) Superseded() bool { return false }
 
+func (cable) Ship() {}
+
+func (cable) CopyAhead(context.Context) error { return nil }
+
 func (cable) Freshness(context.Context, cluster.Position) (cluster.Freshness, error) {
 	return cluster.Freshness{}, cluster.ErrUnreachable
 }

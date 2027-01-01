@@ -25,6 +25,9 @@ var (
 const promoteWithin = time.Minute
 
 func (a *Member) Round(ctx context.Context) error {
+	if a.stopping.Waits() || !a.place.takesOver.Empty() {
+		a.body.Hurry()
+	}
 	err := a.round(ctx)
 	a.body.Hold(a.founding.on)
 	return err
@@ -96,8 +99,17 @@ func (a *Member) round(ctx context.Context) error {
 		a.found(ctx, d)
 		return nil
 	}
+	if a.founding.on && (!h.PrimaryHeard || a.primary.from == a.base.Self) {
+		a.primary = primaryHeard{}
+		if k.Log.Term.Primary != a.base.Self {
+			a.holdBack(a.base.Timers.Round)
+		}
+	}
 	a.founding.on = false
 	a.founding.waits = ""
+	if h.PrimaryHeard {
+		a.place.takesOver = cluster.Stopped{}
+	}
 	a.refuse("")
 	a.decideOpen(ctx, k)
 	a.follow(ctx, k)
@@ -204,7 +216,7 @@ func (a *Member) want(w Wanted) {
 	was := a.wanted
 	if w.Store != was.Store || w.Founding.Kind != was.Founding.Kind || w.Founding.Until != was.Founding.Until || !slices.Equal(w.Founding.Declared, was.Founding.Declared) {
 		a.place = place{reading: a.place.reading, asked: a.place.asked + 1}
-		a.founding.made = false
+		a.founding.made, a.founding.copied = false, false
 	}
 	a.wanted = w
 }

@@ -41,6 +41,8 @@ type Cable interface {
 	Sealing() (first string, with []string, err error)
 	Unopened() string
 	Superseded() bool
+	Ship()
+	CopyAhead(ctx context.Context) error
 	Freshness(ctx context.Context, replayed cluster.Position) (cluster.Freshness, error)
 }
 
@@ -83,6 +85,9 @@ type Agent struct {
 	done chan func()
 	busy bool
 	held bool
+
+	hurry   bool
+	hurried time.Time
 
 	said   said
 	shared shared
@@ -166,9 +171,30 @@ func (a *Agent) Run(ctx context.Context, role Role) error {
 			if a.said.changed("round", ErrText(err)) && err != nil {
 				a.log.Warn("round failed", "err", err)
 			}
-			next = a.clock.After(a.cfg.Timers.Round)
+			next = a.clock.After(a.pause())
 		}
 	}
+}
+
+// Hurry starts the next round almost at once and ships the log now, because the application waits for what comes next. It lasts no longer than a switch may take to begin and to end.
+func (a *Agent) Hurry() {
+	a.hurry = true
+	a.cable.Ship()
+}
+
+func (a *Agent) pause() time.Duration {
+	now := a.clock.Now()
+	if !a.hurry {
+		a.hurried = time.Time{}
+	} else if a.hurried.IsZero() {
+		a.hurried = now
+	}
+	hurries := a.hurry && now.Sub(a.hurried) < 4*a.cfg.Timers.PrimaryLost
+	a.hurry = false
+	if hurries {
+		return a.cfg.Timers.Round / 10
+	}
+	return a.cfg.Timers.Round
 }
 
 const stopWithin = 25 * time.Second

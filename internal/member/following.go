@@ -144,6 +144,10 @@ func (a *Member) follow(ctx context.Context, k safety.Knowledge) {
 		a.log.Error("the following is broken", "why", broken)
 	}
 	a.broken = broken
+	old, heard := a.servingPrimary()
+	if k.Log.Serves() && !a.open || k.Log.Handed() && !a.stopping.Ended(k.Log.Cluster) || !k.Log.Serves() && heard && !old.Serves {
+		a.body.Hurry()
+	}
 	switch {
 	case k.Log.Handed() && !safety.SwitchConfirmed(k):
 	case k.Log.Handed():

@@ -17,7 +17,7 @@ func (s *Single) want(w Wanted) {
 	was := s.wanted
 	if w.Store != was.Store || w.Founding.Kind != was.Founding.Kind || w.Founding.Until != was.Founding.Until {
 		s.place = place{reading: s.place.reading, asked: s.place.asked + 1}
-		s.founding.made = false
+		s.founding.made, s.founding.copied = false, false
 	}
 	s.wanted = w
 }
@@ -74,7 +74,7 @@ func (s *Single) foundingKnowledge(log cluster.Log, state cluster.PostgresState)
 	return founding.Knowledge{
 		Self: s.base.Self, Members: 1, Intent: s.wanted.Founding, Log: log, Postgres: state,
 		Place: s.place.state, Sources: s.place.sources, Made: s.founding.made, Short: s.founding.short,
-		Older: s.founding.made && s.pg.Older(), Unfit: s.founding.unfit, Ahead: s.founding.ahead, TakesOver: s.place.takesOver,
+		Older: s.founding.made && s.pg.Older(), Unfit: s.founding.unfit, Ahead: s.founding.ahead, Copied: s.founding.copied, TakesOver: s.place.takesOver,
 	}
 }
 
@@ -128,9 +128,11 @@ func (s *Single) found(ctx context.Context, d founding.Decision) {
 				break
 			}
 		}
+		copied := err == nil && slices.Contains(d.Steps, founding.Step(founding.CopyAhead{}))
 		made := err == nil && slices.ContainsFunc(d.Steps, makesDisk)
 		return func() {
 			s.founding.short, s.founding.unfit, s.founding.ahead = short, unfit, ahead
+			s.founding.copied = s.founding.copied || copied
 			if made && asked == s.place.asked {
 				s.founding.made = true
 			}
@@ -155,6 +157,8 @@ func (s *Single) foundStep(ctx context.Context, step founding.Step) error {
 		return s.pg.Create(ctx)
 	case founding.StartPrivately:
 		return s.pg.StartPrivately(ctx)
+	case founding.CopyAhead:
+		return s.cable.CopyAhead(ctx)
 	case founding.Hold:
 		return s.pg.Stop(ctx)
 	case founding.Access:

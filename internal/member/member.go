@@ -151,6 +151,7 @@ type foundingState struct {
 	made      bool
 	unfit     string
 	ahead     bool
+	copied    bool
 	uncarried string
 }
 

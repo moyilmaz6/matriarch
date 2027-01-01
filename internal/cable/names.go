@@ -22,6 +22,7 @@ const (
 	uncompressed = ".raw"
 	copyManifest = "manifest-"
 	copyNote     = "note"
+	copyAhead    = "ahead" + compressed
 	segmentName  = 24
 	momentLayout = "20060102T150405.000000Z"
 )

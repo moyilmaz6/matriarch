@@ -33,6 +33,7 @@ type Stopping struct {
 
 	on      bool
 	asking  bool
+	waits   bool
 	read    cluster.ClusterID
 	readAt  time.Time
 	opened  cluster.ClusterID
@@ -52,7 +53,7 @@ func NewStopping(body *Agent, place StopPlace, log StopLog, wait, limit time.Dur
 
 // Closed is how the cluster is closed for a switch.
 func (s *Stopping) Closed() safety.Closed {
-	s.closed.Waited = s.body.Clock().Now().Sub(s.since) >= s.limit
+	s.closed.Waited = s.closed.Act != "" && s.body.Clock().Now().Sub(s.since) >= s.limit
 	if s.closed.Cancelled && s.closed.Waited {
 		s.Forget()
 	}
@@ -253,10 +254,14 @@ func (s *Stopping) Take(ctx context.Context, from Peers, old cluster.ClusterID, 
 	go func() {
 		ask, cancel := s.body.WithinRound(ctx)
 		defer cancel()
-		answers := from.Ask(ask, from.Resolve(ask), cluster.YesRequest{Act: SwitchTo(to, "")})
+		at := from.Resolve(ask)
+		answers := append(from.Ask(ask, at, cluster.YesRequest{Act: SwitchTo(to, "")}), from.Ask(ask, at, cluster.StatusRequest{})...)
 		s.body.Deliver(ctx, func() {
-			s.asking = false
+			s.asking, s.waits = false, false
 			for _, a := range answers {
+				if old, ok := a.(cluster.StatusAnswer); ok && old.Status.Role == cluster.Primary && !old.Serves {
+					s.waits = true
+				}
 				if yes, ok := a.(cluster.YesAnswer); ok && yes.Yes && yes.Switch.To == to.Cluster && !yes.Switch.Ended.Empty() {
 					s.run(ctx, func(ctx context.Context) (bool, error) { return true, s.place.Stop(ctx, yes.Switch.Ended) }, func(bool) {}, "end the cluster it takes over")
 				}
@@ -264,6 +269,9 @@ func (s *Stopping) Take(ctx context.Context, from Peers, old cluster.ClusterID, 
 		})
 	}()
 }
+
+// Waits is whether the cluster that is asked to hand over has closed for it.
+func (s *Stopping) Waits() bool { return s.waits }
 
 func SwitchTo(to cluster.Follows, slot string) cluster.Act {
 	return cluster.Act{ID: "switch-" + to.Name, Kind: cluster.Switch, Follower: slot, To: to}

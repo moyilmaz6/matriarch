@@ -51,6 +51,7 @@ type Knowledge struct {
 	Older     bool
 	Unfit     string
 	Ahead     bool
+	Copied    bool
 	Uncarried string
 	TakesOver cluster.Stopped
 }
@@ -111,6 +112,9 @@ type Ahead struct {
 	Filled bool
 }
 
+// CopyAhead stores what the disk holds, so that the first copy of the new database has little left to store once the old one has closed.
+type CopyAhead struct{}
+
 type Hold struct{}
 
 type CatchUp struct {
@@ -167,6 +171,7 @@ func (Create) step()          {}
 func (Fill) step()            {}
 func (Promote) step()         {}
 func (Ahead) step()           {}
+func (CopyAhead) step()       {}
 func (Hold) step()            {}
 func (CatchUp) step()         {}
 func (FollowFounder) step()   {}
