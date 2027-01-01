@@ -33,7 +33,6 @@ type Standin struct {
 
 	mu       sync.Mutex
 	held     cluster.History
-	frozen   bool
 	received cluster.Position
 	moved    chan struct{}
 	arrived  chan struct{}
@@ -49,24 +48,11 @@ func New(cfg Config, log *slog.Logger) *Standin {
 func (s *Standin) Hold(h cluster.History) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.frozen || h.Term == s.held.Term && h.End <= s.held.End {
+	if h.Term == s.held.Term && h.End <= s.held.End {
 		return
 	}
 	s.held = h
 	signal(s.moved)
-}
-
-func (s *Standin) Freeze() cluster.History {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.frozen = true
-	return s.held
-}
-
-func (s *Standin) Thaw() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.frozen = false
 }
 
 func (s *Standin) holds(timeline uint32) cluster.Position {

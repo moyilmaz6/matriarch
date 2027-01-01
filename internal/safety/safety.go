@@ -19,6 +19,7 @@ type Knowledge struct {
 	Unreadable   bool
 	Kept         cluster.Log
 	Closed       Closed
+	Stored       cluster.Position
 	Uncarried    cluster.Uncarried
 }
 

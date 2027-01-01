@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/moyilmaz6/matriarch/internal/agent"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/safety"
@@ -96,10 +97,10 @@ func (a *Member) hearSwitchYes(answer cluster.YesAnswer, primary cluster.MemberI
 		a.switching.yes, a.switching.yesAt = answer.Switch, a.clock.Now()
 	case answer.Yes || answer.From != primary:
 	case strings.HasPrefix(answer.Why, "cannot be carried row by row"):
-		a.saySwitch(answer.Why)
+		a.stopping.Say(answer.Why)
 		a.refuseSwitch("the switch is refused: " + answer.Why)
 	default:
-		a.saySwitch(answer.Why)
+		a.stopping.Say(answer.Why)
 		a.refuseSwitch("")
 	}
 }
@@ -140,14 +141,13 @@ func (a *Member) follow(ctx context.Context, k safety.Knowledge) {
 	}
 	broken := safety.Broken(k, a.servingStatuses())
 	if a.body.Changed("following broken", broken) && broken != "" {
-		a.log.Error("the following is broken and needs a human", "why", broken)
+		a.log.Error("the following is broken", "why", broken)
 	}
 	a.broken = broken
 	switch {
+	case k.Log.Handed() && !safety.SwitchConfirmed(k):
 	case k.Log.Handed():
-		a.stopping.Here(ctx, k.Log.Cluster, cluster.History{Term: k.Log.History().Term, End: max(k.Log.SwitchAt(), k.Log.TermAt)}, k.Log.Follows().Cluster, "the switch")
-	case a.wanted.Stop:
-		a.stopHere(ctx, k)
+		a.stopping.End(ctx, k.Log)
 	case a.serving != nil && !k.Log.Serves():
 		a.askServing(ctx, append([]cluster.Message{cluster.StatusRequest{}}, a.takeSwitch(ctx, k, broken)...)...)
 	}
@@ -156,12 +156,12 @@ func (a *Member) follow(ctx context.Context, k safety.Knowledge) {
 func (a *Member) takeSwitch(ctx context.Context, k safety.Knowledge, broken string) []cluster.Message {
 	var asks []cluster.Message
 	s, heard := a.servingPrimary()
-	if !a.stopping.Copied(ctx, k.Log.Cluster) {
+	if !a.stopping.Holds(ctx, k.Log.Cluster, func(h cluster.Holds) bool { return !h.Newest.Empty() }) {
 		return nil
 	}
 	if broken == "" || heard && s.Follows.Cluster == k.Log.Cluster && s.Number > k.Log.Number() {
 		to := cluster.Follows{Cluster: k.Log.Cluster, Name: a.wanted.Name}
-		asks = append(asks, cluster.YesRequest{Act: cluster.Act{ID: "switch-" + a.wanted.Name, Kind: cluster.Switch, Follower: k.Postgres.Subscription, To: to}})
+		asks = append(asks, cluster.YesRequest{Act: agent.SwitchTo(to, k.Postgres.Subscription)})
 	}
 	if a.clock.Now().Sub(a.switching.yesAt) < a.base.Timers.PrimaryLost {
 		if _, err := a.openOn(ctx, k, cluster.OpenRequest{Yes: a.switching.yes}); err != nil {
@@ -169,14 +169,6 @@ func (a *Member) takeSwitch(ctx context.Context, k safety.Knowledge, broken stri
 		}
 	}
 	return asks
-}
-
-func (a *Member) stopHere(ctx context.Context, k safety.Knowledge) {
-	at, closed := a.stopping.Close(ctx, a.pg.Close)
-	if !closed {
-		return
-	}
-	a.stopping.Here(ctx, k.Log.Cluster, cluster.History{Term: k.Log.History().Term, End: at}, "", "its last write")
 }
 
 func (a *Member) askedToBeFollowed(slot string) {

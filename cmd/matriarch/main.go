@@ -258,7 +258,7 @@ func runAgent(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 	if one {
 		stand := standin.New(standin.Config{Socket: *data, Fact: body.Confirmed}, log)
-		s = single.New(body, single.Config{PlaceWait: timers.PlaceWait, Desired: singleFile(*configPath)}, pg, places, stand)
+		s = single.New(body, single.Config{PlaceWait: timers.PlaceWait, SwitchWait: timers.SwitchWait, Desired: singleFile(*configPath)}, pg, places, followed, stand)
 		shipping, stopShipping := context.WithCancel(context.WithoutCancel(ctx))
 		err = together(ctx, network.Serve, func(ctx context.Context) error { defer stopShipping(); return body.Run(ctx, s) },
 			func(context.Context) error { return stand.Run(shipping) },
@@ -541,11 +541,11 @@ func intent(cfg rendered.Config) founding.Intent {
 			declared[i] = founding.Declaration{Member: cluster.MemberID(lost), By: cfg.Recover.By}
 		}
 		return founding.Intent{Kind: founding.Recovering, Name: cfg.Name, Declared: declared, Store: cfg.Archive.Store, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
-	case cfg.New && cfg.Change.Follows != "":
-		return founding.Intent{Kind: founding.Following, Name: cfg.Name, Named: cfg.Change.Follows, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
 	case cfg.New && cfg.Change.TakesOver != "" && len(cfg.Archive.RestoreFrom) > 0:
 		_, takesOver, _ := cluster.FolderOf(cfg.Change.TakesOver)
 		return founding.Intent{Kind: founding.Moving, Name: cfg.Name, TakesOver: takesOver, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
+	case cfg.New && cfg.Change.Follows != "":
+		return founding.Intent{Kind: founding.Following, Name: cfg.Name, Named: cfg.Change.Follows, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
 	case cfg.New && len(cfg.Archive.RestoreFrom) > 0:
 		return founding.Intent{Kind: founding.Restoring, Name: cfg.Name, Until: moment(cfg.Archive.RestoreUntil), Endpoint: endpoint}
 	case cfg.New:
@@ -578,7 +578,7 @@ func (d desiredFile) Wanted(ctx context.Context) (member.Wanted, error) {
 	cfg, err := load(d.path)
 	return member.Wanted{
 		Members: cfg.Instances, Founding: intent(cfg), Store: cfg.Archive.Store, Name: cfg.Name, Endpoint: cfg.EndpointName(),
-		Named: cfg.Change.Follows, MaxLag: cfg.Reads.MaxLag.Duration, Stop: cfg.Change.Stop,
+		Named: cfg.Change.Follows, MaxLag: cfg.Reads.MaxLag.Duration,
 	}, err
 }
 
@@ -586,7 +586,7 @@ type singleFile string
 
 func (f singleFile) Wanted(ctx context.Context) (single.Wanted, error) {
 	cfg, err := load(string(f))
-	return single.Wanted{Founding: intent(cfg), Store: cfg.Archive.Store, Stop: cfg.Change.Stop}, err
+	return single.Wanted{Founding: intent(cfg), Store: cfg.Archive.Store}, err
 }
 
 type replicaFile string

@@ -32,54 +32,6 @@ func (r rounds) Round(ctx context.Context) error {
 }
 func (rounds) LastWord(context.Context) {}
 
-func TestACloseThatWasCalledOffNeverCounts(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	body := agent.New(agent.Config{Timers: agent.Timers{Round: time.Millisecond}}, log, agent.SystemClock{}, postgres{}, peers{}, nil)
-	stopping := agent.NewStopping(body, nil, nil, time.Second)
-
-	began, ended := make(chan struct{}), make(chan struct{})
-	hangs := func(ctx context.Context) (cluster.Position, error) {
-		close(began)
-		<-ctx.Done()
-		defer close(ended)
-		return 100, nil
-	}
-	closes := func(context.Context) (cluster.Position, error) { return 200, nil }
-
-	var at cluster.Position
-	calledOff := false
-	if err := body.Run(ctx, rounds{round: func(ctx context.Context) {
-		if !calledOff {
-			if _, closed := stopping.Close(ctx, hangs); closed {
-				t.Error("closed while the close hangs")
-			}
-			select {
-			case <-began:
-				stopping.CallOff()
-				calledOff = true
-			default:
-			}
-			return
-		}
-		select {
-		case <-ended:
-		default:
-			return
-		}
-		var closed bool
-		if at, closed = stopping.Close(ctx, closes); closed {
-			cancel()
-		}
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	if at != 200 {
-		t.Fatalf("the later stop ended at %d, want 200", at)
-	}
-}
-
 type folder struct {
 	agent.StopPlace
 	births map[cluster.ClusterID]cluster.Identity
@@ -104,6 +56,14 @@ func (f *folder) Stopped(_ context.Context, id cluster.ClusterID) (cluster.Stopp
 	return f.ends[id], f.err
 }
 
+func (f *folder) Stop(_ context.Context, s cluster.Stopped) error {
+	if _, taken := f.ends[s.Cluster]; taken {
+		return cluster.ErrTaken
+	}
+	f.ends = map[cluster.ClusterID]cluster.Stopped{s.Cluster: s}
+	return f.err
+}
+
 func (f *folder) Holds(context.Context, cluster.ClusterID) (cluster.Holds, error) {
 	return f.holds, f.err
 }
@@ -116,7 +76,7 @@ func seconds(t *testing.T, f *folder, round func(ctx context.Context, second int
 		defer cancel()
 		body := agent.New(agent.Config{Timers: agent.Timers{Round: time.Second, PrimaryLost: 4 * time.Second}},
 			slog.New(slog.NewTextHandler(io.Discard, nil)), agent.SystemClock{}, postgres{}, peers{}, nil)
-		stopping := agent.NewStopping(body, f, nil, time.Second)
+		stopping := agent.NewStopping(body, f, nil, time.Second, time.Second)
 		second := 0
 		if err := body.Run(ctx, rounds{round: func(ctx context.Context) {
 			round(ctx, second, stopping)
@@ -163,7 +123,7 @@ func TestANewDatabaseOpensOnlyOnceTheStoreHoldsItsStart(t *testing.T) {
 		holds cluster.Holds
 		want  bool
 	}{
-		"the old one has no end":           {nil, copied, false},
+		"it writes the end itself":         {nil, copied, true},
 		"the old one ended for another":    {map[cluster.ClusterID]cluster.Stopped{"a": {Cluster: "a", HandedTo: "c"}}, copied, false},
 		"the store holds no full copy":     {named, cluster.Holds{Shipped: start}, false},
 		"the store is short of its start":  {named, cluster.Holds{Newest: copied.Newest, Shipped: cluster.History{Term: 3, End: 199}}, false},
@@ -174,10 +134,13 @@ func TestANewDatabaseOpensOnlyOnceTheStoreHoldsItsStart(t *testing.T) {
 			opened := false
 			seconds(t, f, func(ctx context.Context, _ int, s *agent.Stopping) {
 				if _, known := s.Stopped(ctx, "b"); known && !s.Opened("b") {
-					s.Open(ctx, "b", start)
+					s.Open(ctx, "b", start, cluster.Stopped{})
 				}
 				opened = s.Opened("b")
 			})
+			if tc.want && f.ends["a"].HandedTo != "b" {
+				t.Fatalf("it opened beside an old one whose end says %+v", f.ends["a"])
+			}
 			if opened != tc.want || f.opened != tc.want {
 				t.Fatalf("opened %v and the store says %v, want %v", opened, f.opened, tc.want)
 			}

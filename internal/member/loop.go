@@ -87,8 +87,12 @@ func (a *Member) round(ctx context.Context) error {
 		a.body.Confirm(d.Confirmed)
 		a.founding.on = true
 		a.newPrimaryRun()
-		a.founding.waits = waitsFor(d.Steps)
-		a.refuse(whyRefused(d.Steps))
+		a.founding.waits = d.Waits()
+		why, forGood := d.Refused()
+		if a.refuse(why); !forGood {
+			why = ""
+		}
+		a.broken = why
 		a.found(ctx, d)
 		return nil
 	}
@@ -138,20 +142,20 @@ func (a *Member) announce(ctx context.Context) {
 }
 
 func (a *Member) observe(ctx context.Context) (safety.Knowledge, error) {
-	ctx, cancel := context.WithTimeout(ctx, a.base.Timers.PrimaryLost)
+	within, cancel := context.WithTimeout(ctx, a.base.Timers.PrimaryLost)
 	defer cancel()
 	marked := a.mark.on.Load()
 	var log cluster.Log
 	unreadable := false
 	if !marked {
 		var err error
-		log, err = a.pg.ReadLog(ctx)
+		log, err = a.pg.ReadLog(within)
 		unreadable = errors.Is(err, cluster.ErrUnreadable)
 		if err != nil && !unreadable {
 			return safety.Knowledge{}, fmt.Errorf("read log: %w", err)
 		}
 	}
-	pg, err := a.pg.Observe(ctx)
+	pg, err := a.pg.Observe(within)
 	if err != nil {
 		return safety.Knowledge{}, fmt.Errorf("observe postgres: %w", err)
 	}
@@ -166,12 +170,16 @@ func (a *Member) observe(ctx context.Context) (safety.Knowledge, error) {
 	if belongs == "" && (marked || unreadable) {
 		belongs = a.known.Cluster
 	}
-	if wanted, err := a.cfg.Desired.Wanted(ctx); err == nil {
+	if wanted, err := a.cfg.Desired.Wanted(within); err == nil {
 		a.want(wanted)
 	} else if a.wanted.Members == 0 {
 		return safety.Knowledge{}, fmt.Errorf("read the member count: %w", err)
 	} else {
 		a.log.Warn("member count unreadable, keeping the last one", "members", a.wanted.Members, "err", err)
+	}
+	closed, stored := a.stopping.Closed(), cluster.Position(0)
+	if closed.At > 0 {
+		stored = a.stopping.Stored(ctx, log.Cluster, cluster.History{Term: log.History().Term, End: closed.At})
 	}
 	return safety.Knowledge{
 		Self:     a.base.Self,
@@ -187,15 +195,13 @@ func (a *Member) observe(ctx context.Context) (safety.Knowledge, error) {
 
 		CannotRewind: a.mark.cannotRewind,
 
-		Closed: a.closedKnowledge(),
+		Closed: closed,
+		Stored: stored,
 	}, nil
 }
 
 func (a *Member) want(w Wanted) {
 	was := a.wanted
-	if !w.Stop {
-		a.stopping.CallOff()
-	}
 	if w.Store != was.Store || w.Founding.Kind != was.Founding.Kind || w.Founding.Until != was.Founding.Until || !slices.Equal(w.Founding.Declared, was.Founding.Declared) {
 		a.place = place{reading: a.place.reading, asked: a.place.asked + 1}
 		a.founding.made = false
@@ -416,7 +422,7 @@ func (a *Member) do(ctx context.Context, s safety.Step) error {
 	case safety.BeFollowed:
 		a.askedToBeFollowed(s.Slot)
 	case safety.Reopen:
-		a.reopen(s.Why)
+		a.stopping.Reopen(s.Why)
 	default:
 		ctx, cancel := a.body.WithinRound(ctx)
 		defer cancel()
@@ -438,7 +444,7 @@ func (a *Member) doInRound(ctx context.Context, s safety.Step) error {
 	case safety.Unfollow:
 		return a.pg.Unfollow(ctx, s.Slot)
 	case safety.Close:
-		return a.close(ctx, s.Act)
+		return a.stopping.Close(ctx, s.Act, a.known.Log.History().Term)
 	case safety.Level:
 		return a.pg.Level(ctx, s.Carried)
 	case safety.EndSubscription:
@@ -705,6 +711,7 @@ func (a *Member) statusAnswer() cluster.StatusAnswer {
 	answer := cluster.StatusAnswer{
 		Status:          status,
 		Founding:        a.founding.waits,
+		Broken:          a.broken,
 		Refused:         cmp.Or(a.founding.refused, a.switchRefused()),
 		Unread:          a.unread && !a.founding.on,
 		Ended:           a.stopping.Ended(a.known.Log.Cluster),
@@ -722,10 +729,9 @@ func (a *Member) statusAnswer() cluster.StatusAnswer {
 	if status.Role == cluster.Primary {
 		answer.Retired = a.known.Log.Retired
 		answer.Followers = a.followings()
-		answer.Broken = a.broken
 		answer.Unopened = a.cable.Unopened()
 		answer.Serves, answer.Follows, answer.Number = a.open, a.known.Log.Follows(), a.known.Log.Number()
-		answer.Switch = a.switchSaid()
+		answer.Switch = a.stopping.Said()
 	}
 	if status.Role == cluster.Primary && !a.body.Busy() {
 		for _, r := range a.known.Postgres.Replicas {
@@ -747,22 +753,4 @@ func (a *Member) uncarried(ctx context.Context) (cluster.Uncarried, error) {
 	ctx, cancel := a.body.WithinRound(ctx)
 	defer cancel()
 	return a.pg.Uncarried(ctx)
-}
-
-func waitsFor(steps []founding.Step) string {
-	for _, s := range steps {
-		if w, ok := s.(founding.Wait); ok {
-			return w.Why
-		}
-	}
-	return ""
-}
-
-func whyRefused(steps []founding.Step) string {
-	for _, s := range steps {
-		if r, ok := s.(founding.Refuse); ok {
-			return r.Why
-		}
-	}
-	return ""
 }

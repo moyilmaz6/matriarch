@@ -1967,7 +1967,7 @@ def scenario_upgrade():
     term = term_of(primary)
     kubectl("delete", "pod", primary, "--grace-period=2", "--wait=false")
     say(f"upgrade: deleted {primary}, the primary of {NAME}, term {term}")
-    broken = wait_until(f"{built} is removed", lambda: said("RemoveCluster", f"cluster {built}:", "broken"), 150)
+    broken = wait_until(f"{built} is removed", lambda: said("RemoveCluster", f"cluster {built}:", "cannot be finished"), 150)
     g.check(f"upgrade: {NAME}'s primary lost breaks {built}'s following; the operator removes {built}, said in a RemoveCluster event", bool(broken), f"{said('RemoveCluster')}")
     again = wait_until("a cluster is built by itself", lambda: built_besides(NAME, but=(built,)), 300)
     building = again and wait_until(f"{again} is built", lambda: said("BuildCluster", f"cluster {again} "), 60)
@@ -2000,7 +2000,7 @@ def scenario_upgrade():
     g.check(f"upgrade: once it applies again, the switch is asked again and {again} takes the endpoint: its write name and read name point at {again}'s own names", bool(moved), f"{alias_targets()}")
     g.check("upgrade: the client's writes go on through the Secret's strings", bool(writes_resume("upgrade", since, 120)))
     info("upgrade: the write stop", f"{longest_gap(since):.1f}s")
-    gone = wait_until(f"{NAME}'s pods and disks are gone", lambda: removed(NAME, f"stopped at the change to {again}"), 180)
+    gone = wait_until(f"{NAME}'s pods and disks are gone", lambda: removed(NAME, f"handed over to {again}"), 180)
     g.check(f"upgrade: {NAME} stops at the switch: its pods and disks are removed, said in a RemoveCluster event", bool(gone),
             f"{said('RemoveCluster')}")
     after = endpoint_objects()

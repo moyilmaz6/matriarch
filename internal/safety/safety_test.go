@@ -1050,11 +1050,17 @@ func TestTheSwitchIsTheServingClustersYes(t *testing.T) {
 	}
 
 	closed := k
-	closed.Closed = safety.Closed{Act: act.ID, At: end}
+	closed.Closed = safety.Closed{Act: act.ID, At: end, Last: end - 100}
+	closed.Stored = end - 1
+	unstored := closed
+	unstored.Postgres.Followers = []cluster.Follower{{Name: "green", Slot: slot, At: end, Streaming: true}}
+	refused("closed, the store short of the closed position", unstored, "waiting until the storage holds its log up to "+end.String())
+	closed.Stored = end
 	refused("closed, the slot short of the closed position", closed, "waiting until green's majority holds "+end.String())
 	waited := closed
 	waited.Closed.Waited = true
-	if d, a := safety.AnswerYes(waited, act); a.Yes || a.Why != "cancelled: green did not confirm within twice primaryLost" || len(d.Steps) != 1 || d.Steps[0] != (safety.Reopen{Why: "green did not confirm within twice primaryLost"}) {
+	late := "within twice primaryLost it was not so that green's majority holds " + end.String()
+	if d, a := safety.AnswerYes(waited, act); a.Yes || a.Why != late || len(d.Steps) != 1 || d.Steps[0] != (safety.Reopen{Why: late}) {
 		t.Errorf("after the wait: reopens %+v %+v", d, a)
 	}
 	if _, ok := has[safety.Reopen](safety.Decide(waited, safety.Hearsay{})); !ok {
@@ -1079,7 +1085,7 @@ func TestTheSwitchIsTheServingClustersYes(t *testing.T) {
 
 	closed.Postgres.Followers = []cluster.Follower{{Name: "green", Slot: slot, At: end, Streaming: true}}
 	d, a := safety.AnswerYes(closed, act)
-	if w, ok := has[safety.Write](d); a.Yes || !ok || w.Record != (cluster.Switched{To: act.To, Number: 3}) {
+	if w, ok := has[safety.Write](d); a.Yes || !ok || w.Record != (cluster.Switched{To: act.To, Number: 3, End: cluster.History{Term: 8, End: end}, Last: end - 100}) {
 		t.Errorf("the slot past the closed position: writes number 3 %+v %+v", d, a)
 	}
 
@@ -1104,6 +1110,25 @@ func TestTheSwitchIsTheServingClustersYes(t *testing.T) {
 	next.Closed = safety.Closed{}
 	if d, a := safety.AnswerYes(next, act); !a.Yes || a.Switch.Number != 3 || len(d.Steps) > 0 {
 		t.Errorf("a new primary whose term start repeats the record: %+v %+v", d, a)
+	}
+}
+
+// One machine's disk can be lost with its log, so its hand-over counts only once the store holds it.
+func TestOneMemberHandsOverOnlyWhatTheStoreHolds(t *testing.T) {
+	end := cluster.Position(0x5000)
+	alone := leader(members("a"), end)
+	act := cluster.Act{ID: "switch-green", Kind: cluster.Switch, To: cluster.Follows{Cluster: "green", Name: "green"}}
+	handed := alone
+	handed.Log.Switched, handed.Log.SwitchedAt = cluster.Switched{To: act.To, Number: 2, End: cluster.History{Term: 8, End: end}, Last: end - 100}, end+100
+	handed.Log.End = end + 100
+	handed.Stored = end
+	if _, a := safety.AnswerYes(handed, act); a.Yes || safety.Open(handed) {
+		t.Errorf("the store is short of the hand-over: %+v, open %v", a, safety.Open(handed))
+	}
+	handed.Stored = end + 100
+	want := cluster.Stopped{Cluster: "c", History: cluster.History{Term: 8, End: end}, Last: end - 100, HandedTo: "green"}
+	if _, a := safety.AnswerYes(handed, act); !a.Yes || a.Switch.Ended != want || safety.Open(handed) {
+		t.Errorf("the store holds the hand-over: %+v, open %v", a, safety.Open(handed))
 	}
 }
 

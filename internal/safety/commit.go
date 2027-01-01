@@ -14,7 +14,11 @@ func Confirmed(k Knowledge) cluster.Confirmed {
 	}
 	members := confirming(k)
 	held := map[cluster.MemberID]cluster.Position{}
-	if members.Contains(k.Self) {
+	switch {
+	case !members.Contains(k.Self):
+	case members.Size() == 1:
+		held[k.Self] = min(k.Log.End, k.Stored)
+	default:
 		held[k.Self] = k.Log.End
 	}
 	for _, r := range k.Postgres.Replicas {

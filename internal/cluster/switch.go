@@ -5,6 +5,7 @@ const CloseBehind Position = 16 << 20
 type SwitchYes struct {
 	From, To ClusterID
 	Number   uint64
+	Ended    Stopped
 	Carried  Carried
 }
 

@@ -134,7 +134,10 @@ func founderPoint(k Knowledge, from cluster.Source) (cluster.Point, cluster.Sour
 		stopped := from.Stopped
 		switch {
 		case k.TakesOver.Empty():
-			return cluster.Point{}, from, wait(fmt.Sprintf("claimed; %s stops on the claim and leaves its \"stopped here\" marker", marker.TakesOver)), false
+			ask := AskToTake{From: marker.TakesOver, To: cluster.Follows{Cluster: marker.Cluster, Name: k.Intent.Name}}
+			return cluster.Point{}, from, do(ask, Wait{fmt.Sprintf("claimed; %s is asked to hand over and has not ended yet", marker.TakesOver)}), false
+		case k.TakesOver.HandedTo != "" && k.TakesOver.HandedTo != marker.Cluster:
+			return cluster.Point{}, from, giveUp(fmt.Sprintf("%s handed over to %s, not to this cluster", marker.TakesOver, k.TakesOver.HandedTo)), false
 		case stopped.Empty():
 			return cluster.Point{}, from, wait(fmt.Sprintf("waiting for the \"stopped here\" marker of the source %s", from.Cluster)), false
 		case stopped.Last == 0:
@@ -154,7 +157,7 @@ func founderPoint(k Knowledge, from cluster.Source) (cluster.Point, cluster.Sour
 	case s.Cluster != marker.FromCluster:
 		return cluster.Point{}, from, do(ask, Refuse{"archive.restoreFrom is not the archive of the cluster it follows"}), false
 	case s.Term != marker.FromTerm:
-		return cluster.Point{}, from, do(ask, Refuse{changedPrimary}), false
+		return cluster.Point{}, from, do(ask, GiveUp{changedPrimary}), false
 	}
 	slot := cluster.History{Term: s.Term, End: s.At}
 	if from.History.Compare(slot) <= 0 {

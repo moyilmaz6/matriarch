@@ -27,6 +27,7 @@ type FollowAnswer struct {
 	Slot    string
 	At      Position
 	Why     string
+	Gone    bool
 }
 
 func (FollowRequest) message() {}

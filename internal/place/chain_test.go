@@ -94,11 +94,10 @@ func (l ledger) move(id, from, takesOver cluster.ClusterID) {
 // A wrong answer here runs an old database again and leaves the newest one behind.
 func TestTheCurrentDatabaseIsFoundFromWhatTheStoreHolds(t *testing.T) {
 	for name, tc := range map[string]struct {
-		write  func(ledger)
-		name   string
-		handed cluster.Stopped
-		want   []cluster.ClusterID
-		err    error
+		write func(ledger)
+		name  string
+		want  []cluster.ClusterID
+		err   error
 	}{
 		"nothing": {write: func(ledger) {}},
 		"day one before its first copy": {write: func(l ledger) {
@@ -109,10 +108,6 @@ func TestTheCurrentDatabaseIsFoundFromWhatTheStoreHolds(t *testing.T) {
 			l.dayOne("a")
 			l.buildUpgrade("b", "a")
 		}, want: []cluster.ClusterID{"a"}},
-		"an upgrade took over and only its log says so": {write: func(l ledger) {
-			l.dayOne("a")
-			l.buildUpgrade("b", "a")
-		}, handed: cluster.Stopped{Cluster: "a", HandedTo: "b"}, want: []cluster.ClusterID{"a", "b"}},
 		"an upgrade was given up and a second one took over": {write: func(l ledger) {
 			l.dayOne("a")
 			l.buildUpgrade("b", "a")
@@ -213,7 +208,7 @@ func TestTheCurrentDatabaseIsFoundFromWhatTheStoreHolds(t *testing.T) {
 			if tc.name == "" {
 				tc.name = "orders"
 			}
-			got, err := l.under("").Chain(t.Context(), tc.name, tc.handed)
+			got, err := l.under("").Chain(t.Context(), tc.name)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("answers %v, want %v", err, tc.err)
 			}

@@ -8,20 +8,23 @@ import (
 
 type Closed struct {
 	Act               string
-	At                cluster.Position
+	At, Last          cluster.Position
 	Waited, Cancelled bool
 	Why               string
 }
 
+const NotAskedAgain = "the switch was not asked for again within twice primaryLost"
+
 func (c Closed) closed() bool { return c.Act != "" && !c.Cancelled }
 
-func switchConfirmed(k Knowledge) bool {
+// SwitchConfirmed is false while a hand-over is in the log and may still be lost with it.
+func SwitchConfirmed(k Knowledge) bool {
 	at := k.Log.SwitchAt()
 	return at == 0 || confirmedAt(k, at)
 }
 
 func Open(k Knowledge) bool {
-	return k.Postgres.Primary && !lost(k) && !k.Log.Empty() && k.Log.Serves() && !k.Closed.closed() && switchConfirmed(k)
+	return k.Postgres.Primary && !lost(k) && !k.Log.Empty() && k.Log.Serves() && !k.Closed.closed() && SwitchConfirmed(k)
 }
 
 func approveSwitch(k Knowledge, act cluster.Act, refuse refusal) (Decision, cluster.YesAnswer) {
@@ -34,6 +37,7 @@ func approveSwitch(k Knowledge, act cluster.Act, refuse refusal) (Decision, clus
 		return refuse(Decision{}, why)
 	}
 	f, held := following(k.Postgres.Followers, act.Follower)
+	follows := act.Follower != ""
 	switch {
 	case act.To.Cluster == "" || name == "":
 		return refuse(Decision{}, "it names no cluster to switch to")
@@ -43,32 +47,43 @@ func approveSwitch(k Knowledge, act cluster.Act, refuse refusal) (Decision, clus
 		return refuse(Decision{}, followsItself(k))
 	case closed && k.Closed.Act != act.ID:
 		return refuse(Decision{}, "the cluster is closed for another switch")
-	case !carried(k.Uncarried):
+	case follows && !carried(k.Uncarried):
 		return reopen("cannot be carried row by row: " + uncarriedParts(k.Uncarried))
-	case !held || !f.Streaming:
+	case follows && (!held || !f.Streaming):
 		return reopen(fmt.Sprintf("the following of %s is not live", name))
-	case !closed && k.Log.End > f.At && k.Log.End-f.At > cluster.CloseBehind:
+	case !closed && follows && k.Log.End > f.At && k.Log.End-f.At > cluster.CloseBehind:
 		return refuse(Decision{}, fmt.Sprintf("%s is %d bytes behind; the switch waits until it is close", name, k.Log.End-f.At))
 	case !closed && k.Closed.Act == act.ID && k.Closed.Cancelled:
 		return refuse(Decision{}, fmt.Sprintf("cancelled: %s; asked again after twice primaryLost", k.Closed.Why))
 	case !closed:
 		return refuse(do(Close{act.ID}), "the cluster is being closed to the application")
-	case f.At < k.Closed.At && !k.Closed.Waited:
-		return refuse(Decision{}, fmt.Sprintf("waiting until %s's majority holds %s", name, k.Closed.At))
-	case f.At < k.Closed.At:
-		why := name + " did not confirm within twice primaryLost"
-		return refuse(do(Reopen{why}), "cancelled: "+why)
 	}
-	record := cluster.Switched{To: cluster.Follows{Cluster: act.To.Cluster, Name: name}, Number: k.Log.Number() + 1}
+	waits := ""
+	switch {
+	case k.Stored < k.Closed.At:
+		waits = fmt.Sprintf("the storage holds its log up to %s", k.Closed.At)
+	case follows && f.At < k.Closed.At:
+		waits = fmt.Sprintf("%s's majority holds %s", name, k.Closed.At)
+	}
+	switch {
+	case waits != "" && k.Closed.Waited:
+		return reopen("within twice primaryLost it was not so that " + waits)
+	case waits != "":
+		return refuse(Decision{}, "waiting until "+waits)
+	}
+	record := cluster.Switched{
+		To: cluster.Follows{Cluster: act.To.Cluster, Name: name}, Number: k.Log.Number() + 1,
+		End: cluster.History{Term: k.Log.History().Term, End: k.Closed.At}, Last: k.Closed.Last,
+	}
 	return refuse(do(Write{record}), "the switch record is being written")
 }
 
 func decidedSwitch(k Knowledge, act cluster.Act, refuse refusal) (Decision, cluster.YesAnswer) {
-	if !switchConfirmed(k) {
+	if !SwitchConfirmed(k) {
 		return refuse(Decision{}, "the switch record waits for confirmation")
 	}
 	var d Decision
-	yes := cluster.SwitchYes{From: k.Log.Cluster, To: act.To.Cluster, Number: k.Log.Number()}
+	yes := cluster.SwitchYes{From: k.Log.Cluster, To: act.To.Cluster, Number: k.Log.Number(), Ended: k.Log.Ended()}
 	return d, cluster.YesAnswer{From: k.Self, Term: k.Memory.Term, Act: act, Yes: true, Switch: yes}
 }
 
@@ -85,7 +100,7 @@ func OpenOn(k Knowledge, q cluster.OpenRequest) (Decision, cluster.OpenAnswer) {
 		answer.Why = fmt.Sprintf("the yes for number %d is old: this cluster's number is %d", n, number)
 	case serving:
 	default:
-		return do(Level{q.Yes.Carried}, EndSubscription{}, Write{cluster.Serving{Number: n}}), answer
+		return do(Level{q.Yes.Carried}, EndSubscription{}, Write{cluster.Serving{Number: n, Ended: q.Yes.Ended}}), answer
 	}
 	return Decision{}, answer
 }

@@ -158,13 +158,13 @@ func (p *Place) rebuilt(ctx context.Context, c *seal.Store, places Places, claim
 
 func (p *Place) walkFrom(ctx context.Context, c *seal.Store, start cluster.ClusterID, name string) ([]cluster.Identity, error) {
 	if start == "" {
-		return p.Chain(ctx, name, cluster.Stopped{})
+		return p.Chain(ctx, name)
 	}
 	_, births, shut, err := p.claims(ctx, c)
 	if err != nil {
 		return nil, err
 	}
-	walked, err := p.walk(ctx, c, cluster.Identity{Cluster: start}, births, cluster.Stopped{})
+	walked, err := p.walk(ctx, c, cluster.Identity{Cluster: start}, births)
 	if err != nil {
 		return nil, errors.Join(err, shut)
 	}
@@ -484,11 +484,12 @@ func (p *Place) KeepLoss(ctx context.Context, body []byte) (wrote bool, err erro
 	return true, nil
 }
 
-func (p *Place) claims(ctx context.Context, c *seal.Store) (keys []string, ids []cluster.Identity, shut, err error) {
+func (p *Place) claims(ctx context.Context, c *seal.Store) (marks map[string]cluster.Identity, ids []cluster.Identity, shut, err error) {
 	objects, err := c.List(ctx, foundingsDir)
 	if err != nil {
 		return nil, nil, nil, failed(fmt.Errorf("list %s: %w", foundingsDir, err))
 	}
+	marks = map[string]cluster.Identity{}
 	for _, o := range objects {
 		if !strings.HasSuffix(o.Key, ".json") {
 			continue
@@ -502,12 +503,12 @@ func (p *Place) claims(ctx context.Context, c *seal.Store) (keys []string, ids [
 		case err != nil:
 			return nil, nil, nil, failed(err)
 		}
-		keys = append(keys, o.Key)
+		marks[strings.TrimSuffix(strings.TrimPrefix(o.Key, foundingsDir), ".json")] = id
 		if !id.Empty() && !slices.ContainsFunc(ids, func(x cluster.Identity) bool { return x.Cluster == id.Cluster }) {
 			ids = append(ids, id)
 		}
 	}
-	return keys, ids, shut, nil
+	return marks, ids, shut, nil
 }
 
 func (p *Place) Folders(ctx context.Context) ([]cluster.ClusterID, map[cluster.ClusterID]cluster.Moment, error) {
@@ -555,7 +556,17 @@ func listed(ctx context.Context, folder *seal.Store, key string) (s3.Object, err
 	return s3.Object{}, nil
 }
 
-func (p *Place) Chain(ctx context.Context, name string, handed cluster.Stopped) ([]cluster.Identity, error) {
+// Births is every birth the store holds, by the mark it was claimed under.
+func (p *Place) Births(ctx context.Context) (map[string]cluster.Identity, error) {
+	c, err := p.client(p.cfg.Places().Store)
+	if err != nil {
+		return nil, err
+	}
+	births, _, shut, err := p.claims(ctx, c)
+	return births, errors.Join(err, shut)
+}
+
+func (p *Place) Chain(ctx context.Context, name string) ([]cluster.Identity, error) {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
 		return nil, err
@@ -580,7 +591,7 @@ func (p *Place) Chain(ctx context.Context, name string, handed cluster.Stopped) 
 		if founded.Empty() {
 			continue
 		}
-		walked, err := p.walk(ctx, c, first, births, handed)
+		walked, err := p.walk(ctx, c, first, births)
 		switch {
 		case errors.Is(err, chain.ErrOver):
 			over = err
@@ -603,11 +614,8 @@ func (p *Place) Chain(ctx context.Context, name string, handed cluster.Stopped) 
 	return nil, fmt.Errorf("%w: %s are all named %s", chain.ErrAmbiguous, names(last), name)
 }
 
-func (p *Place) walk(ctx context.Context, c *seal.Store, first cluster.Identity, births []cluster.Identity, handed cluster.Stopped) ([]cluster.Identity, error) {
+func (p *Place) walk(ctx context.Context, c *seal.Store, first cluster.Identity, births []cluster.Identity) ([]cluster.Identity, error) {
 	return chain.Walk(first, births, func(id cluster.ClusterID) (cluster.Stopped, error) {
-		if id == handed.Cluster {
-			return handed, nil
-		}
 		end, err := readJSON[cluster.Stopped](ctx, c.In(string(id)), stoppedKey)
 		if err != nil || end.Empty() || end.HandedTo != "" {
 			return end, failed(err)
@@ -635,11 +643,14 @@ func (p *Place) Reseal(ctx context.Context) error {
 	if err != nil || len(keys.IDs()) < 2 {
 		return err
 	}
-	claimKeys, ids, _, err := p.claims(ctx, c)
+	marks, ids, _, err := p.claims(ctx, c)
 	if err != nil {
 		return err
 	}
-	markers := slices.Clone(claimKeys)
+	var markers []string
+	for mark := range marks {
+		markers = append(markers, claimKey(mark))
+	}
 	for _, id := range ids {
 		for _, key := range []string{identityKey, foundedKey, openedKey, lossKey, stoppedKey} {
 			markers = append(markers, string(id.Cluster)+"/"+key)

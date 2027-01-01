@@ -83,13 +83,17 @@ func (a *Member) foundingKnowledge(k safety.Knowledge, h safety.Hearsay) foundin
 
 func (a *Member) found(ctx context.Context, d founding.Decision) {
 	d.Steps = slices.DeleteFunc(slices.Clone(d.Steps), func(s founding.Step) bool {
-		ask, ok := s.(founding.AskToFollow)
-		if ok {
+		switch ask := s.(type) {
+		case founding.AskToFollow:
 			a.askServing(ctx, cluster.FollowRequest{Name: a.wanted.Name, Endpoint: a.wanted.Endpoint, Founder: a.base.Self, At: ask.At})
+			return true
+		case founding.AskToTake:
+			a.stopping.Take(ctx, a.serving, ask.From, ask.To)
+			return true
 		}
-		return ok
+		return false
 	})
-	if !working(d.Steps) {
+	if !d.Works() {
 		for _, s := range d.Steps {
 			a.foundStep(ctx, s)
 		}
@@ -151,17 +155,6 @@ func (a *Member) found(ctx context.Context, d founding.Decision) {
 	})
 }
 
-func working(steps []founding.Step) bool {
-	for _, s := range steps {
-		switch s.(type) {
-		case founding.Wait, founding.Refuse:
-		default:
-			return true
-		}
-	}
-	return false
-}
-
 func (a *Member) foundStep(ctx context.Context, s founding.Step) error {
 	switch s := s.(type) {
 	case founding.Claim:
@@ -195,7 +188,7 @@ func (a *Member) foundStep(ctx context.Context, s founding.Step) error {
 	case founding.Wait:
 		a.body.Wait(s.Why)
 		return nil
-	case founding.Refuse:
+	case founding.Refuse, founding.GiveUp:
 		return nil
 	}
 	return fmt.Errorf("unknown founding step %T", s)

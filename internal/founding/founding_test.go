@@ -510,7 +510,7 @@ func TestAFollowerIsFoundedFromTheSlotOfTheClusterThatServes(t *testing.T) {
 		"before the restore":   claimedAt(0x6000, newer, cluster.Log{}, cluster.Copy{}),
 		"before the subscribe": claimedAt(0x6000, newer, restored, copied),
 	} {
-		if got := steps(t, k); refusal(got) != "the cluster it follows changed its primary; delete this cluster and found it again" {
+		if got := steps(t, k); refusal(got) != "the cluster it follows changed its primary, and its slot is gone with the old one" {
 			t.Errorf("a newer term heard %s: %#v", name, got)
 		}
 	}
@@ -564,12 +564,8 @@ func TestAMemberCopiedFromTheFounderKeepsItsDiskAndGetsTheTermStart(t *testing.T
 }
 
 func refusal(got []founding.Step) string {
-	for _, s := range got {
-		if r, ok := s.(founding.Refuse); ok {
-			return r.Why
-		}
-	}
-	return ""
+	why, _ := founding.Decision{Steps: got}.Refused()
+	return why
 }
 
 func TestReaches(t *testing.T) {

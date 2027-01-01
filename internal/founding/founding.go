@@ -60,6 +60,39 @@ type Decision struct {
 	Confirmed cluster.Confirmed
 }
 
+func (d Decision) Waits() string {
+	for _, s := range d.Steps {
+		if w, ok := s.(Wait); ok {
+			return w.Why
+		}
+	}
+	return ""
+}
+
+// Refused is why the founding stands still, and whether it does for good.
+func (d Decision) Refused() (why string, forGood bool) {
+	for _, s := range d.Steps {
+		switch s := s.(type) {
+		case Refuse:
+			return s.Why, false
+		case GiveUp:
+			return s.Why, true
+		}
+	}
+	return "", false
+}
+
+// Works is false while every step only says something.
+func (d Decision) Works() bool {
+	return slices.ContainsFunc(d.Steps, func(s Step) bool {
+		switch s.(type) {
+		case Wait, Refuse, GiveUp, AskToTake:
+			return false
+		}
+		return true
+	})
+}
+
 type Step interface{ step() }
 
 type Claim struct{ Identity cluster.Identity }
@@ -108,6 +141,11 @@ type Publish struct {
 
 type AskToFollow struct{ At cluster.Position }
 
+type AskToTake struct {
+	From cluster.ClusterID
+	To   cluster.Follows
+}
+
 type Subscribe struct {
 	From cluster.Upstream
 	Slot string
@@ -119,6 +157,9 @@ type Rebuild struct{ From *cluster.Upstream }
 type Wait struct{ Why string }
 
 type Refuse struct{ Why string }
+
+// GiveUp is a refusal of a build that can never finish; another one is built.
+type GiveUp struct{ Why string }
 
 func (Claim) step()           {}
 func (Discard) step()         {}
@@ -137,9 +178,11 @@ func (Write) step()           {}
 func (Publish) step()         {}
 func (Rebuild) step()         {}
 func (AskToFollow) step()     {}
+func (AskToTake) step()       {}
 func (Subscribe) step()       {}
 func (Wait) step()            {}
 func (Refuse) step()          {}
+func (GiveUp) step()          {}
 
 func Decide(k Knowledge) (d Decision, ok bool) {
 	marker := k.Place.Identity

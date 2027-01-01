@@ -26,7 +26,6 @@ type Postgres interface {
 	PromotePrivately(ctx context.Context) error
 	StartPrivately(ctx context.Context) error
 	Reached(ctx context.Context, source cluster.History, last cluster.Position) (cluster.Position, error)
-	Close(ctx context.Context) (cluster.Position, error)
 	Uncarried(ctx context.Context) (cluster.Uncarried, error)
 	Unfollow(ctx context.Context, slot string) error
 	Subscribe(ctx context.Context, from cluster.Upstream, slot string, at cluster.Position) error
@@ -73,7 +72,6 @@ type Wanted struct {
 	Endpoint string
 	Named    string
 	MaxLag   time.Duration
-	Stop     bool
 }
 
 type Config struct {
@@ -205,7 +203,7 @@ func New(body *agent.Agent, cfg Config, pg Postgres, disk Disk, places Place, se
 		addresses:    map[cluster.MemberID]address{},
 		heardServing: heardServing{statuses: map[cluster.MemberID]servingStatus{}},
 		followed:     followed{at: map[string]time.Time{}},
-		stopping:     agent.NewStopping(body, places, pg, cfg.Timers.PlaceWait),
+		stopping:     agent.NewStopping(body, places, pg, cfg.Timers.PlaceWait, cfg.Timers.SwitchWait),
 	}
 }
 

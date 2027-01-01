@@ -39,10 +39,10 @@ var allowed = map[string][]string{
 	"api/v1alpha1":          {"config"},
 	"internal/rendered":     {"config"},
 	"internal/report":       {"internal/cluster", "internal/founding", "status"},
-	"internal/agent":        {"internal/cluster"},
+	"internal/agent":        {"internal/cluster", "internal/safety"},
 	"internal/member":       {"internal/agent", "internal/cluster", "internal/safety", "internal/founding"},
 	"internal/replica":      {"internal/agent", "internal/cluster"},
-	"internal/single":       {"internal/agent", "internal/cluster", "internal/founding"},
+	"internal/single":       {"internal/agent", "internal/cluster", "internal/founding", "internal/safety"},
 	"internal/standin":      {"internal/cluster"},
 	"internal/controller": {
 		"internal/cluster", "config", "internal/founding", "internal/report",

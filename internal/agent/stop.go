@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/moyilmaz6/matriarch/internal/cluster"
+	"github.com/moyilmaz6/matriarch/internal/safety"
 )
 
 type StopPlace interface {
@@ -19,6 +20,7 @@ type StopPlace interface {
 }
 
 type StopLog interface {
+	Close(ctx context.Context) (cluster.Position, error)
 	LastRecord(ctx context.Context, number cluster.Term, until cluster.Position) (start, end cluster.Position, err error)
 }
 
@@ -27,25 +29,68 @@ type Stopping struct {
 	place StopPlace
 	log   StopLog
 	wait  time.Duration
+	limit time.Duration
 
 	on      bool
+	asking  bool
 	read    cluster.ClusterID
 	readAt  time.Time
 	opened  cluster.ClusterID
-	copied  cluster.ClusterID
 	stopped cluster.ClusterID
-	closing *closing
+	held    cluster.ClusterID
+	holds   cluster.Holds
+	closed  safety.Closed
+	since   time.Time
+	said    string
+	saidAt  time.Time
 }
 
-type closing struct {
-	cancel context.CancelFunc
-	done   bool
-	at     cluster.Position
+// NewStopping takes how long a step in the store may take, and how long a cluster stays closed for a switch that does not come.
+func NewStopping(body *Agent, place StopPlace, log StopLog, wait, limit time.Duration) *Stopping {
+	return &Stopping{body: body, place: place, log: log, wait: wait, limit: limit}
 }
 
-func NewStopping(body *Agent, place StopPlace, log StopLog, wait time.Duration) *Stopping {
-	return &Stopping{body: body, place: place, log: log, wait: wait}
+// Closed is how the cluster is closed for a switch.
+func (s *Stopping) Closed() safety.Closed {
+	s.closed.Waited = s.body.Clock().Now().Sub(s.since) >= s.limit
+	if s.closed.Cancelled && s.closed.Waited {
+		s.Forget()
+	}
+	return s.closed
 }
+
+func (s *Stopping) Close(ctx context.Context, act string, number cluster.Term) error {
+	return s.body.Close(ctx, func(ctx context.Context) error {
+		at, err := s.log.Close(ctx)
+		if err != nil {
+			return err
+		}
+		last, at, err := s.log.LastRecord(ctx, number, at)
+		if err != nil {
+			return err
+		}
+		s.closed, s.since = safety.Closed{Act: act, At: at, Last: last}, s.body.Clock().Now()
+		s.body.log.Info("the cluster is closed to the application", "for", act, "at", at)
+		return nil
+	})
+}
+
+func (s *Stopping) Reopen(why string) {
+	s.closed, s.since = safety.Closed{Act: s.closed.Act, Cancelled: true, Why: why}, s.body.Clock().Now()
+	s.body.log.Info("the switch is cancelled; the cluster serves again", "why", why)
+}
+
+// Say is what a hand-over last came to, told for as long as it is fresh.
+func (s *Stopping) Say(what string) { s.said, s.saidAt = what, s.body.Clock().Now() }
+
+func (s *Stopping) Said() string {
+	if s.body.Clock().Now().Sub(s.saidAt) >= s.body.Config().Timers.PrimaryLost {
+		return ""
+	}
+	return s.said
+}
+
+func (s *Stopping) Forget() { s.closed = safety.Closed{} }
 
 func (s *Stopping) Stopped(ctx context.Context, id cluster.ClusterID) (stopped, known bool) {
 	switch {
@@ -84,35 +129,47 @@ func (s *Stopping) Ended(id cluster.ClusterID) bool { return id != "" && s.stopp
 
 func (s *Stopping) Opened(id cluster.ClusterID) bool { return s.opened == id }
 
-func (s *Stopping) Copied(ctx context.Context, id cluster.ClusterID) bool {
-	if s.copied != id {
-		s.run(ctx, func(ctx context.Context) (bool, error) {
-			holds, err := s.place.Holds(ctx, id)
-			if err == nil && holds.Newest.Empty() {
-				err = errNoCopy
-			}
-			return true, err
-		}, func(bool) { s.copied = id }, "hold a full copy")
-	}
-	return s.copied == id
-}
-
 var errNoCopy = errors.New("the store holds no full copy of this cluster yet")
 
+// Holds answers what the store held when it was last asked, and asks again while that is not enough.
+func (s *Stopping) Holds(ctx context.Context, id cluster.ClusterID, enough func(cluster.Holds) bool) bool {
+	if s.held != id {
+		s.held, s.holds = id, cluster.Holds{}
+	}
+	if enough(s.holds) {
+		return true
+	}
+	var holds cluster.Holds
+	s.run(ctx, func(ctx context.Context) (_ bool, err error) {
+		holds, err = s.place.Holds(ctx, id)
+		return true, err
+	}, func(bool) {
+		if s.held == id {
+			s.holds = holds
+		}
+	}, "read what the store holds of "+string(id))
+	return false
+}
+
+// Stored is how far the store holds the log of this history, asked again while it is short of end.
+func (s *Stopping) Stored(ctx context.Context, id cluster.ClusterID, end cluster.History) cluster.Position {
+	s.Holds(ctx, id, func(h cluster.Holds) bool { return h.Shipped.Term == end.Term && h.Shipped.End >= end.End })
+	if s.holds.Shipped.Term != end.Term {
+		return 0
+	}
+	return s.holds.Shipped.End
+}
+
 // Open writes that the cluster may take writes, once the end of the one it follows names it and the store holds its log through start.
-func (s *Stopping) Open(ctx context.Context, id cluster.ClusterID, start cluster.History) {
+func (s *Stopping) Open(ctx context.Context, id cluster.ClusterID, start cluster.History, before cluster.Stopped) {
 	s.run(ctx, func(ctx context.Context) (bool, error) {
 		birth, err := s.place.Identity(ctx, id)
 		if err != nil {
 			return false, err
 		}
 		if birth.Follows {
-			end, err := s.place.Stopped(ctx, birth.FromCluster)
-			if err != nil {
+			if err := s.named(ctx, id, birth.FromCluster, before); err != nil {
 				return false, err
-			}
-			if end.HandedTo != id {
-				return false, fmt.Errorf("the end of %s does not name this cluster", birth.FromCluster)
 			}
 		}
 		holds, err := s.place.Holds(ctx, id)
@@ -131,69 +188,85 @@ func (s *Stopping) Open(ctx context.Context, id cluster.ClusterID, start cluster
 	}, "open")
 }
 
-func (s *Stopping) Close(ctx context.Context, do func(context.Context) (cluster.Position, error)) (at cluster.Position, closed bool) {
-	if s.closing != nil {
-		return s.closing.at, s.closing.done
+func (s *Stopping) named(ctx context.Context, id, old cluster.ClusterID, before cluster.Stopped) error {
+	end, err := s.place.Stopped(ctx, old)
+	if err != nil {
+		return err
 	}
-	op, cancel := context.WithCancel(ctx)
-	c := &closing{cancel: cancel}
-	s.closing = c
-	go func() {
-		defer cancel()
-		var at cluster.Position
-		err := s.body.Close(op, func(ctx context.Context) (err error) {
-			at, err = do(ctx)
-			return err
-		})
-		s.body.Deliver(ctx, func() {
-			if s.closing != c {
-				return
-			}
+	if end.Empty() {
+		if before.Empty() {
+			holds, err := s.place.Holds(ctx, old)
 			if err != nil {
-				s.closing = nil
-				s.body.log.Warn("the cluster is not closed to the application yet; tried again next round", "err", err)
-				return
+				return err
 			}
-			c.at, c.done = at, true
-			s.body.log.Info("the cluster is closed to the application for its stop", "at", at)
-		})
-	}()
-	return 0, false
-}
-
-func (s *Stopping) CallOff() {
-	if s.closing != nil {
-		s.closing.cancel()
-		s.closing = nil
+			before = cluster.Stopped{Cluster: old, History: holds.Shipped, HandedTo: id}
+		}
+		if err := s.place.Stop(ctx, before); err != nil && !errors.Is(err, cluster.ErrTaken) {
+			return err
+		}
+		if end, err = s.place.Stopped(ctx, old); err != nil {
+			return err
+		}
 	}
+	if end.HandedTo != id {
+		return fmt.Errorf("the end of %s does not name this cluster", old)
+	}
+	return nil
 }
 
-func (s *Stopping) Here(ctx context.Context, id cluster.ClusterID, through cluster.History, handedTo cluster.ClusterID, what string) {
-	if s.stopped == id || s.on {
+// End writes the end a log that handed over says, or reads it from the log where its record does not say it.
+func (s *Stopping) End(ctx context.Context, log cluster.Log) {
+	if s.stopped == log.Cluster {
 		return
 	}
-	var last cluster.Position
+	end := log.Ended()
 	s.run(ctx, func(ctx context.Context) (bool, error) {
-		holds, err := s.place.Holds(ctx, id)
-		switch {
-		case err != nil:
-			return false, err
-		case holds.Shipped.Behind(through):
-			return false, fmt.Errorf("the store holds the log up to %s on history number %d, short of %s at %s", holds.Shipped.End, holds.Shipped.Term, what, through.End)
+		if end.Empty() {
+			through := cluster.History{Term: log.History().Term, End: max(log.SwitchAt(), log.TermAt)}
+			holds, err := s.place.Holds(ctx, log.Cluster)
+			switch {
+			case err != nil:
+				return false, err
+			case holds.Shipped.Behind(through):
+				return false, fmt.Errorf("the store holds the log up to %s on history number %d, short of the switch at %s", holds.Shipped.End, holds.Shipped.Term, through.End)
+			}
+			last, at, err := s.log.LastRecord(ctx, through.Term, holds.Shipped.End)
+			if err != nil {
+				return false, err
+			}
+			end = cluster.Stopped{Cluster: log.Cluster, History: cluster.History{Term: through.Term, End: at}, Last: last, HandedTo: log.Follows().Cluster}
 		}
-		start, end, err := s.log.LastRecord(ctx, through.Term, holds.Shipped.End)
-		if err != nil {
-			return false, err
-		}
-		last = start
-		err = s.place.Stop(ctx, cluster.Stopped{Cluster: id, History: cluster.History{Term: through.Term, End: end}, Last: start, HandedTo: handedTo})
-		return err == nil || errors.Is(err, cluster.ErrTaken), err
-	}, func(stopped bool) {
-		if stopped {
-			s.stopped = id
-			s.body.log.Info("the cluster stopped here: its folder holds its log through "+what, "last", last)
-		}
-	}, "stop here")
+		return true, s.place.Stop(ctx, end)
+	}, func(bool) {
+		s.readAt = time.Time{}
+		s.body.log.Info("the store holds the end of this cluster", "last", end.Last, "handedTo", end.HandedTo)
+	}, "end")
+}
+
+// Take asks the cluster this one takes over to hand over to it, and writes its end once it says yes.
+func (s *Stopping) Take(ctx context.Context, from Peers, old cluster.ClusterID, to cluster.Follows) {
+	if from == nil || s.asking {
+		return
+	}
+	s.asking = true
+	from.Identify(old)
+	go func() {
+		ask, cancel := s.body.WithinRound(ctx)
+		defer cancel()
+		answers := from.Ask(ask, from.Resolve(ask), cluster.YesRequest{Act: SwitchTo(to, "")})
+		s.body.Deliver(ctx, func() {
+			s.asking = false
+			for _, a := range answers {
+				if yes, ok := a.(cluster.YesAnswer); ok && yes.Yes && yes.Switch.To == to.Cluster && !yes.Switch.Ended.Empty() {
+					s.run(ctx, func(ctx context.Context) (bool, error) { return true, s.place.Stop(ctx, yes.Switch.Ended) }, func(bool) {}, "end the cluster it takes over")
+				}
+			}
+		})
+	}()
+}
+
+func SwitchTo(to cluster.Follows, slot string) cluster.Act {
+	return cluster.Act{ID: "switch-" + to.Name, Kind: cluster.Switch, Follower: slot, To: to}
 }
 
 func (s *Stopping) run(ctx context.Context, do func(context.Context) (bool, error), done func(bool), what string) {

@@ -30,9 +30,9 @@ func AnswerFollow(k Knowledge, q cluster.FollowRequest, endpoint string) (Decisi
 	case q.At == 0:
 		return do(BeFollowed{slot}), answer
 	case !held:
-		answer.Why = "the slot is gone"
+		answer.Why, answer.Gone = "the slot is gone", true
 	case f.At != q.At:
-		answer.Why = fmt.Sprintf("the slot has moved from %s to %s", q.At, f.At)
+		answer.Why, answer.Gone = fmt.Sprintf("the slot has moved from %s to %s", q.At, f.At), true
 	default:
 		answer.At = f.At
 	}

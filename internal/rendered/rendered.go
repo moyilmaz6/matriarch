@@ -24,7 +24,6 @@ type Change struct {
 	FollowsMembers string `json:"followsMembers"`
 	TakesOver      string `json:"takesOver"`
 	CountImage     string `json:"countImage"`
-	Stop           bool   `json:"stop"`
 }
 
 func Parse(data []byte) (Config, error) {

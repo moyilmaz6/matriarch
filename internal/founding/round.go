@@ -13,6 +13,8 @@ func do(steps ...Step) Decision { return Decision{Steps: steps} }
 
 func wait(why string) Decision { return do(Wait{why}) }
 
+func giveUp(why string) Decision { return do(GiveUp{why}) }
+
 func refuse(why string) Decision { return do(Refuse{why}) }
 
 func claim(k Knowledge) Decision {
@@ -99,7 +101,7 @@ func found(k Knowledge) Decision {
 		d.Confirmed = confirmed(k)
 		return d
 	case !written && k.Intent.Kind == Following && k.Postgres.Subscription == "":
-		return refuse("the founder's disk holds no subscription to the cluster it follows; delete this cluster and found it again")
+		return giveUp("the founder's disk holds no subscription to the cluster it follows")
 	case !written:
 		d := do(append(startPrivately(k, true), Access{}, Write{termStart(k)})...)
 		d.Confirmed = confirmed(k)
@@ -192,7 +194,7 @@ func confirmed(k Knowledge) cluster.Confirmed {
 	return cluster.Confirmed{Cluster: k.Place.Identity.Cluster, History: cluster.History{Term: k.Log.History().Term, End: math.MaxUint64}, Lineage: k.Log.Lineage}
 }
 
-const changedPrimary = "the cluster it follows changed its primary; delete this cluster and found it again"
+const changedPrimary = "the cluster it follows changed its primary, and its slot is gone with the old one"
 
 func subscribe(k Knowledge) (Subscribe, Decision, bool) {
 	marker, s := k.Place.Identity, k.Followed
@@ -200,13 +202,15 @@ func subscribe(k Knowledge) (Subscribe, Decision, bool) {
 	ask := AskToFollow{at}
 	switch {
 	case s.Term > marker.FromTerm:
-		return Subscribe{}, do(ask, Refuse{changedPrimary}), false
+		return Subscribe{}, do(ask, GiveUp{changedPrimary}), false
 	case s == cluster.FollowAnswer{}:
 		return Subscribe{}, do(ask, Wait{"no answer from the cluster it follows"}), false
+	case s.Gone:
+		return Subscribe{}, do(ask, GiveUp{s.Why}), false
 	case s.Why != "":
 		return Subscribe{}, do(ask, Refuse{s.Why}), false
 	case s.Cluster != marker.FromCluster || s.Term != marker.FromTerm || s.At != at:
-		return Subscribe{}, do(ask, Refuse{fmt.Sprintf("the cluster it follows holds no slot at %s in term %d", at, marker.FromTerm)}), false
+		return Subscribe{}, do(ask, GiveUp{fmt.Sprintf("the cluster it follows holds no slot at %s in term %d", at, marker.FromTerm)}), false
 	}
 	return Subscribe{From: cluster.Upstream{Member: s.From, Term: s.Term, Address: s.Address}, Slot: s.Slot, At: s.At}, Decision{}, true
 }

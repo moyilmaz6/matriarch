@@ -13,12 +13,12 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/agent"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/founding"
+	"github.com/moyilmaz6/matriarch/internal/safety"
 )
 
 type Postgres interface {
 	agent.Postgres
 	StartPrimary(ctx context.Context) error
-	Close(ctx context.Context) (cluster.Position, error)
 	SetStoreRule(ctx context.Context) error
 	Write(ctx context.Context, record cluster.Record) error
 	Create(ctx context.Context) error
@@ -46,18 +46,16 @@ type Desired interface {
 type Wanted struct {
 	Founding founding.Intent
 	Store    string
-	Stop     bool
 }
 
 type Standin interface {
 	Received() cluster.Position
-	Freeze() cluster.History
-	Thaw()
 }
 
 type Config struct {
-	PlaceWait time.Duration
-	Desired   Desired
+	PlaceWait  time.Duration
+	SwitchWait time.Duration
+	Desired    Desired
 }
 
 type Single struct {
@@ -81,7 +79,7 @@ type Single struct {
 	open       bool
 	founding   foundingState
 	stopping   *agent.Stopping
-	stop       stop
+	serving    agent.Peers
 	place      place
 	running    running
 }
@@ -100,11 +98,7 @@ type foundingState struct {
 	made    bool
 	unfit   string
 	ahead   bool
-}
-
-type stop struct {
-	closed bool
-	last   cluster.History
+	broken  string
 }
 
 type place struct {
@@ -116,11 +110,11 @@ type place struct {
 	asked     int
 }
 
-func New(body *agent.Agent, cfg Config, pg Postgres, places Place, standin Standin) *Single {
+func New(body *agent.Agent, cfg Config, pg Postgres, places Place, serving agent.Peers, standin Standin) *Single {
 	return &Single{
 		body: body, base: body.Config(), cfg: cfg, log: body.Log(), clock: body.Clock(),
-		pg: pg, cable: body.Cable(), places: places, standin: standin,
-		stopping: agent.NewStopping(body, places, pg, cfg.PlaceWait),
+		pg: pg, cable: body.Cable(), places: places, serving: serving, standin: standin,
+		stopping: agent.NewStopping(body, places, pg, cfg.PlaceWait, cfg.SwitchWait),
 	}
 }
 
@@ -201,24 +195,18 @@ func (s *Single) round(ctx context.Context) error {
 	if d, ok := founding.Decide(s.foundingKnowledge(log, state)); ok && !rebuilds(d) {
 		s.idle()
 		s.founding.on = true
-		s.founding.waits = waitsFor(d.Steps)
-		s.refuse(whyRefused(d.Steps))
+		s.founding.waits = d.Waits()
+		why, forGood := d.Refused()
+		if s.refuse(why); !forGood {
+			why = ""
+		}
+		s.founding.broken = why
 		s.found(ctx, d)
 		s.body.Confirm(d.Confirmed)
 		return nil
 	}
-	s.founding.on = false
-	s.founding.waits = ""
+	s.founding.on, s.founding.waits, s.founding.broken = false, "", ""
 	s.refuse("")
-	if s.wanted.Stop && !log.Empty() {
-		s.stopHere(ctx, log, state)
-		return nil
-	}
-	s.stopping.CallOff()
-	if s.stop.closed {
-		s.standin.Thaw()
-		s.stop = stop{}
-	}
 	if log.Empty() {
 		s.idle()
 		s.restore(ctx, log)
@@ -243,6 +231,10 @@ func (s *Single) observe(ctx context.Context) (cluster.Log, cluster.PostgresStat
 
 func (s *Single) began(log cluster.Log) bool {
 	return !log.Empty() && log.Term.Term == log.History().Term && log.Term.Primary == s.base.Self
+}
+
+func (s *Single) primary() bool {
+	return s.postgres.Primary && !s.founding.on && !s.unreadable && !s.cable.Superseded() && s.began(s.known)
 }
 
 func (s *Single) run(ctx context.Context, log cluster.Log, state cluster.PostgresState) error {
@@ -291,9 +283,27 @@ func (s *Single) run(ctx context.Context, log cluster.Log, state cluster.Postgre
 		return s.writeTermStart(within, log)
 	}
 	s.body.Confirm(own(log))
-	if !s.stopping.Opened(log.Cluster) {
-		s.unserve()
-		s.stopping.Open(within, log.Cluster, cluster.History{Term: log.History().Term, End: log.TermAt})
+	k := s.knowledge(ctx, log, state)
+	if k.Closed.Waited && !k.Closed.Cancelled && log.Serves() {
+		s.stopping.Reopen(safety.NotAskedAgain)
+		k = s.knowledge(ctx, log, state)
+	}
+	switch {
+	case log.Handed():
+		s.stopping.Forget()
+		s.shut()
+		if safety.SwitchConfirmed(k) {
+			s.stopping.End(ctx, log)
+		}
+		s.body.Wait("it handed over to " + log.Follows().Name + " and never lets the application in again")
+		return nil
+	case !safety.Open(k):
+		s.shut()
+		s.body.Wait("closed to the application for a switch")
+		return nil
+	case !s.stopping.Opened(log.Cluster):
+		s.shut()
+		s.stopping.Open(ctx, log.Cluster, cluster.History{Term: log.History().Term, End: log.TermAt}, cluster.Stopped{})
 		s.body.Wait("its folder does not say yet that it may take writes")
 		return nil
 	}
@@ -315,7 +325,7 @@ func (s *Single) writeTermStart(ctx context.Context, log cluster.Log) error {
 		return err
 	}
 	number := log.History().Term
-	if err := s.pg.Write(ctx, cluster.TermStart{Cluster: log.Cluster, Term: number, Primary: s.base.Self, Membership: self}); err != nil {
+	if err := s.pg.Write(ctx, cluster.TermStart{Cluster: log.Cluster, Term: number, Primary: s.base.Self, Membership: self, Follows: log.Follows(), Number: log.Number()}); err != nil {
 		return err
 	}
 	if !s.began(log) {
@@ -324,24 +334,19 @@ func (s *Single) writeTermStart(ctx context.Context, log cluster.Log) error {
 	return nil
 }
 
-func (s *Single) stopHere(ctx context.Context, log cluster.Log, state cluster.PostgresState) {
-	s.body.Confirm(own(log))
-	s.unserve()
+func (s *Single) knowledge(ctx context.Context, log cluster.Log, state cluster.PostgresState) safety.Knowledge {
+	closed := s.stopping.Closed()
+	stored := s.stopping.Stored(ctx, log.Cluster, cluster.History{Term: log.History().Term, End: max(log.TermAt, log.SwitchAt(), closed.At)})
+	return safety.Knowledge{
+		Self: s.base.Self, Cluster: log.Cluster, Memory: cluster.VoteMemory{Term: log.History().Term},
+		Log: log, Postgres: state, Members: 1, Closed: closed, Stored: stored,
+	}
+}
+
+func (s *Single) shut() {
 	s.open = false
 	s.body.SetAccess(false)
-	if !s.stop.closed {
-		if _, closed := s.stopping.Close(ctx, func(ctx context.Context) (cluster.Position, error) {
-			if !state.Running {
-				return 0, nil
-			}
-			return s.pg.Close(ctx)
-		}); !closed {
-			return
-		}
-		s.stop = stop{closed: true, last: s.standin.Freeze()}
-		s.log.Info("no write gets its yes past what the store holds", "held", s.stop.last.End)
-	}
-	s.stopping.Here(ctx, log.Cluster, s.stop.last, "", "its last write that got a yes")
+	s.unserve()
 }
 
 func own(log cluster.Log) cluster.Confirmed {
@@ -371,19 +376,62 @@ func (s *Single) refuse(why string) {
 	s.founding.refused = why
 }
 
-func (s *Single) Receive(_ context.Context, in cluster.Inbound) {
-	switch in.Message.(type) {
+func (s *Single) Receive(ctx context.Context, in cluster.Inbound) {
+	switch m := in.Message.(type) {
 	case cluster.Status:
 	case cluster.StatusRequest:
 		in.Reply(s.statusAnswer())
+	case cluster.YesRequest:
+		answer, err := s.yes(ctx, m.Act)
+		if err != nil {
+			answer = cluster.YesAnswer{From: s.base.Self, Act: m.Act, Why: err.Error()}
+		}
+		in.Reply(answer)
 	default:
 		in.Reply(nil)
 	}
 }
 
+var errBusy = errors.New("a founding or a step that takes longer than a round runs; asked again once it is done")
+
+func (s *Single) yes(ctx context.Context, act cluster.Act) (cluster.YesAnswer, error) {
+	if act.Kind != cluster.Switch || act.Follower != "" {
+		return cluster.YesAnswer{}, errors.New("one instance only hands over to a cluster that takes it over from the store")
+	}
+	if s.body.Busy() || s.founding.on || !s.stopping.Opened(s.known.Cluster) {
+		return cluster.YesAnswer{}, errBusy
+	}
+	log, state, err := s.observe(ctx)
+	if err != nil {
+		return cluster.YesAnswer{}, err
+	}
+	d, answer := safety.AnswerYes(s.knowledge(ctx, log, state), act)
+	within, cancel := s.body.WithinRound(ctx)
+	defer cancel()
+	for _, step := range d.Steps {
+		switch step := step.(type) {
+		case safety.Close:
+			s.unserve()
+			err = s.stopping.Close(within, step.Act, log.History().Term)
+		case safety.Reopen:
+			s.stopping.Reopen(step.Why)
+		case safety.Write:
+			err = s.pg.Write(within, step.Record)
+		}
+		if err != nil {
+			return cluster.YesAnswer{}, fmt.Errorf("%T: %w", step, err)
+		}
+	}
+	s.stopping.Say(answer.Why)
+	if answer.Yes {
+		s.stopping.Say(fmt.Sprintf("the endpoint is handed to %s under number %d", act.To.Name, answer.Switch.Number))
+	}
+	return answer, nil
+}
+
 func (s *Single) statusAnswer() cluster.StatusAnswer {
 	role, lag := cluster.Standby, int64(-1)
-	if s.serves {
+	if s.serves || s.primary() {
 		role, lag = cluster.Primary, 0
 	}
 	ahead, own := s.building() && founding.OfSource(s.wanted.Founding, s.known), s.known.Cluster
@@ -397,6 +445,7 @@ func (s *Single) statusAnswer() cluster.StatusAnswer {
 			NeedsReplacing: s.unreadable, Unreadable: s.unreadable, Superseded: s.cable.Superseded(), Ahead: s.founding.ahead && s.founding.on,
 		},
 		Founding:        s.founding.waits,
+		Broken:          s.founding.broken,
 		Refused:         s.founding.refused,
 		Unread:          s.unread,
 		Ended:           s.stopping.Ended(s.known.Cluster),
@@ -409,6 +458,9 @@ func (s *Single) statusAnswer() cluster.StatusAnswer {
 	}
 	if !s.unreadable && !ahead {
 		answer.Membership = s.known.Membership()
+	}
+	if s.primary() {
+		answer.Follows, answer.Number, answer.Switch = s.known.Follows(), s.known.Number(), s.stopping.Said()
 	}
 	if s.serves {
 		answer.Serves = s.open

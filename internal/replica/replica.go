@@ -20,7 +20,7 @@ type Postgres interface {
 }
 
 type Place interface {
-	Chain(ctx context.Context, name string, handed cluster.Stopped) ([]cluster.Identity, error)
+	Chain(ctx context.Context, name string) ([]cluster.Identity, error)
 }
 
 type Desired interface {
@@ -246,16 +246,12 @@ func (r *Replica) readFolder(ctx context.Context) {
 		return
 	}
 	r.folder.reading = true
-	var handed cluster.Stopped
-	if r.known.Cluster != "" && r.known.Cluster == r.folder.id && r.known.Handed() {
-		handed = cluster.Stopped{Cluster: r.known.Cluster, HandedTo: r.known.Follows().Cluster}
-	}
 	endpoint := r.wanted.Endpoint
 	go func() {
 		read, cancel := context.WithTimeout(ctx, r.base.Timers.PrimaryLost)
 		defer cancel()
 		var found cluster.Identity
-		chain, err := r.places.Chain(read, endpoint, handed)
+		chain, err := r.places.Chain(read, endpoint)
 		switch {
 		case err != nil:
 		case len(chain) == 0:
@@ -278,8 +274,8 @@ func (r *Replica) readFolder(ctx context.Context) {
 				}
 			case found.Cluster != r.folder.id:
 				if r.folder.id != "" {
-					r.folder.moved = fmt.Sprintf("the folder of cluster %s is stopped or handed over, and cluster %s took over", r.folder.id, found.Cluster)
-					r.log.Info("the replica's folder is stopped or handed over; it fills again from the cluster that took over", "from", r.folder.id, "to", found.Cluster)
+					r.folder.moved = fmt.Sprintf("the folder of cluster %s ended, and cluster %s took over", r.folder.id, found.Cluster)
+					r.log.Info("the replica's folder ended; it fills again from the cluster that took over", "from", r.folder.id, "to", found.Cluster)
 				}
 				r.unserve()
 				r.setFolder(found)

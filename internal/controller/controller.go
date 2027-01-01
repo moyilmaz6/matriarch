@@ -85,8 +85,9 @@ type Place interface {
 	Founded(ctx context.Context, id cluster.ClusterID) (cluster.Founded, error)
 	Stop(ctx context.Context, s cluster.Stopped) error
 	Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error)
-	Claimed(ctx context.Context, mark string) (cluster.Identity, error)
-	Chain(ctx context.Context, name string, handed cluster.Stopped) ([]cluster.Identity, error)
+	Opened(ctx context.Context, id cluster.ClusterID) (bool, error)
+	Births(ctx context.Context) (map[string]cluster.Identity, error)
+	Chain(ctx context.Context, name string) ([]cluster.Identity, error)
 }
 
 type Cable interface {
@@ -98,6 +99,7 @@ type Cable interface {
 }
 
 type badDay struct {
+	stranded    []string
 	waits       bool
 	restoreFrom []string
 	does        effect
@@ -135,9 +137,12 @@ type Cluster struct {
 	probes  *probes
 	part    part
 	heard   *cluster.StatusAnswer
+	gaveUp  string
 	counted string
 	given   map[cluster.ClusterID]cluster.GivenUp
-	owner   kube.ObjectRef
+
+	stranded []string
+	owner    kube.ObjectRef
 
 	waiting      config.Config
 	cutsOff      bool
@@ -242,6 +247,7 @@ const roundDeadline = 4
 
 func (c *Cluster) round(ctx context.Context, desired rendered.Config) error {
 	c.now.Store(&desired)
+	c.heard = nil
 	defer c.readPlace(ctx)
 	c.logDelete()
 	roundCtx, cancel := context.WithTimeout(ctx, roundDeadline*c.timers().Round)
@@ -257,7 +263,12 @@ func (c *Cluster) round(ctx context.Context, desired rendered.Config) error {
 		return err
 	}
 	c.declaredDoes = day.does
-	c.heard = housekeeping.Look(k).Primary
+	c.heard, c.stranded, c.gaveUp = housekeeping.Look(k).Primary, day.stranded, ""
+	for _, s := range k.Slots {
+		if s.Standing != nil {
+			c.gaveUp = cmp.Or(c.gaveUp, s.Standing.Broken)
+		}
+	}
 	change := housekeeping.Decide(k)
 	c.reports.mu.Lock()
 	last := c.reports.latest
@@ -884,6 +895,10 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 	}
 	day.silent = k.Silent
 
+	if placeKnown {
+		day.stranded = stranded(*k, v, read.place.Identity, unanswered)
+	}
+
 	identity := v.Cluster
 	if placeKnown {
 		identity = read.place.Identity.Cluster
@@ -959,6 +974,34 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 		}
 	}
 	day.question, day.exiting = q, exiting
+}
+
+// stranded names what a cluster that is still being built lost when it cannot be finished without it.
+func stranded(k housekeeping.Knowledge, v housekeeping.View, birth cluster.Identity, unanswered map[cluster.MemberID]bool) []string {
+	var lost []string
+	if birth.Empty() {
+		for i, s := range k.Slots {
+			if slices.Contains(k.SilentUnknown, i) || unanswered[s.Member] {
+				lost = append(lost, housekeeping.SlotWord(i, false))
+			}
+		}
+		return lost
+	}
+	members := birth.Membership
+	if v.Cluster == birth.Cluster {
+		members = v.Membership
+	}
+	founder := false
+	for _, id := range members.Members() {
+		if v.Gone(id) || unanswered[id] {
+			lost, founder = append(lost, string(id)), founder || id == birth.Founder
+		}
+	}
+	few := len(lost) <= members.Size()-members.Majority()
+	if k.Recovery.Founded && (few || v.Primary != nil) || few && !founder {
+		return nil
+	}
+	return lost
 }
 
 func (c *Cluster) past(claim kube.Claim, key string, running bool, now time.Time) bool {

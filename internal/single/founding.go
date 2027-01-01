@@ -87,7 +87,7 @@ func rebuilds(d founding.Decision) bool {
 }
 
 func (s *Single) found(ctx context.Context, d founding.Decision) {
-	if !working(d.Steps) {
+	if !d.Works() {
 		for _, step := range d.Steps {
 			s.foundStep(ctx, step)
 		}
@@ -142,20 +142,13 @@ func (s *Single) found(ctx context.Context, d founding.Decision) {
 	})
 }
 
-func working(steps []founding.Step) bool {
-	return slices.ContainsFunc(steps, func(s founding.Step) bool {
-		switch s.(type) {
-		case founding.Wait, founding.Refuse:
-			return false
-		}
-		return true
-	})
-}
-
 func (s *Single) foundStep(ctx context.Context, step founding.Step) error {
 	switch step := step.(type) {
 	case founding.Claim:
 		return s.claim(ctx, step.Identity)
+	case founding.AskToTake:
+		s.stopping.Take(ctx, s.serving, step.From, step.To)
+		return nil
 	case founding.Discard:
 		return s.pg.Discard(ctx)
 	case founding.Create:
@@ -179,7 +172,7 @@ func (s *Single) foundStep(ctx context.Context, step founding.Step) error {
 	case founding.Wait:
 		s.body.Wait(step.Why)
 		return nil
-	case founding.Refuse:
+	case founding.Refuse, founding.GiveUp:
 		return nil
 	}
 	return fmt.Errorf("one instance takes no founding step %T", step)
@@ -325,22 +318,4 @@ func (s *Single) unfit(ctx context.Context, err error) {
 	}
 	s.forget()
 	s.body.Aside(ctx, "discard", s.pg.Discard)
-}
-
-func waitsFor(steps []founding.Step) string {
-	for _, s := range steps {
-		if w, ok := s.(founding.Wait); ok {
-			return w.Why
-		}
-	}
-	return ""
-}
-
-func whyRefused(steps []founding.Step) string {
-	for _, s := range steps {
-		if r, ok := s.(founding.Refuse); ok {
-			return r.Why
-		}
-	}
-	return ""
 }

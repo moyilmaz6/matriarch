@@ -98,7 +98,7 @@ func lead(k Knowledge, h Hearsay) Decision {
 	case outside(k) && settled(k), handedOver(k):
 		return do(StepDown{})
 	case k.Closed.closed() && k.Closed.Waited && !k.Log.Handed():
-		return do(Reopen{"the switch was not asked for again within twice primaryLost"})
+		return do(Reopen{NotAskedAgain})
 	}
 	var d Decision
 	if rule := CommitRule(k); !rule.Equal(k.Postgres.Rule) {
@@ -111,7 +111,7 @@ func lead(k Knowledge, h Hearsay) Decision {
 		d.Steps = append(d.Steps, Wait{"the membership change waits for confirmation by the majority"})
 	case !settled(k):
 		d.Steps = append(d.Steps, Wait{"the term start waits for confirmation by the majority"})
-	case !switchConfirmed(k):
+	case !SwitchConfirmed(k):
 		d.Steps = append(d.Steps, Wait{"the switch record waits for confirmation by the majority"})
 	case k.Postgres.Subscription != "" && !k.Postgres.Applying:
 		d.Steps = append(d.Steps, Apply{})
