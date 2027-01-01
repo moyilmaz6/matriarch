@@ -131,7 +131,7 @@ func (l *listing) deletions(now time.Time, keep time.Duration) (filings, keys []
 	if newest.Empty() {
 		return nil, nil
 	}
-	started := newest.Began
+	started := l.copies[slices.IndexFunc(l.copies, func(e *entry) bool { return e.copy.Name == newest.Name })].started
 	cutoff := moment(now.Add(-keep))
 	var kept []*entry
 	alive := map[cluster.Moment]bool{}
@@ -143,18 +143,18 @@ func (l *listing) deletions(now time.Time, keep time.Duration) (filings, keys []
 			goes = true
 		case e.copy.Name == newest.Name || e.waiting:
 		case !e.finished:
-			goes = started > e.copy.Began
+			goes = started > e.started
 		default:
 			goes = e.copy.Taken < cutoff
 		}
 		if !goes {
-			alive[e.copy.Began] = true
+			alive[e.started] = true
 			if e.finished {
 				kept = append(kept, e)
 			}
 			continue
 		}
-		gone[e.copy.Began] = true
+		gone[e.started] = true
 		if !e.filed {
 			filings = append(filings, deletedCopyKey(e.copy.Name))
 		}

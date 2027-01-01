@@ -297,7 +297,7 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 		}
 		if n == s {
 			run.part.abandoned = abandoned
-			run.part.note = strings.TrimSpace(r.note + " " + run.part.note)
+			run.part.note = r.note
 			if r.asks != "" {
 				run.part.asks = append(run.part.asks, r.asks)
 			}
@@ -663,11 +663,11 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	if lowers && primary != nil && slices.ContainsFunc(resolved(u, um, primary.Matched), func(s status.Setting) bool { return s.Note != "" }) {
 		wanted, build = follows, "a setting every standby matches is lowered below what the primary runs"
 	}
-	place := c.placeOf(rs.Name)
-	if place.Unsafe != "" && build != "" {
-		held = append(held, build+"; no new cluster is built: "+place.Unsafe)
+	unsafe := c.unsafe(rs.Name)
+	if unsafe != "" && build != "" {
+		held = append(held, build+"; no new cluster is built: "+unsafe)
 	}
-	undecided := current.Empty() || place.Unsafe != "" || rs.Postgres.Image != u.Postgres.Image && (!uKnown || !pKnown) || lowers && primary == nil
+	undecided := current.Empty() || unsafe != "" || rs.Postgres.Image != u.Postgres.Image && (!uKnown || !pKnown) || lowers && primary == nil
 	if kind(wanted) == "back" {
 		from, stopped := at.records.Of[current.FromCluster].Birth, !at.records.Of[current.FromCluster].End.Empty()
 		var holds cluster.Holds
@@ -774,9 +774,6 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 		}
 	}
 
-	if kind(wanted) == "moves" && !undecided {
-		serving.note = report.Closed(place.Holds.Newest, primary)
-	}
 	serving.count = at.wayBack(current, rs.Change.CountImage)
 	serving.held = strings.Join(held, " ")
 	st.runs[s], st.parts[s] = rs, serving
@@ -848,14 +845,14 @@ func (c *Controller) servesStill(serving string) bool {
 	return p != nil && p.Serves
 }
 
-func (c *Controller) placeOf(name string) cluster.PlaceState {
+func (c *Controller) unsafe(name string) string {
 	run := c.run(name)
 	if run == nil {
-		return cluster.PlaceState{}
+		return ""
 	}
 	run.watch.mu.Lock()
 	defer run.watch.mu.Unlock()
-	return run.watch.read.place
+	return run.watch.read.place.Unsafe
 }
 
 func (c *Controller) running(name string) cluster.ClusterID {
