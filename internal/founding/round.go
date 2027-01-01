@@ -59,7 +59,7 @@ func claim(k Knowledge) Decision {
 		return wait(err.Error())
 	}
 	id := cluster.Identity{
-		Founder: k.Self, Membership: membership, From: origin(from), Until: k.Intent.Until,
+		Name: k.Intent.Name, Founder: k.Self, Membership: membership, From: origin(from), Until: k.Intent.Until,
 		FromCluster: from.Cluster, FromTerm: from.History.Term, Endpoint: k.Intent.Endpoint,
 	}
 	if k.Intent.Kind == Recovering {

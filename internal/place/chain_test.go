@@ -53,6 +53,13 @@ func (l ledger) end(id, handedTo cluster.ClusterID) {
 	l.must(l.under("").Stop(l.t.Context(), cluster.Stopped{Cluster: id, HandedTo: handedTo}))
 }
 
+func (l ledger) forget(id cluster.ClusterID) {
+	l.t.Helper()
+	c, err := l.under("").client(l.store)
+	l.must(err)
+	l.must(c.Delete(l.t.Context(), string(id)+"/"+openedKey))
+}
+
 func (l ledger) dayOne(id cluster.ClusterID) {
 	l.claim(cluster.Identity{Cluster: id})
 	l.found(id, "")
@@ -223,4 +230,45 @@ func idsOf(births []cluster.Identity) []cluster.ClusterID {
 		ids = append(ids, b.Cluster)
 	}
 	return ids
+}
+
+// Counting a database that never opened makes a loss out of a build; leaving out one that did loses its writes.
+func TestADatabaseMayTakeWritesOnlyOnceTheStoreSaysSo(t *testing.T) {
+	was := func(b cluster.Identity) cluster.Identity { return b }
+	is := func(b cluster.Identity) cluster.Identity { b.Name = "orders-2"; return b }
+	first, follower := cluster.Identity{Cluster: "b"}, cluster.Identity{Cluster: "b", FromCluster: "a", Follows: true}
+	for name, tc := range map[string]struct {
+		write func(ledger)
+		want  bool
+	}{
+		"before its first copy":            {func(l ledger) { l.claim(is(first)) }, false},
+		"with its first copy":              {func(l ledger) { l.claim(is(first)); l.found("b", "") }, true},
+		"an upgrade that follows":          {func(l ledger) { l.claim(is(follower)); l.found("b", "") }, false},
+		"an upgrade the old one ended for": {func(l ledger) { l.claim(is(follower)); l.found("b", ""); l.end("a", "b") }, false},
+		"an upgrade that opened": {func(l ledger) {
+			l.claim(is(follower))
+			l.must(l.under("").Open(t.Context(), cluster.Opened{Cluster: "b"}))
+		}, true},
+		"before the file, its first copy":   {func(l ledger) { l.claim(was(first)); l.found("b", ""); l.forget("b") }, true},
+		"before the file, no copy":          {func(l ledger) { l.claim(was(first)) }, false},
+		"before the file, it still follows": {func(l ledger) { l.claim(was(follower)); l.found("b", "") }, false},
+		"before the file, it took over":     {func(l ledger) { l.claim(was(follower)); l.found("b", ""); l.end("a", "b") }, true},
+		"before the file, another took over": {func(l ledger) {
+			l.claim(was(follower))
+			l.found("b", "")
+			l.end("a", "c")
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := s3test.NewServer()
+			defer server.Close()
+			l := ledger{t: t, store: server.URL + "/bucket"}
+			tc.write(l)
+			got, err := l.under("").Opened(t.Context(), "b")
+			l.must(err)
+			if got != tc.want {
+				t.Fatalf("opened %v, want %v", got, tc.want)
+			}
+		})
+	}
 }

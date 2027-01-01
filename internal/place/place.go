@@ -32,6 +32,7 @@ const (
 	identityKey  = "identity.json"
 	foundedKey   = "founded.json"
 	lossKey      = "loss.json"
+	openedKey    = "opened.json"
 	stoppedKey   = "stopped.json"
 	onceKey      = "written-once"
 )
@@ -401,11 +402,40 @@ func (p *Place) Found(ctx context.Context, f cluster.Founded, stops cluster.Clus
 			return err
 		}
 	}
+	birth, err := p.Identity(ctx, f.Cluster)
+	if err != nil {
+		return err
+	}
+	if !birth.Follows {
+		if err := p.Open(ctx, cluster.Opened{Cluster: f.Cluster}); err != nil {
+			return err
+		}
+	}
 	err = writeOnce(ctx, c.In(string(f.Cluster)), foundedKey, f)
 	if errors.Is(err, s3.ErrExists) {
 		return fmt.Errorf("found %s: %w", f.Cluster, cluster.ErrTaken)
 	}
 	return failed(err)
+}
+
+func (p *Place) Opened(ctx context.Context, id cluster.ClusterID) (bool, error) {
+	c, err := p.client(p.cfg.Places().Store)
+	if err != nil {
+		return false, err
+	}
+	opened, err := readJSON[cluster.Opened](ctx, c.In(string(id)), openedKey)
+	if err != nil || opened.Cluster != "" {
+		return err == nil, failed(err)
+	}
+	return p.openedBefore(ctx, c, id)
+}
+
+func (p *Place) Open(ctx context.Context, o cluster.Opened) error {
+	c, err := p.client(p.cfg.Places().Store)
+	if err != nil {
+		return err
+	}
+	return failed(writeOnce(ctx, c.In(string(o.Cluster)), openedKey, o))
 }
 
 func (p *Place) Holds(ctx context.Context, id cluster.ClusterID) (cluster.Holds, error) {
@@ -611,7 +641,7 @@ func (p *Place) Reseal(ctx context.Context) error {
 	}
 	markers := slices.Clone(claimKeys)
 	for _, id := range ids {
-		for _, key := range []string{identityKey, foundedKey, lossKey, stoppedKey} {
+		for _, key := range []string{identityKey, foundedKey, openedKey, lossKey, stoppedKey} {
 			markers = append(markers, string(id.Cluster)+"/"+key)
 		}
 	}

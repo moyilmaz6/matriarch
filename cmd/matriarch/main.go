@@ -540,16 +540,16 @@ func intent(cfg rendered.Config) founding.Intent {
 		for i, lost := range cfg.Recover.Lost {
 			declared[i] = founding.Declaration{Member: cluster.MemberID(lost), By: cfg.Recover.By}
 		}
-		return founding.Intent{Kind: founding.Recovering, Declared: declared, Store: cfg.Archive.Store, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
+		return founding.Intent{Kind: founding.Recovering, Name: cfg.Name, Declared: declared, Store: cfg.Archive.Store, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
 	case cfg.New && cfg.Change.Follows != "":
-		return founding.Intent{Kind: founding.Following, Named: cfg.Change.Follows, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
+		return founding.Intent{Kind: founding.Following, Name: cfg.Name, Named: cfg.Change.Follows, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
 	case cfg.New && cfg.Change.TakesOver != "" && len(cfg.Archive.RestoreFrom) > 0:
 		_, takesOver, _ := cluster.FolderOf(cfg.Change.TakesOver)
-		return founding.Intent{Kind: founding.Moving, TakesOver: takesOver, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
+		return founding.Intent{Kind: founding.Moving, Name: cfg.Name, TakesOver: takesOver, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
 	case cfg.New && len(cfg.Archive.RestoreFrom) > 0:
-		return founding.Intent{Kind: founding.Restoring, Until: moment(cfg.Archive.RestoreUntil), Endpoint: endpoint}
+		return founding.Intent{Kind: founding.Restoring, Name: cfg.Name, Until: moment(cfg.Archive.RestoreUntil), Endpoint: endpoint}
 	case cfg.New:
-		return founding.Intent{Kind: founding.DayOne, Endpoint: endpoint}
+		return founding.Intent{Kind: founding.DayOne, Name: cfg.Name, Endpoint: endpoint}
 	}
 	return founding.Intent{}
 }

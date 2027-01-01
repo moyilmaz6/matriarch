@@ -72,7 +72,7 @@ func buildAhead(k Knowledge) Decision {
 		return wait(err.Error())
 	}
 	return do(Claim{cluster.Identity{
-		Founder: k.Self, Membership: membership, From: origin(from),
+		Name: k.Intent.Name, Founder: k.Self, Membership: membership, From: origin(from),
 		FromCluster: from.Cluster, FromTerm: from.History.Term, TakesOver: k.Intent.TakesOver,
 		Follows: k.Intent.Kind == Following, Endpoint: k.Intent.Endpoint,
 	}})

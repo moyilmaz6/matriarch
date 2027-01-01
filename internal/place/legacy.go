@@ -34,3 +34,16 @@ func (p *Place) tookOver(ctx context.Context, c *seal.Store, ended cluster.Clust
 	}
 	return "", fmt.Errorf("%w: %s came after %s", chain.ErrAmbiguous, names(took), ended)
 }
+
+func (p *Place) openedBefore(ctx context.Context, c *seal.Store, id cluster.ClusterID) (bool, error) {
+	birth, err := readJSON[cluster.Identity](ctx, c.In(string(id)), identityKey)
+	if err != nil || birth.Empty() || birth.Name != "" {
+		return false, failed(err)
+	}
+	if birth.Follows {
+		end, err := readJSON[cluster.Stopped](ctx, c.In(string(birth.FromCluster)), stoppedKey)
+		return end.HandedTo == id, failed(err)
+	}
+	founded, err := readJSON[cluster.Founded](ctx, c.In(string(id)), foundedKey)
+	return !founded.Empty(), failed(err)
+}

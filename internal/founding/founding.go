@@ -26,6 +26,7 @@ const (
 
 type Intent struct {
 	Kind        Kind
+	Name        string
 	Until       cluster.Moment
 	Declared    []Declaration
 	Named       string

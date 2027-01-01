@@ -707,6 +707,7 @@ func (a *Member) statusAnswer() cluster.StatusAnswer {
 		Founding:        a.founding.waits,
 		Refused:         cmp.Or(a.founding.refused, a.switchRefused()),
 		Unread:          a.unread && !a.founding.on,
+		Ended:           a.stopping.Ended(a.known.Log.Cluster),
 		Lag:             a.reads.lag,
 		Handover:        a.known.Log.LastHandover(),
 		Restart:         a.known.Postgres.Restart,

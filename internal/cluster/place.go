@@ -19,6 +19,7 @@ type Moment int64
 
 type Identity struct {
 	Cluster     ClusterID
+	Name        string `json:",omitzero"`
 	Founder     MemberID
 	Membership  Membership
 	From        string
@@ -59,6 +60,9 @@ type Founded struct {
 }
 
 func (f Founded) Empty() bool { return f.Cluster == "" }
+
+// Opened says that this database may take writes and that the store holds everything it starts with.
+type Opened struct{ Cluster ClusterID }
 
 type Copy struct {
 	Name   string

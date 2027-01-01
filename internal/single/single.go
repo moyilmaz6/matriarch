@@ -291,6 +291,12 @@ func (s *Single) run(ctx context.Context, log cluster.Log, state cluster.Postgre
 		return s.writeTermStart(within, log)
 	}
 	s.body.Confirm(own(log))
+	if !s.stopping.Opened(log.Cluster) {
+		s.unserve()
+		s.stopping.Open(within, log.Cluster, cluster.History{Term: log.History().Term, End: log.TermAt})
+		s.body.Wait("its folder does not say yet that it may take writes")
+		return nil
+	}
 	s.open = true
 	s.body.SetAccess(true)
 	s.serves = true
@@ -393,6 +399,7 @@ func (s *Single) statusAnswer() cluster.StatusAnswer {
 		Founding:        s.founding.waits,
 		Refused:         s.founding.refused,
 		Unread:          s.unread,
+		Ended:           s.stopping.Ended(s.known.Cluster),
 		Lag:             lag,
 		Restart:         s.postgres.Restart,
 		Lowered:         s.postgres.Lowered,

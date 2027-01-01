@@ -128,6 +128,7 @@ type StatusAnswer struct {
 	Founding        string
 	Refused         string
 	Unread          bool
+	Ended           bool
 	Lag             int64
 	Streaming       []MemberID
 	Retired         []MemberID

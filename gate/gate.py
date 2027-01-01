@@ -175,7 +175,8 @@ def read_store(cluster, name):
 def claims_of(cluster):
     code, body = s3("GET", f"{BUCKET}?list-type=2&prefix={cluster.prefix}/foundings/")
     keys = [c.split("</Key>")[0] for c in body.split("<Key>")[1:]] if code == 200 else []
-    return [json.loads(b) for k in keys if (b := read_store(cluster, k[len(cluster.prefix) + 1:]))]
+    claims = [json.loads(b) for k in keys if (b := read_store(cluster, k[len(cluster.prefix) + 1:]))]
+    return [c for c in claims if c.get("Name") == cluster.name]
 
 
 def folder(cluster):
@@ -314,6 +315,7 @@ class Cluster:
     def __init__(self, name, binaries, members=3, archive=None, store="", key=KEY):
         self.name = PREFIX + name
         self.prefix = f"{store or name}-{RUN}"
+        self.store = store or name
         self.place = f"http://{S3}:7070/{BUCKET}/{self.prefix}"
         self.binaries = binaries
         self.members = []
@@ -1713,7 +1715,7 @@ def scenario_recover(cluster, writer):
     check("recover: the declaration has the shape the question prints: the lost members in recover.lost and the old cluster's folder, <store>/<old cluster id>, in archive.restoreFrom",
           f"{cluster.place}/{old_id}" == folder_url(cluster) and set(lines["recover"]["lost"]) == {m.identity for m in lost},
           f"restoreFrom {lines['archive']['restoreFrom']}, folder {folder_url(cluster)}")
-    second = Cluster(cluster.name[len(PREFIX):], cluster.binaries, archive=lines["archive"], store=cluster.prefix.removesuffix(f"-{RUN}"))
+    second = Cluster(cluster.name[len(PREFIX):], cluster.binaries, archive=lines["archive"], store=cluster.store)
     second.config.update({"new": False, "recover": lines["recover"]})
     second.password = cluster.password
     second.write_config()
@@ -1790,8 +1792,8 @@ def scenario_follow(cluster, writer):
                  "; ".join(first_line(err) for ok, _, err in made if not ok)):
         return
     wait_shipped(cluster, the_primary(cluster), "the first cluster ships the log that made them, so green's check on its disks built ahead sees them")
-    green = Cluster("green-follow", cluster.binaries, archive={"restoreFrom": [folder_url(cluster)]})
-    green.config.update({"endpoint": cluster.name, "change": {"follows": cluster.name, "followsMembers": cluster.name}})
+    green = Cluster("green-follow", cluster.binaries, archive={"restoreFrom": [folder_url(cluster)]}, store=cluster.store)
+    green.config.update({"endpoint": cluster.name, "change": {"built": True, "follows": cluster.name, "followsMembers": cluster.name}})
     green.write_config()
     green.authority, green.ca, green.password, green.controller = cluster.authority, cluster.ca, cluster.password, controller_tls(cluster)
     docker("cp", green.config_file(), f"{CLIENT}:/tmp/{green.name}.json")
@@ -1901,8 +1903,8 @@ def release_switch(cluster):
 
 
 def green_follows(cluster, label):
-    green = Cluster(f"green-{label}", cluster.binaries, archive={"restoreFrom": [folder_url(cluster)]})
-    green.config.update({"endpoint": cluster.config.get("endpoint", cluster.name), "change": {"follows": cluster.name, "followsMembers": cluster.name}})
+    green = Cluster(f"green-{label}", cluster.binaries, archive={"restoreFrom": [folder_url(cluster)]}, store=cluster.store)
+    green.config.update({"endpoint": cluster.config.get("endpoint", cluster.name), "change": {"built": True, "follows": cluster.name, "followsMembers": cluster.name}})
     green.write_config()
     green.authority, green.ca, green.password, green.controller = cluster.authority, cluster.ca, cluster.password, controller_tls(cluster)
     docker("cp", green.config_file(), f"{CLIENT}:/tmp/{green.name}.json")

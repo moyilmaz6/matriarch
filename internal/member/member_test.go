@@ -70,7 +70,13 @@ func (place) Stopped(context.Context, cluster.ClusterID) (cluster.Stopped, error
 	return cluster.Stopped{}, cluster.ErrUnreachable
 }
 
+func (place) Opened(context.Context, cluster.ClusterID) (bool, error) {
+	return false, cluster.ErrUnreachable
+}
+
 type read struct{ place }
+
+func (read) Opened(context.Context, cluster.ClusterID) (bool, error) { return true, nil }
 
 func (read) Stopped(context.Context, cluster.ClusterID) (cluster.Stopped, error) {
 	return cluster.Stopped{}, nil

@@ -156,6 +156,9 @@ func (a *Member) follow(ctx context.Context, k safety.Knowledge) {
 func (a *Member) takeSwitch(ctx context.Context, k safety.Knowledge, broken string) []cluster.Message {
 	var asks []cluster.Message
 	s, heard := a.servingPrimary()
+	if !a.stopping.Copied(ctx, k.Log.Cluster) {
+		return nil
+	}
 	if broken == "" || heard && s.Follows.Cluster == k.Log.Cluster && s.Number > k.Log.Number() {
 		to := cluster.Follows{Cluster: k.Log.Cluster, Name: a.wanted.Name}
 		asks = append(asks, cluster.YesRequest{Act: cluster.Act{ID: "switch-" + a.wanted.Name, Kind: cluster.Switch, Follower: k.Postgres.Subscription, To: to}})

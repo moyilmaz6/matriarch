@@ -49,12 +49,12 @@ func (a *Member) newPrimaryRun() {
 }
 
 func (a *Member) decideOpen(ctx context.Context, k safety.Knowledge) {
-	stopped := a.wanted.Stop
 	a.unread = false
-	if !stopped && !k.Log.Handed() && k.Log.Cluster != "" {
-		var known bool
-		stopped, known = a.stopping.Stopped(ctx, k.Log.Cluster)
-		a.unread = !known
+	stopped := a.wanted.Stop
+	if k.Log.Cluster != "" {
+		ended, known := a.stopping.Stopped(ctx, k.Log.Cluster)
+		a.unread = !known && !stopped && !k.Log.Handed()
+		stopped = stopped || ended
 	}
 	if !k.Postgres.Primary {
 		a.newPrimaryRun()
@@ -64,6 +64,10 @@ func (a *Member) decideOpen(ctx context.Context, k safety.Knowledge) {
 		a.switching.closed = closed{}
 	}
 	open := safety.Open(k) && !stopped && !a.unread
+	if open && !a.stopping.Opened(k.Log.Cluster) {
+		open = false
+		a.stopping.Open(ctx, k.Log.Cluster, cluster.History{Term: k.Log.History().Term, End: max(k.Log.TermAt, k.Log.SwitchAt())})
+	}
 	a.open = open
 	a.body.SetAccess(open)
 	if n := k.Log.Number(); open && n > a.switching.served {
