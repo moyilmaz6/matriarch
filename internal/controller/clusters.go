@@ -595,6 +595,10 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	s := at.serving
 	have, ok := clusters[s]
 	current := at.births[s]
+	if at.rebuilds() {
+		last := at.chain[at.last-1]
+		current.Membership, current.Major, current.Image = last.Membership, last.Major, last.Image
+	}
 	if !ok || u.Replicas() {
 		p := part{serving: true}
 		if !u.Replicas() {
@@ -611,9 +615,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 		return st, nil
 	}
 	if at.rebuilds() {
-		last := at.chain[at.last-1]
-		current.Membership, current.Major, current.Image = last.Membership, last.Major, last.Image
-		st.runs[s], st.parts[s] = render(u, s, have, current), part{serving: true, major: last.Major}
+		st.runs[s], st.parts[s] = render(u, s, have, current), part{serving: true, major: current.Major}
 		return st, nil
 	}
 	rs := render(u, s, have, current)

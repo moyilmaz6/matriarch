@@ -54,6 +54,7 @@ type Follower struct {
 type Recovery struct {
 	Goes, Born bool
 	Needs      int
+	Source     cluster.MemberID
 	Waits      []cluster.MemberID
 	Before     []cluster.ClusterID
 	Late       []int
@@ -322,8 +323,11 @@ func Decide(k Knowledge) Change {
 	}
 	if k.Whole {
 		for i, s := range k.Slots {
-			if a := s.Standing; a != nil && !s.Pod.Deleting && v.Membership.Removed(a.Status.Member) && v.contained(a.Status) {
+			if a := s.Standing; a != nil && !s.Pod.Deleting && a.Status.Cluster == v.Cluster && v.Membership.Removed(a.Status.Member) {
 				id := a.Status.Member
+				if !v.contained(a.Status) {
+					return SetAside{Slot: i, Why: fmt.Sprintf("the disk of %s, which was removed and holds log that this database does not", id)}
+				}
 				return Take{Act: cluster.Act{ID: "erase-" + string(id), Kind: cluster.EraseDisk, Member: id}, Slot: i, Disk: s.Disk}
 			}
 		}
@@ -609,6 +613,11 @@ func rebuildDisks(k Knowledge) Change {
 	}
 	if r.Born || empty >= r.Needs {
 		return wait(k.Slots[:], false, "the database is rebuilt")
+	}
+	for i, s := range k.Slots {
+		if s.Pod.Exists && !emptyDisk(s) && !s.Leaving && s.member() != r.Source {
+			return SetLeaving{Slot: i, Leaving: true}
+		}
 	}
 	if slot, ok := emptySlot(k); ok {
 		return CreateDisk{Slot: slot}

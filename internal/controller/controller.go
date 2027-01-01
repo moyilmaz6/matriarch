@@ -821,7 +821,8 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *judged, now time.Time
 		if r := read.place.Rebuild; !r.Empty() {
 			k.Declared = r.Left.Lost
 			k.Recovery.Goes, k.Recovery.Born, k.Recovery.Waits = true, id.Born(), r.Answer.Waits
-			k.Recovery.Needs = founding.Empties(k.Members, c.rebuildSource(*k, read), r.Answer.Waits)
+			source := c.rebuildSource(*k, read)
+			k.Recovery.Needs, k.Recovery.Source = founding.Empties(k.Members, source, r.Answer.Waits), source.Member
 		}
 	}
 	v := housekeeping.Look(*k)
@@ -1451,6 +1452,8 @@ func leavingCause(k housekeeping.Knowledge, slot int) (cluster.MemberID, string)
 		member = s.Standing.Status.Member
 	}
 	switch {
+	case k.Recovery.Goes:
+		return member, "the database is rebuilt, and this disk is not what it starts from"
 	case s.Standing != nil && s.Standing.Status.NeedsReplacing:
 		return member, "it asks to be replaced"
 	case s.Standing != nil && s.Standing.Status.Exited != "":
