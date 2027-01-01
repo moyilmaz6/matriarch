@@ -569,12 +569,9 @@ func render(u config.Config, n int, o objects, birth cluster.Identity) rendered.
 			}
 		}
 	}
-	if n == 1 && !last.Recover.Empty() {
-		// The pods of v0.2.6 find their database by the lines of its recovery.
-		r.New, r.Recover = last.New, last.Recover
-		r.Archive.RestoreFrom, r.Archive.RestoreUntil = last.Archive.RestoreFrom, last.Archive.RestoreUntil
-	}
-	if n > 1 {
+	if n == 1 {
+		keepRecovery(&r, last)
+	} else {
 		r.New, r.Change.Built = true, true
 		r.Archive.RestoreFrom, r.Archive.RestoreUntil = nil, config.Time{}
 		if birth.FromCluster != "" {

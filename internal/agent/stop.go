@@ -218,11 +218,9 @@ func (s *Stopping) named(ctx context.Context, id, old cluster.ClusterID, before 
 	}
 	if end.Empty() {
 		if before.Empty() {
-			holds, err := s.place.Holds(ctx, old)
-			if err != nil {
+			if before, err = s.olderEnd(ctx, old, id); err != nil {
 				return err
 			}
-			before = cluster.Stopped{Cluster: old, History: holds.Shipped, HandedTo: id}
 		}
 		if err := s.place.Stop(ctx, before); err != nil && !errors.Is(err, cluster.ErrTaken) {
 			return err
@@ -239,19 +237,10 @@ func (s *Stopping) End(ctx context.Context, log cluster.Log) {
 	end := log.Ended()
 	s.run(ctx, func(ctx context.Context) (bool, error) {
 		if end.Empty() {
-			through := cluster.History{Term: log.History().Term, End: max(log.SwitchAt(), log.TermAt)}
-			holds, err := s.place.Holds(ctx, log.Cluster)
-			switch {
-			case err != nil:
-				return false, err
-			case holds.Shipped.Behind(through):
-				return false, fmt.Errorf("the store holds the log up to %s on history number %d, short of the switch at %s", holds.Shipped.End, holds.Shipped.Term, through.End)
-			}
-			last, at, err := s.log.LastRecord(ctx, through.Term, holds.Shipped.End)
-			if err != nil {
+			var err error
+			if end, err = s.endInLog(ctx, log); err != nil {
 				return false, err
 			}
-			end = cluster.Stopped{Cluster: log.Cluster, History: cluster.History{Term: through.Term, End: at}, Last: last, HandedTo: log.Follows().Cluster}
 		}
 		return true, s.place.Stop(ctx, end)
 	}, func(bool) {
