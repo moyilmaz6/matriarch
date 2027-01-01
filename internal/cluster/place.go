@@ -94,6 +94,7 @@ type Copy struct {
 	Term   Term
 	Start  Position
 	End    Position
+	Began  Moment
 	Taken  Moment
 	System uint64
 }

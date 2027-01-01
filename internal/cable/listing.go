@@ -38,7 +38,6 @@ type proof struct {
 
 type entry struct {
 	copy     cluster.Copy
-	started  cluster.Moment
 	keys     []string
 	manifest string
 	ahead    string
@@ -166,8 +165,8 @@ func read(objects []s3.Object) listing {
 		} else if name, file, ok := copyOf(o.Key); ok {
 			e, ok := copies[name]
 			if !ok {
-				started, _ := parseMoment(name)
-				e = &entry{copy: cluster.Copy{Name: name}, started: started}
+				began, _ := parseMoment(name)
+				e = &entry{copy: cluster.Copy{Name: name, Began: began}}
 				copies[name] = e
 			}
 			e.keys = append(e.keys, o.Key)
@@ -198,7 +197,7 @@ func read(objects []s3.Object) listing {
 		l.copies = append(l.copies, e)
 	}
 	slices.SortFunc(l.copies, func(x, y *entry) int {
-		return cmp.Or(cmp.Compare(x.copy.Taken, y.copy.Taken), cmp.Compare(x.started, y.started))
+		return cmp.Or(cmp.Compare(x.copy.Taken, y.copy.Taken), cmp.Compare(x.copy.Began, y.copy.Began))
 	})
 	for i := range l.pieces {
 		l.pieces[i].filed = l.isFiled(l.pieces[i].Piece)

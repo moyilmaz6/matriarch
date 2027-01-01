@@ -327,3 +327,17 @@ func WriteStatus(w io.Writer, r Report, now time.Time) error {
 	}
 	return json.NewEncoder(w).Encode(s)
 }
+
+// Closed is how long the application has to wait while a database moves into one of another size, which opens with its first full copy in the storage. It is a forecast, and nothing is decided by it.
+func Closed(last cluster.Copy, primary *cluster.StatusAnswer) string {
+	size := "The size of the database is not known"
+	if primary != nil && primary.DiskUsed > 0 {
+		size = fmt.Sprintf("It uses %.1f GB of its disk", float64(primary.DiskUsed)/1e9)
+	}
+	says := "This change closes the database to the application until a full copy of the new one is in the storage. " + size
+	if last.Empty() {
+		return says + ", and how long a full copy of it takes is not known yet."
+	}
+	took := time.Duration(last.Taken-last.Began) * time.Microsecond
+	return fmt.Sprintf("%s, and its last full copy took %s: expect it to be closed for about that long, and for the seconds that the switch itself takes.", says, max(took.Round(time.Second), time.Second))
+}
