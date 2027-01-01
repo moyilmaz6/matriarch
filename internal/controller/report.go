@@ -492,7 +492,7 @@ func refusals(k housekeeping.Knowledge, v housekeeping.View, day badDay) []strin
 	if day.outcome.Verdict == founding.Refused && day.outcome.Why != "" && !slices.ContainsFunc(says, func(s string) bool { return strings.HasPrefix(s, day.outcome.Why) }) {
 		says = append(says, day.outcome.Why+".")
 	}
-	if why := day.place.Refused; why != "" && !slices.ContainsFunc(says, func(s string) bool { return strings.HasPrefix(s, why) }) {
+	if why := cmp.Or(day.place.Refused, day.place.Unsafe); why != "" && !slices.ContainsFunc(says, func(s string) bool { return strings.HasPrefix(s, why) }) {
 		says = append(says, why+".")
 	}
 	return says

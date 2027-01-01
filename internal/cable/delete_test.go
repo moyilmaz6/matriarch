@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/seal"
 )
 
-func TestDeleteFoldersDeletesOnlyTheExpiredStoppedFolder(t *testing.T) {
+func TestDeleteFoldersDeletesOnlyWhatIsOverAndExpired(t *testing.T) {
 	server := s3test.NewServer()
 	defer server.Close()
 	store := server.URL + "/bucket"
@@ -33,7 +34,7 @@ func TestDeleteFoldersDeletesOnlyTheExpiredStoppedFolder(t *testing.T) {
 	piece, fence := "abc/"+pieceKey(Piece{Number: 1, Segment: segment, From: 0}), "abc/"+pieceKey(Piece{Number: 1, Segment: segment, From: 16})
 	kept := []string{
 		"abc/" + stoppedMarker, "abc/identity.json", "abc/log/1", fence, "abcd/" + stoppedMarker, "abcd/identity.json", "live/identity.json", "live/log/1",
-		"foundings/m.json", "certificates/e/i/request.json", "unstopped/identity.json", "unstopped/log/1",
+		"foundings/m.json", "certificates/e/i/request.json", "open/identity.json", "open/opened.json", "open/log/1", "givenup/identity.json",
 	}
 	for _, key := range kept {
 		body := []byte("x")
@@ -44,12 +45,14 @@ func TestDeleteFoldersDeletesOnlyTheExpiredStoppedFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := client.Put(ctx, piece, make([]byte, seal.ObjectOverhead+16), s3.Always); err != nil {
-		t.Fatal(err)
+	for _, key := range []string{piece, strings.Replace(piece, "abc/", "givenup/", 1)} {
+		if err := client.Put(ctx, key, make([]byte, seal.ObjectOverhead+16), s3.Always); err != nil {
+			t.Fatal(err)
+		}
 	}
 	c := New(Config{Store: func() string { return store }, Credentials: creds, Keep: time.Hour}, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	expired := moment(time.Now().Add(-2 * time.Hour))
-	if err := c.DeleteFolders(ctx, map[cluster.ClusterID]cluster.Moment{"abc": expired, "unstopped": expired}); err != nil {
+	if err := c.DeleteFolders(ctx, map[cluster.ClusterID]cluster.Moment{"abc": expired, "open": expired, "givenup": expired}); err != nil {
 		t.Fatal(err)
 	}
 	objects, err := client.List(ctx, "")

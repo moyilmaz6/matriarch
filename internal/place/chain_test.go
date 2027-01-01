@@ -177,6 +177,12 @@ func TestTheCurrentDatabaseIsFoundFromWhatTheStoreHolds(t *testing.T) {
 			l.claimRecovery("b", "a")
 			l.recover("c", "a")
 		}, want: []cluster.ClusterID{"a", "c"}},
+		"an upgrade took over and a recovery of the old one did too": {write: func(l ledger) {
+			l.dayOne("a")
+			l.upgrade("b", "a")
+			l.claimRecovery("c", "a")
+			l.found("c", "")
+		}, err: chain.ErrAmbiguous},
 		"two recoveries were claimed and none got its first copy": {write: func(l ledger) {
 			l.dayOne("a")
 			l.claimRecovery("b", "a")

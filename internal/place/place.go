@@ -24,7 +24,7 @@ import (
 
 var (
 	ErrOtherCluster = errors.New("the place belongs to another cluster")
-	errRewrites     = errors.New("the database does not run")
+	errRewrites     = errors.New("nothing new is made in it")
 )
 
 const (
@@ -145,30 +145,32 @@ func (p *Place) rebuilt(ctx context.Context, c *seal.Store, places Places, claim
 			return claim.Cluster, err
 		}
 	}
-	walked, err := p.walkFrom(ctx, c, start, places.Name)
-	var last cluster.ClusterID
-	for i, b := range walked {
-		if i > 0 && !b.Rebuilds() {
-			break
-		}
-		last = b.Cluster
-	}
-	return last, err
-}
-
-func (p *Place) walkFrom(ctx context.Context, c *seal.Store, start cluster.ClusterID, name string) ([]cluster.Identity, error) {
-	if start == "" {
-		return p.Chain(ctx, name)
-	}
 	_, births, shut, err := p.claims(ctx, c)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	walked, err := p.walk(ctx, c, cluster.Identity{Cluster: start}, births)
-	if err != nil {
-		return nil, errors.Join(err, shut)
+	firsts := []cluster.Identity{{Cluster: start}}
+	if start == "" {
+		if firsts, err = p.firsts(ctx, c, places.Name, births); err != nil {
+			return "", err
+		}
 	}
-	return walked, nil
+	rebuilt := func(b cluster.Identity) bool { return b.Rebuilds() }
+	var last []cluster.ClusterID
+	for _, first := range firsts {
+		walked, err := chain.Walk(first, births, p.successor(ctx, c, births), rebuilt)
+		if err != nil {
+			return "", errors.Join(err, shut)
+		}
+		last = append(last, walked[len(walked)-1].Cluster)
+	}
+	switch len(last) {
+	case 0:
+		return "", shut
+	case 1:
+		return last[0], nil
+	}
+	return "", fmt.Errorf("%w: %s are all named %s", chain.ErrAmbiguous, names(last), places.Name)
 }
 
 func (p *Place) Folder(ctx context.Context) (cluster.ClusterID, error) {
@@ -221,13 +223,16 @@ func (p *Place) proveWrittenOnce(ctx context.Context) error {
 }
 
 func (p *Place) State(ctx context.Context) (cluster.PlaceState, error) {
-	switch err := p.proveWrittenOnce(ctx); {
-	case errors.Is(err, errRewrites):
-		return cluster.PlaceState{Refused: err.Error()}, nil
-	case err != nil:
-		return cluster.PlaceState{}, err
-	}
+	unsafe := p.proveWrittenOnce(ctx)
 	c, id, claimed, err := p.own(ctx)
+	if err != nil || id == "" {
+		switch {
+		case errors.Is(unsafe, errRewrites):
+			return cluster.PlaceState{Refused: unsafe.Error()}, nil
+		case unsafe != nil:
+			return cluster.PlaceState{}, unsafe
+		}
+	}
 	switch {
 	case errors.Is(err, seal.ErrNotOurKey):
 		return refused(err), nil
@@ -239,6 +244,13 @@ func (p *Place) State(ctx context.Context) (cluster.PlaceState, error) {
 	state, err := p.read(ctx, c, id)
 	if err == nil && state.Refused == "" {
 		state.Claimed = claimed
+	}
+	switch {
+	case !errors.Is(unsafe, errRewrites):
+	case state.Founded.Empty():
+		return cluster.PlaceState{Refused: unsafe.Error()}, nil
+	default:
+		state.Unsafe = unsafe.Error()
 	}
 	return state, err
 }
@@ -343,6 +355,9 @@ func (p *Place) Claimed(ctx context.Context, mark string) (cluster.Identity, err
 }
 
 func (p *Place) Claim(ctx context.Context, id cluster.Identity) error {
+	if err := p.proveWrittenOnce(ctx); err != nil {
+		return err
+	}
 	id.Major = p.cfg.Major
 	mark := p.cfg.Places().Mark
 	c, err := p.client(p.cfg.Places().Store)
@@ -444,9 +459,6 @@ func (p *Place) Holds(ctx context.Context, id cluster.ClusterID) (cluster.Holds,
 }
 
 func (p *Place) Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error) {
-	if err := p.proveWrittenOnce(ctx); err != nil {
-		return cluster.Stopped{}, err
-	}
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
 		return cluster.Stopped{}, err
@@ -456,6 +468,9 @@ func (p *Place) Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stop
 }
 
 func (p *Place) Stop(ctx context.Context, s cluster.Stopped) error {
+	if err := p.proveWrittenOnce(ctx); err != nil {
+		return err
+	}
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
 		return err
@@ -511,7 +526,8 @@ func (p *Place) claims(ctx context.Context, c *seal.Store) (marks map[string]clu
 	return marks, ids, shut, nil
 }
 
-func (p *Place) Folders(ctx context.Context) ([]cluster.ClusterID, map[cluster.ClusterID]cluster.Moment, error) {
+// Folders is when each database without an end was born, and when each of the others ended.
+func (p *Place) Folders(ctx context.Context) (live, stopped map[cluster.ClusterID]cluster.Moment, err error) {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
 		return nil, nil, err
@@ -520,8 +536,7 @@ func (p *Place) Folders(ctx context.Context) ([]cluster.ClusterID, map[cluster.C
 	if err != nil {
 		return nil, nil, err
 	}
-	var live []cluster.ClusterID
-	stopped := map[cluster.ClusterID]cluster.Moment{}
+	live, stopped = map[cluster.ClusterID]cluster.Moment{}, map[cluster.ClusterID]cluster.Moment{}
 	for _, id := range ids {
 		folder := c.In(string(id.Cluster))
 		stop, err := listed(ctx, folder, stoppedKey)
@@ -537,7 +552,7 @@ func (p *Place) Folders(ctx context.Context) ([]cluster.ClusterID, map[cluster.C
 			return nil, nil, err
 		}
 		if identity.Key != "" {
-			live = append(live, id.Cluster)
+			live[id.Cluster] = cluster.Moment(identity.Modified.UnixMicro())
 		}
 	}
 	return live, stopped, nil
@@ -578,20 +593,14 @@ func (p *Place) Chain(ctx context.Context, name string) ([]cluster.Identity, err
 	if shut != nil {
 		return nil, shut
 	}
+	firsts, err := p.firsts(ctx, c, name, births)
+	if err != nil {
+		return nil, err
+	}
 	var current [][]cluster.Identity
 	var over error
-	for _, first := range births {
-		if first.Endpoint != name || first.TakesOver != "" || first.Follows {
-			continue
-		}
-		founded, err := readJSON[cluster.Founded](ctx, c.In(string(first.Cluster)), foundedKey)
-		if err != nil {
-			return nil, failed(err)
-		}
-		if founded.Empty() {
-			continue
-		}
-		walked, err := p.walk(ctx, c, first, births)
+	for _, first := range firsts {
+		walked, err := chain.Walk(first, births, p.successor(ctx, c, births), nil)
 		switch {
 		case errors.Is(err, chain.ErrOver):
 			over = err
@@ -614,15 +623,27 @@ func (p *Place) Chain(ctx context.Context, name string) ([]cluster.Identity, err
 	return nil, fmt.Errorf("%w: %s are all named %s", chain.ErrAmbiguous, names(last), name)
 }
 
-func (p *Place) walk(ctx context.Context, c *seal.Store, first cluster.Identity, births []cluster.Identity) ([]cluster.Identity, error) {
-	return chain.Walk(first, births, func(id cluster.ClusterID) (cluster.Stopped, error) {
-		end, err := readJSON[cluster.Stopped](ctx, c.In(string(id)), stoppedKey)
-		if err != nil || end.Empty() || end.HandedTo != "" {
-			return end, failed(err)
+// firsts are the births of a name that came after no other database and got their first copy.
+func (p *Place) firsts(ctx context.Context, c *seal.Store, name string, births []cluster.Identity) ([]cluster.Identity, error) {
+	var firsts []cluster.Identity
+	for _, b := range births {
+		if b.Endpoint != name || b.TakesOver != "" || b.Follows {
+			continue
 		}
-		end.HandedTo, err = p.tookOver(ctx, c, id, births)
-		return end, err
-	})
+		founded, err := p.founded(ctx, c, b.Cluster)
+		if err != nil {
+			return nil, err
+		}
+		if founded {
+			firsts = append(firsts, b)
+		}
+	}
+	return firsts, nil
+}
+
+func (p *Place) founded(ctx context.Context, c *seal.Store, id cluster.ClusterID) (bool, error) {
+	f, err := readJSON[cluster.Founded](ctx, c.In(string(id)), foundedKey)
+	return !f.Empty(), failed(err)
 }
 
 func names(ids []cluster.ClusterID) string {

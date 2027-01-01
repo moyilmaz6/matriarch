@@ -81,7 +81,10 @@ var (
 	ErrStopped     = errors.New("the folder's cluster stopped for good")
 )
 
-const stoppedMarker = "stopped.json"
+const (
+	stoppedMarker = "stopped.json"
+	openedMarker  = "opened.json"
+)
 
 type Cable struct {
 	cfg       Config

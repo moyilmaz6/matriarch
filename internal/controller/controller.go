@@ -78,13 +78,11 @@ type Place interface {
 	Sources(ctx context.Context, until cluster.Moment) ([]cluster.Source, error)
 	KeepLoss(ctx context.Context, body []byte) (wrote bool, err error)
 	Reseal(ctx context.Context) error
-	Folders(ctx context.Context) (live []cluster.ClusterID, stopped map[cluster.ClusterID]cluster.Moment, err error)
+	Folders(ctx context.Context) (live, stopped map[cluster.ClusterID]cluster.Moment, err error)
 	Folder(ctx context.Context) (cluster.ClusterID, error)
 	Holds(ctx context.Context, id cluster.ClusterID) (cluster.Holds, error)
 	Identity(ctx context.Context, id cluster.ClusterID) (cluster.Identity, error)
 	Founded(ctx context.Context, id cluster.ClusterID) (cluster.Founded, error)
-	Stop(ctx context.Context, s cluster.Stopped) error
-	Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error)
 	Opened(ctx context.Context, id cluster.ClusterID) (bool, error)
 	Births(ctx context.Context) (map[string]cluster.Identity, error)
 	Chain(ctx context.Context, name string) ([]cluster.Identity, error)
@@ -1148,7 +1146,7 @@ func (c *Cluster) readPlace(ctx context.Context) {
 	places, withSources, began := w.want, w.wantSources, time.Now()
 	w.mu.Unlock()
 	wait := c.timers().PlaceWait
-	parent, serving, keeps := ctx, c.part.serving, c.part.keeps
+	parent, part := ctx, c.part
 	go func() {
 		ctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
@@ -1163,25 +1161,32 @@ func (c *Cluster) readPlace(ctx context.Context) {
 		if err == nil {
 			w.read = placeRead{places: places, began: began, at: time.Now(), place: state, sources: sources, withSources: withSources}
 		}
-		if err == nil && serving && founding.Done(state) && !w.deleting {
+		if err == nil && part.serving && founding.Done(state) && !w.deleting {
 			w.deleting = true
-			go c.deleteFromStore(parent, state.Identity.Cluster, keeps)
+			go c.deleteFromStore(parent, state.Identity.Cluster, part)
 		}
 	}()
 }
 
-func (c *Cluster) deleteFromStore(ctx context.Context, own, keeps cluster.ClusterID) {
+func (c *Cluster) deleteFromStore(ctx context.Context, own cluster.ClusterID, part part) {
 	err := c.cable.Delete(ctx)
 	live, stopped, foldersErr := c.places.Folders(ctx)
 	if err == nil {
 		err = foldersErr
 	}
+	for id, since := range part.abandoned {
+		if _, is := live[id]; is {
+			delete(live, id)
+			stopped[id] = since
+		}
+	}
 	if err == nil {
 		delete(stopped, own)
-		delete(stopped, keeps)
+		delete(stopped, part.keeps)
 		err = c.cable.DeleteFolders(ctx, stopped)
 	}
-	alone := foldersErr == nil && !slices.ContainsFunc(live, func(id cluster.ClusterID) bool { return id != own })
+	delete(live, own)
+	alone := foldersErr == nil && len(live) == 0
 	c.watch.mu.Lock()
 	answers := c.watch.asked
 	c.watch.mu.Unlock()

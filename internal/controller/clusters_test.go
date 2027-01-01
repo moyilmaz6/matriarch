@@ -141,3 +141,21 @@ func TestABuildIsStrandedOnlyByMachinesOfItsOwn(t *testing.T) {
 		}
 	}
 }
+
+// The data of whatever this names is deleted once its keep runs out.
+func TestOnlyABuildThatNothingRunsAndNoEndNamesIsAbandoned(t *testing.T) {
+	born := func(id cluster.ClusterID) cluster.Identity { return cluster.Identity{Cluster: id} }
+	at := line{
+		chain:  []cluster.Identity{born("first"), born("serves"), born("named")},
+		births: map[int]cluster.Identity{2: born("given up"), 3: born("serves"), 4: born("running"), 5: born("named"), 6: born("ended")},
+	}
+	begun := map[cluster.ClusterID]cluster.Moment{"given up": 7, "serves": 1, "running": 1, "named": 1, "another database": 1}
+	clusters := map[int]objects{4: {n: 4}}
+	if got := at.abandoned(clusters, begun); len(got) != 1 || got["given up"] != 7 {
+		t.Errorf("abandoned %v", got)
+	}
+	at.chain = nil
+	if got := at.abandoned(clusters, begun); len(got) != 0 {
+		t.Errorf("abandoned %v when nothing says which one is current", got)
+	}
+}

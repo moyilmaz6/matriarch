@@ -69,6 +69,7 @@ type part struct {
 	count        *counting
 	config       string
 	settles      bool
+	abandoned    map[cluster.ClusterID]cluster.Moment
 }
 
 type counting struct {
@@ -102,15 +103,13 @@ func (m marks) one() (bool, bool) {
 // line is which cluster serves, which one its end already names, and every birth the store holds by its cluster's number.
 type line struct {
 	serving, named int
+	chain          []cluster.Identity
 	births         map[int]cluster.Identity
 	stopped        map[cluster.ClusterID]bool
 }
 
-type removal struct {
-	why    string
-	folder cluster.ClusterID
-	from   string
-}
+// removal is why a cluster goes, and which one must be heard serving first when it was being built to come after it.
+type removal struct{ why, from string }
 
 type steps struct {
 	runs   map[int]rendered.Config
@@ -238,7 +237,7 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 	}
 	readCtx, cancel := context.WithTimeout(ctx, rendered.TimersOf(c.now.Timing).PlaceWait)
 	defer cancel()
-	_, folders, err := c.store.Folders(readCtx)
+	begun, folders, err := c.store.Folders(readCtx)
 	c.mu.Lock()
 	c.storeUnread = err != nil
 	c.mu.Unlock()
@@ -255,6 +254,7 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 		}
 	}
 	s := at.serving
+	abandoned := at.abandoned(clusters, begun)
 	d := declaration{runs: u}
 	if s == 1 {
 		if d, err = c.declaration(readCtx, u, clusters[1], time.Now()); err != nil {
@@ -288,6 +288,7 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 		run.part.settles = n == s && d.asks == "" && settles(u, st, s)
 		if n == s {
 			run.waiting, run.cutsOff = d.waiting, d.cutsOff
+			run.part.abandoned = abandoned
 			if d.asks != "" {
 				run.part.asks = append(run.part.asks, d.asks)
 			}
@@ -418,6 +419,7 @@ func (c *Controller) stand(ctx context.Context, u config.Config, clusters map[in
 	case len(chain) == 0:
 		return nil
 	}
+	at.chain = chain
 	last := chain[len(chain)-1]
 	at.serving = at.number(w.Name, last)
 	if len(chain) > 1 {
@@ -429,12 +431,23 @@ func (c *Controller) stand(ctx context.Context, u config.Config, clusters map[in
 			at.named, at.serving = at.serving, at.number(w.Name, chain[len(chain)-2])
 		}
 	}
-	for n, b := range at.births {
-		if _, has := clusters[n]; !has && n > at.serving && !at.stopped[b.Cluster] {
-			clusters[n] = objects{n: n, name: config.ClusterName(w.Name, n)}
-		}
+	if _, has := clusters[at.named]; !has && at.named > 0 {
+		clusters[at.named] = objects{n: at.named, name: config.ClusterName(w.Name, at.named)}
 	}
 	return nil
+}
+
+// abandoned is every build that was given up: born, named by no end, and nothing of it left in Kubernetes. No end will ever name it.
+func (at line) abandoned(clusters map[int]objects, begun map[cluster.ClusterID]cluster.Moment) map[cluster.ClusterID]cluster.Moment {
+	gone := map[cluster.ClusterID]cluster.Moment{}
+	for n, b := range at.births {
+		_, runs := clusters[n]
+		since, live := begun[b.Cluster]
+		if live && !runs && len(at.chain) > 0 && !slices.ContainsFunc(at.chain, func(c cluster.Identity) bool { return c.Cluster == b.Cluster }) {
+			gone[b.Cluster] = since
+		}
+	}
+	return gone
 }
 
 func (at line) number(name string, birth cluster.Identity) int {
@@ -629,7 +642,11 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	if lowers && primary != nil && slices.ContainsFunc(resolved(u, um, primary.Matched), func(s status.Setting) bool { return s.Note != "" }) {
 		kind, build = "follows", "a setting every standby matches is lowered below what the primary runs"
 	}
-	undecided := rs.Postgres.Image != u.Postgres.Image && (!uKnown || !pKnown) || lowers && primary == nil
+	unsafe := c.unsafe(rs.Name)
+	if unsafe != "" && build != "" {
+		held = append(held, build+"; no new cluster is built: "+unsafe)
+	}
+	undecided := unsafe != "" || rs.Postgres.Image != u.Postgres.Image && (!uKnown || !pKnown) || lowers && primary == nil
 	var back cluster.ClusterID
 	if kind == "back" {
 		back = ms.identity.FromCluster
@@ -674,7 +691,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	}
 	for _, n := range above {
 		if n != b {
-			st.remove[n] = removal{why: "another cluster of the config is built before it", folder: at.births[n].Cluster, from: rs.Name}
+			st.remove[n] = removal{why: "another cluster of the config is built before it", from: rs.Name}
 		}
 	}
 	bname := config.ClusterName(u.Name, b)
@@ -710,7 +727,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 			why = "it lost " + strings.Join(lost, " and ") + " while it was built"
 		}
 		if why != "" && c.servesStill(rs.Name) {
-			st.remove[b] = removal{why: why, folder: mb.folder, from: rs.Name}
+			st.remove[b] = removal{why: why, from: rs.Name}
 			break
 		}
 		if why != "" {
@@ -744,11 +761,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	}
 	for n := range clusters {
 		if n < s {
-			m, err := c.marks(ctx, u, n, at)
-			if err != nil {
-				return st, err
-			}
-			st.remove[n] = removal{why: fmt.Sprintf("it handed over to %s", rs.Name), folder: m.folder}
+			st.remove[n] = removal{why: fmt.Sprintf("it handed over to %s", rs.Name)}
 		}
 	}
 	serving.held = strings.Join(held, " ")
@@ -842,6 +855,16 @@ func (c *Controller) handedOver(serving, built string) bool {
 func (c *Controller) servesStill(serving string) bool {
 	p := c.heardOf(serving)
 	return p != nil && p.Serves
+}
+
+func (c *Controller) unsafe(name string) string {
+	run := c.run(name)
+	if run == nil {
+		return ""
+	}
+	run.watch.mu.Lock()
+	defer run.watch.mu.Unlock()
+	return run.watch.read.place.Unsafe
 }
 
 func (c *Controller) running(name string) cluster.ClusterID {
@@ -969,8 +992,8 @@ func (c *Controller) remove(ctx context.Context, o objects, r removal) error {
 	if o.pods > 0 {
 		return nil
 	}
-	if err := c.end(ctx, r); err != nil {
-		return err
+	if r.from != "" && !c.servesStill(r.from) {
+		return fmt.Errorf("%s is not heard serving, so it may have handed over to this cluster", r.from)
 	}
 	claims, err := c.kube.ListClaims(ctx, ours)
 	if err != nil {
@@ -1027,24 +1050,6 @@ func deletingFor(pod kube.Pod) time.Duration {
 		return 0
 	}
 	return time.Since(at)
-}
-
-// end closes the folder of a cluster that is removed, so that it never opens; one that is still being built may have been handed over to until the one it comes after is heard serving once its pods are gone.
-func (c *Controller) end(ctx context.Context, r removal) error {
-	if r.from != "" && !c.servesStill(r.from) {
-		return fmt.Errorf("%s is not heard serving, so it may have handed over to this cluster", r.from)
-	}
-	if r.folder == "" {
-		return nil
-	}
-	holds, err := c.store.Holds(ctx, r.folder)
-	if err != nil {
-		return fmt.Errorf("read what folder %s holds: %w", r.folder, err)
-	}
-	if err := c.store.Stop(ctx, cluster.Stopped{Cluster: r.folder, History: holds.Shipped}); err != nil && !errors.Is(err, cluster.ErrTaken) {
-		return err
-	}
-	return nil
 }
 
 func (c *Controller) say(ctx context.Context, name string, event report.Event) {

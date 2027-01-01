@@ -51,6 +51,10 @@ func TestAStoreThatTakesASecondWriteIsRefused(t *testing.T) {
 	if held, err := c.List(t.Context(), ""); err != nil || len(held) != 1 {
 		t.Fatalf("three starts left %+v (%v), want one object", held, err)
 	}
+	l := ledger{t: t, store: sound.Store}
+	l.dayOne("a")
+	own := placeOf(t, Places{Store: sound.Store, Mark: "lines of a"})
+	own.listing = noLog{}
 	keeps := server.Config.Handler
 	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del("If-None-Match")
@@ -59,8 +63,17 @@ func TestAStoreThatTakesASecondWriteIsRefused(t *testing.T) {
 	if state, err := placeOf(t, sound).State(t.Context()); err != nil || state.Reachable || state.Refused == "" {
 		t.Fatalf("a store that takes a second write answers %+v, %v; want it refused", state, err)
 	}
-	if _, err := placeOf(t, sound).Stopped(t.Context(), "c"); err == nil {
-		t.Fatal("a database on a store that takes a second write is told that it may open")
+	if err := placeOf(t, sound).Claim(t.Context(), cluster.Identity{Cluster: "b"}); err == nil {
+		t.Fatal("a database is made on a store that takes a second write")
+	}
+	if err := placeOf(t, sound).Stop(t.Context(), cluster.Stopped{Cluster: "a", HandedTo: "b"}); err == nil {
+		t.Fatal("a database is ended on a store that takes a second write")
+	}
+	if state, err := own.State(t.Context()); err != nil || !state.Reachable || state.Refused != "" || state.Unsafe == "" {
+		t.Fatalf("a database that exists reads %+v, %v once its store takes a second write; want it to run, and told", state, err)
+	}
+	if end, err := own.Stopped(t.Context(), "a"); err != nil || !end.Empty() {
+		t.Fatalf("its end reads %+v, %v; want it known that it has none, so that it opens again", end, err)
 	}
 	server.Close()
 	if state, err := placeOf(t, sound).State(t.Context()); !errors.Is(err, cluster.ErrUnreachable) || state.Refused != "" {

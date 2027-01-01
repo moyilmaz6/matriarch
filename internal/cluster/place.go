@@ -122,6 +122,7 @@ type PlaceState struct {
 	Stopped   Stopped
 	Holds     Holds
 	Refused   string
+	Unsafe    string
 	Claimed   ClusterID
 }
 

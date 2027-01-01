@@ -81,7 +81,7 @@ func (c *Cable) Delete(ctx context.Context) error {
 	return nil
 }
 
-func (c *Cable) DeleteFolders(ctx context.Context, stopped map[cluster.ClusterID]cluster.Moment) error {
+func (c *Cable) DeleteFolders(ctx context.Context, over map[cluster.ClusterID]cluster.Moment) error {
 	store, err := c.store(c.cfg.Store())
 	if err != nil {
 		return err
@@ -91,8 +91,8 @@ func (c *Cable) DeleteFolders(ctx context.Context, stopped map[cluster.ClusterID
 		return failed(err)
 	}
 	cutoff := moment(now.Add(-c.cfg.Keep))
-	for _, id := range slices.Sorted(maps.Keys(stopped)) {
-		if stopped[id] >= cutoff {
+	for _, id := range slices.Sorted(maps.Keys(over)) {
+		if over[id] >= cutoff {
 			continue
 		}
 		folder := store.In(string(id))
@@ -100,7 +100,10 @@ func (c *Cable) DeleteFolders(ctx context.Context, stopped map[cluster.ClusterID
 		if err != nil {
 			return failed(fmt.Errorf("list %s: %w", id, err))
 		}
-		if !slices.ContainsFunc(objects, func(o s3.Object) bool { return o.Key == stoppedMarker }) {
+		has := func(marker string) bool {
+			return slices.ContainsFunc(objects, func(o s3.Object) bool { return o.Key == marker })
+		}
+		if has(openedMarker) && !has(stoppedMarker) {
 			continue
 		}
 		var doomed []s3.Object
@@ -117,7 +120,7 @@ func (c *Cable) DeleteFolders(ctx context.Context, stopped map[cluster.ClusterID
 			}
 		}
 		if len(doomed) > 0 {
-			c.log.Info("deleted the data of a stopped folder, its keep run out", "cluster", id, "deleted", len(doomed))
+			c.log.Info("deleted the data of a database that ended or was given up, its keep run out", "cluster", id, "deleted", len(doomed))
 		}
 	}
 	return nil
