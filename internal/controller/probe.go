@@ -166,6 +166,14 @@ func (i imageCheck) refuses() error {
 	return nil
 }
 
+func ofMajor(image string, major int) string {
+	image, _, _ = strings.Cut(image, "@")
+	if at := strings.LastIndex(image, ":"); at > strings.LastIndex(image, "/") {
+		image = image[:at]
+	}
+	return fmt.Sprintf("%s:%d", image, major)
+}
+
 func (i imageCheck) asks() []string {
 	if i.answer == nil {
 		if i.failed == "" {
@@ -175,7 +183,11 @@ func (i imageCheck) asks() []string {
 	}
 	var asks []string
 	if i.major > 0 && i.answer.Major != i.major {
-		asks = append(asks, fmt.Sprintf("The cluster %s claimed its folder on Postgres %d, and Kubernetes no longer shows the image it ran; postgres.image %s is Postgres %d, which a cluster of Postgres %d never runs. Set postgres.image to an image of Postgres %d; once it serves again, a change of the major runs from there.", i.cluster, i.major, i.image, i.answer.Major, i.major, i.major))
+		ask := fmt.Sprintf("The database %s is Postgres %d, and image %s is Postgres %d. Nothing in Kubernetes or in the storage says which image it ran. Put this line in the file: image: %s.", i.cluster, i.major, i.image, i.answer.Major, ofMajor(i.image, i.major))
+		if i.major < i.answer.Major {
+			ask += fmt.Sprintf(" Once it is healthy, put image: %s back, and the upgrade starts again.", i.image)
+		}
+		asks = append(asks, ask)
 	}
 	if unknown := i.answer.Unknown; len(unknown) > 0 {
 		asks = append(asks, fmt.Sprintf("The image %s does not know the settings %s. Take them out of postgres.settings.", i.image, strings.Join(unknown, ", ")))

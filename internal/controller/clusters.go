@@ -558,6 +558,8 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 		r.Postgres.Image = o.image
 	case last.Postgres.Image != "":
 		r.Postgres.Image = last.Postgres.Image
+	case m.identity.Image != "":
+		r.Postgres.Image = m.identity.Image
 	}
 	if m.identity.TakesOver != "" && m.identity.TakesOver != m.identity.FromCluster {
 		r.Change.CountImage = last.Change.CountImage
@@ -656,7 +658,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	}
 	if at.rebuilds() {
 		last := at.chain[at.last-1]
-		ms.identity.Membership, ms.identity.Major = last.Membership, last.Major
+		ms.identity.Membership, ms.identity.Major, ms.identity.Image = last.Membership, last.Major, last.Image
 		st.runs[s], st.parts[s] = render(u, s, have, ms, source(u.Archive.Store, ms)), part{serving: true, major: last.Major}
 		return st, nil
 	}

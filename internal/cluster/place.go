@@ -55,9 +55,18 @@ type Identity struct {
 	Endpoint    string
 	Declared    []MemberID
 	Major       int
+	Image       string `json:",omitzero"`
 }
 
 func (i Identity) Empty() bool { return i.Cluster == "" }
+
+// After is the database that this one was born to come after.
+func (i Identity) After() ClusterID {
+	if i.Follows {
+		return i.FromCluster
+	}
+	return i.TakesOver
+}
 
 func (i Identity) Rebuilds() bool { return len(i.Declared) > 0 }
 

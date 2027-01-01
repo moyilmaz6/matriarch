@@ -54,6 +54,7 @@ type Places struct {
 	Name        string
 	Endpoint    string
 	Built       bool
+	Image       string
 }
 
 type Listing interface {
@@ -498,7 +499,7 @@ func (p *Place) Claim(ctx context.Context, id cluster.Identity) error {
 	if err := p.proveWrittenOnce(ctx); err != nil {
 		return err
 	}
-	id.Major = p.cfg.Major
+	id.Major, id.Image = p.cfg.Major, p.cfg.Places().Image
 	mark := p.cfg.Places().Mark
 	if id.Rebuilds() {
 		mark = string(id.Cluster)

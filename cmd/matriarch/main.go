@@ -400,7 +400,7 @@ func newPlace(read func() rendered.Config, creds aws.CredentialsProvider, sealed
 	return place.New(place.Config{
 		Places: func() place.Places {
 			now := read()
-			places := place.Places{Store: now.Archive.Store, RestoreFrom: now.Archive.RestoreFrom, Mark: rendered.FoundingMark(now), Name: now.Name, Built: now.Change.Built}
+			places := place.Places{Store: now.Archive.Store, RestoreFrom: now.Archive.RestoreFrom, Mark: rendered.FoundingMark(now), Name: now.Name, Built: now.Change.Built, Image: now.Postgres.Image}
 			if !now.Replicas() {
 				places.Endpoint = now.EndpointName()
 			}
