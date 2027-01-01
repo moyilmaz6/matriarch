@@ -109,61 +109,6 @@ func (p *Postgres) matchSettings(control map[string]int64) error {
 	return nil
 }
 
-func (p *Postgres) lowerSettings(control map[string]int64) error {
-	if err := p.matchSettings(control); err != nil {
-		return err
-	}
-	have, err := os.ReadFile(p.path(settingsFile))
-	if err != nil {
-		return err
-	}
-	file, _, err := p.rendered(control)
-	if err != nil {
-		return err
-	}
-	asked := values(parsed(file))
-	var all []settings.Setting
-	for _, s := range parsed(string(have)) {
-		value, ok := asked[s.Name]
-		switch {
-		case !slices.Contains(settings.Matched, s.Name):
-		case !ok:
-			continue
-		case settings.Above(s.Value, value):
-			s.Value = value
-		}
-		all = append(all, s)
-	}
-	if lowered := render(all); lowered != string(have) {
-		return p.accept(lowered)
-	}
-	return nil
-}
-
-func (p *Postgres) runsAbove(ctx context.Context, control map[string]int64) (bool, error) {
-	out, err := p.query(ctx, "SELECT name || ' = ' || quote_literal(setting) FROM pg_settings WHERE name = ANY(:'names'::text[]);", "names={"+strings.Join(settings.Matched, ",")+"}")
-	if err != nil {
-		return false, err
-	}
-	file, _, err := p.rendered(control)
-	if err != nil {
-		return false, err
-	}
-	asked := values(parsed(file))
-	return slices.ContainsFunc(parsed(out), func(s settings.Setting) bool {
-		value, ok := asked[s.Name]
-		return ok && settings.Above(s.Value, value)
-	}), nil
-}
-
-func values(all []settings.Setting) map[string]string {
-	of := map[string]string{}
-	for _, s := range all {
-		of[s.Name] = s.Value
-	}
-	return of
-}
-
 func (p *Postgres) accept(file string) error {
 	if err := p.put(file, acceptedFile); err != nil {
 		return err

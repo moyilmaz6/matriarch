@@ -33,20 +33,7 @@ func (p *Postgres) promote(ctx context.Context, term cluster.Term) error {
 	if err != nil {
 		return err
 	}
-	control, err := p.control(ctx)
-	if err != nil {
-		return err
-	}
-	above, err := p.runsAbove(ctx, control)
-	if err != nil {
-		return err
-	}
-	if above {
-		if err := p.lowerSettings(control); err != nil {
-			return err
-		}
-	}
-	if above || files.historyAbove(own) {
+	if files.historyAbove(own) {
 		if files, own, err = p.restartAsStandby(ctx); err != nil {
 			return err
 		}

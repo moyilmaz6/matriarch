@@ -223,9 +223,6 @@ func (p *Postgres) StartForMembers(ctx context.Context) error {
 		if err := p.stop(ctx); err != nil {
 			return err
 		}
-		if err := p.lowerSettings(nil); err != nil {
-			return err
-		}
 		since := p.logSize()
 		if err := p.launch(ctx, true, "", "*", "", source{}); err != nil {
 			return err
