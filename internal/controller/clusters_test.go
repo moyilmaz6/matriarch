@@ -63,6 +63,38 @@ func TestABuildIsReplacedWhenItCannotBeFinishedAndKeptOnceItMayServe(t *testing.
 	}
 }
 
+// A lower number does not say that a database ended: v0.2.6 could rebuild an old one beside the newest. And a new one still needs the old one until it serves.
+func TestAnOldDatabaseIsRemovedOnlyOnceItEndedAndTheNewestServes(t *testing.T) {
+	u := config.Default()
+	u.Name, u.Archive.Store, u.Instances, u.Postgres.Image = "orders", "s", 3, "pg:18"
+	a, b, r := cluster.Identity{Cluster: "a"}, cluster.Identity{Cluster: "b", Name: "orders-2"}, cluster.Identity{Cluster: "r", TakesOver: "a"}
+	for name, tc := range map[string]struct {
+		at             line
+		serves         bool
+		removes, tells bool
+	}{
+		"it ended":                      {line{births: map[int]cluster.Identity{1: a, 2: b}}, true, true, false},
+		"the newest does not serve yet": {line{births: map[int]cluster.Identity{1: a, 2: b}}, false, false, false},
+		"it took writes, no end":        {line{births: map[int]cluster.Identity{1: r, 2: b}, beside: map[int]cluster.ClusterID{1: "r"}}, true, false, true},
+		"its birth cannot be read":      {line{births: map[int]cluster.Identity{1: {}, 2: b}}, true, false, true},
+	} {
+		tc.at.serving, tc.at.chain = 2, []cluster.Identity{a, b}
+		c := &Controller{cfg: u, now: u, runs: map[string]*Cluster{"orders-2": {heard: &cluster.StatusAnswer{Serves: tc.serves}}}, store: storedBirths{births: map[cluster.ClusterID]cluster.Identity{"a": a, "b": b}}}
+		c.probes.majors = map[string]int{"pg:18": 18}
+		clusters := map[int]objects{}
+		for n := range 2 {
+			clusters[n+1] = objects{n: n + 1, name: config.ClusterName("orders", n+1), pods: 3, ran: true, image: "pg:18", last: rendered.Config{Config: u}}
+		}
+		st, err := c.decide(t.Context(), u, clusters, tc.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, removed := st.remove[1]; removed != tc.removes || (st.parts[2].held != "") != tc.tells {
+			t.Errorf("%s: removed %v, says %q; want it removed: %v", name, removed, st.parts[2].held, tc.removes)
+		}
+	}
+}
+
 type storedBirths struct {
 	Place
 	births map[cluster.ClusterID]cluster.Identity

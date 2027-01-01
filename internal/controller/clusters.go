@@ -108,7 +108,7 @@ func (m marks) one() (bool, bool) {
 	return size == 1, size > 0
 }
 
-// line is which cluster serves, which one its end already names, and every birth the store holds by its cluster's number. Of the chain, last counts the databases up to the newest one that may take writes.
+// line is which cluster serves, which one its end already names, and every birth the store holds by its cluster's number. Of the chain, last counts the databases up to the newest one that may take writes. Beside is what may take writes too and is no part of the chain.
 type line struct {
 	serving, named int
 	chain          []cluster.Identity
@@ -116,6 +116,7 @@ type line struct {
 	births         map[int]cluster.Identity
 	marks          map[string]cluster.Identity
 	stopped        map[cluster.ClusterID]bool
+	beside         map[int]cluster.ClusterID
 }
 
 func (at line) rebuilds() bool {
@@ -471,7 +472,37 @@ func (c *Controller) stand(ctx context.Context, u config.Config, clusters map[in
 	if _, has := clusters[at.named]; !has && at.named > 0 {
 		clusters[at.named] = objects{n: at.named, name: config.ClusterName(w.Name, at.named)}
 	}
+	at.beside = map[int]cluster.ClusterID{}
+	for _, b := range births {
+		if b.Endpoint != w.EndpointName() || at.stopped[b.Cluster] || at.follows(b.Cluster) {
+			continue
+		}
+		opened, err := c.store.Opened(ctx, b.Cluster)
+		if err != nil {
+			return fmt.Errorf("read whether folder %s may take writes: %w", b.Cluster, err)
+		}
+		if opened {
+			at.beside[at.number(w.Name, b)] = b.Cluster
+		}
+	}
 	return nil
+}
+
+// follows is whether a database is part of the chain.
+func (at line) follows(id cluster.ClusterID) bool {
+	return slices.ContainsFunc(at.chain, func(b cluster.Identity) bool { return b.Cluster == id })
+}
+
+// keeps says why a cluster stays although the config does not run it: something in it may hold writes that nothing came after.
+func (at line) keeps(name string, n int) string {
+	birth, has := at.births[n]
+	switch id := at.beside[n]; {
+	case id != "":
+		return fmt.Sprintf("%s runs database %s, which took writes, has no end and is not the current one. Its pods and disks stay until you delete them: kubectl delete pods,pvc,configmap -l %s=%s", name, id, LabelCluster, name)
+	case has && birth.Empty():
+		return fmt.Sprintf("%s has a birth in the storage that cannot be read with this key, so its pods and disks stay", name)
+	}
+	return ""
 }
 
 // abandoned is every build that was given up: born, named by no end, and nothing of it left in Kubernetes. No end will ever name it.
@@ -480,7 +511,7 @@ func (at line) abandoned(clusters map[int]objects, begun map[cluster.ClusterID]c
 	for n, b := range at.births {
 		_, runs := clusters[n]
 		since, live := begun[b.Cluster]
-		if live && !runs && len(at.chain) > 0 && !slices.ContainsFunc(at.chain, func(c cluster.Identity) bool { return c.Cluster == b.Cluster }) {
+		if live && !runs && len(at.chain) > 0 && !at.follows(b.Cluster) && at.beside[n] != b.Cluster {
 			gone[b.Cluster] = since
 		}
 	}
@@ -736,13 +767,20 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 		}
 	}
 
-	above := slices.Sorted(maps.Keys(maps.Collect(func(yield func(int, objects) bool) {
-		for n, o := range clusters {
-			if n > s && !yield(n, o) {
-				return
-			}
+	var above []int
+	for _, n := range slices.Sorted(maps.Keys(clusters)) {
+		keeps := at.keeps(clusters[n].name, n)
+		switch {
+		case n == s:
+		case keeps != "":
+			held = append(held, keeps)
+		case n < s && !c.servesStill(rs.Name):
+		case n < s:
+			st.remove[n] = removal{why: fmt.Sprintf("it handed over to %s", rs.Name)}
+		default:
+			above = append(above, n)
 		}
-	})))
+	}
 	b, has := 0, len(above) > 0
 	if has {
 		b = above[0]
@@ -819,11 +857,6 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 
 	if serving.count, err = c.wayBack(ctx, ms, stopped, rs.Change.CountImage); err != nil {
 		return st, err
-	}
-	for n := range clusters {
-		if n < s {
-			st.remove[n] = removal{why: fmt.Sprintf("it handed over to %s", rs.Name)}
-		}
 	}
 	serving.held = strings.Join(held, " ")
 	st.runs[s], st.parts[s] = rs, serving

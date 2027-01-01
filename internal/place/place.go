@@ -580,10 +580,26 @@ func (p *Place) Opened(ctx context.Context, id cluster.ClusterID) (bool, error) 
 	return p.openedBefore(ctx, c, id)
 }
 
+// Open writes that a database may take writes. It refuses while the one before it has no end, or one that names another.
 func (p *Place) Open(ctx context.Context, o cluster.Opened) error {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
 		return err
+	}
+	birth, err := p.Identity(ctx, o.Cluster)
+	if err != nil {
+		return err
+	}
+	if old := birth.After(); old != "" {
+		end, err := p.Stopped(ctx, old)
+		switch {
+		case err != nil:
+			return err
+		case end.Empty():
+			return fmt.Errorf("%s has no end yet", old)
+		case end.HandedTo != "" && end.HandedTo != o.Cluster:
+			return fmt.Errorf("the end of %s names %s, not this cluster", old, end.HandedTo)
+		}
 	}
 	return failed(writeOnce(ctx, c.In(string(o.Cluster)), openedKey, o))
 }
@@ -648,8 +664,7 @@ func (p *Place) claims(ctx context.Context, c *seal.Store) (marks map[string]clu
 		switch {
 		case errors.Is(err, seal.ErrNotOurKey), errors.Is(err, seal.ErrTampered):
 			p.warnOnce(o.Key, "a founding claim does not open and is left out", "key", o.Key, "err", err)
-			shut = errors.Join(shut, err)
-			continue
+			shut, id = errors.Join(shut, err), cluster.Identity{}
 		case err != nil:
 			return nil, nil, nil, failed(err)
 		}
@@ -706,14 +721,14 @@ func listed(ctx context.Context, folder *seal.Store, key string) (s3.Object, err
 	return s3.Object{}, nil
 }
 
-// Births is every birth the store holds, by the mark it was claimed under.
+// Births is every birth the store holds, by the mark it was claimed under. One that the key does not open is empty.
 func (p *Place) Births(ctx context.Context) (map[string]cluster.Identity, error) {
 	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
 		return nil, err
 	}
-	births, _, shut, err := p.claims(ctx, c)
-	return births, errors.Join(err, shut)
+	births, _, _, err := p.claims(ctx, c)
+	return births, err
 }
 
 func (p *Place) Chain(ctx context.Context, name string) ([]cluster.Identity, error) {
@@ -725,9 +740,6 @@ func (p *Place) Chain(ctx context.Context, name string) ([]cluster.Identity, err
 	if err != nil {
 		return nil, err
 	}
-	if shut != nil {
-		return nil, shut
-	}
 	var current [][]cluster.Identity
 	var over error
 	for _, l := range lines {
@@ -735,13 +747,13 @@ func (p *Place) Chain(ctx context.Context, name string) ([]cluster.Identity, err
 		case errors.Is(l.err, chain.ErrOver):
 			over = l.err
 		case l.err != nil:
-			return nil, l.err
+			return nil, errors.Join(l.err, shut)
 		default:
 			current = append(current, l.walked)
 		}
 	}
 	if len(current) == 0 {
-		return nil, over
+		return nil, errors.Join(over, shut)
 	}
 	return p.pick(ctx, c, name, current)
 }
