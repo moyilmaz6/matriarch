@@ -276,7 +276,7 @@ class Order:
         made, since = json.loads(made.stdout), self.timed[-1][0]
         seen = time.mktime(time.strptime(said["at"][:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
         return (made.get("status", {}).get("observedGeneration") == made["metadata"]["generation"] and made["status"].get("config") == said["config"]
-                and seen > since + 2 and self.writes_last_after(since) and not self.rule & self.gone and self.rule == {self.ids.get(p.uid) for p in self.pods.values()} and {p.runs for p in self.pods.values()} == {k.operator_image})
+                and seen > since + 2 and self.writes_last_after(since) and len(self.pods) == self.file["instances"] and not self.rule & self.gone and self.rule == {self.ids.get(p.uid) for p in self.pods.values()} and {p.runs for p in self.pods.values()} == {k.operator_image})
 
     def writes_last_after(self, since):
         last = self.writes[-1] if self.writes else None
@@ -291,7 +291,9 @@ class Order:
         if named & self.away() and not though_held:
             say("the question names machines that can come back, so they are brought back")
             self.release()
-        return (question, pasted) if named <= self.gone | self.away() else None
+        kept = k.kubectl("get", "pvc", "-o", "name").stdout
+        erased = {self.ids.get(p.uid) for claim, p in list(self.disks.items()) if f"/{claim}\n" not in kept}
+        return (question, pasted) if named <= self.gone | self.away() | erased else None
 
     def paste(self, question, pasted):
         say(f"the question: {question}")
