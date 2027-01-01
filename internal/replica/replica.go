@@ -189,7 +189,7 @@ func (r *Replica) keep(ctx context.Context, log cluster.Log, state cluster.Postg
 			r.body.Wait("the replica waits to find the live folder of its endpoint")
 		}
 		return nil
-	case !empty && log.Cluster != "" && !cluster.Ours(r.folder.identity.Clusters(nil), log.Cluster):
+	case !empty && log.Cluster != "" && log.Cluster != r.folder.id && log.Cluster != r.folder.identity.FromCluster:
 		r.discard(ctx, fmt.Sprintf("the disk holds the log of cluster %s, which the live folder of cluster %s does not carry", log.Cluster, r.folder.id))
 		return nil
 	case empty && !state.Running:
@@ -252,12 +252,13 @@ func (r *Replica) readFolder(ctx context.Context) {
 		defer cancel()
 		var found cluster.Identity
 		chain, err := r.places.Chain(read, endpoint)
-		switch {
-		case err != nil:
-		case len(chain) == 0:
+		for _, b := range chain {
+			if b.Born() {
+				found = b
+			}
+		}
+		if err == nil && found.Cluster == "" {
 			err = fmt.Errorf("%w: the storage holds no database named %s yet", cluster.ErrNoCurrent, endpoint)
-		default:
-			found = chain[len(chain)-1]
 		}
 		r.body.Deliver(ctx, func() {
 			r.folder.reading = false

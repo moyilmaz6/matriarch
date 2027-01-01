@@ -5,7 +5,6 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/moyilmaz6/matriarch/internal/cluster"
@@ -31,11 +30,7 @@ func of(c cluster.ClusterID, id cluster.MemberID) cluster.Status {
 func reachable() cluster.PlaceState { return cluster.PlaceState{Reachable: true} }
 
 func knowledge(self cluster.MemberID, kind founding.Kind, peers ...cluster.Status) founding.Knowledge {
-	intent := founding.Intent{Kind: kind}
-	if kind == founding.Recovering {
-		intent.Store, intent.RestoreFrom = "s3://store", []string{cluster.Folder("s3://store", "old")}
-	}
-	return founding.Knowledge{Self: self, Members: 3, Intent: intent, Place: reachable(), Peers: peers}
+	return founding.Knowledge{Self: self, Members: 3, Intent: founding.Intent{Kind: kind}, Place: reachable(), Peers: peers}
 }
 
 func place(s string, term cluster.Term, end cluster.Position) cluster.Source {
@@ -83,12 +78,6 @@ func claimed(founder cluster.MemberID, from string) cluster.PlaceState {
 }
 
 func TestFounderChoice(t *testing.T) {
-	recovering := func(self cluster.MemberID, log cluster.Log, sources []cluster.Source, peers ...cluster.Status) founding.Knowledge {
-		k := knowledge(self, founding.Recovering, peers...)
-		k.Log, k.Sources = log, sources
-		k.Intent.Declared = []founding.Declaration{{Member: "a", By: "ops"}, {Member: "c", By: "ops"}}
-		return k
-	}
 	restoring := knowledge("a", founding.Restoring, empty("b"), empty("c"))
 	restoring.Sources = []cluster.Source{place("s3://old", 7, 100)}
 	for _, c := range []struct {
@@ -105,11 +94,6 @@ func TestFounderChoice(t *testing.T) {
 		{name: "more, lowest claims", k: knowledge("a", founding.DayOne, empty("b"), empty("c"), empty("d")), founder: "a", claim: true},
 		{name: "foreign disk", k: knowledge("a", founding.DayOne, empty("b"), of("x", "c")), refuse: true},
 		{name: "restore", k: restoring, founder: "a", from: "s3://old", claim: true},
-		{name: "bad day, best disk founds", k: recovering("b", oldLog(7, 100), []cluster.Source{disk("b", 7, 100), place("s3://old", 6, 900)}, empty("d"), empty("e")),
-			founder: "b", from: "b", claim: true},
-		{name: "bad day, empty disk waits for the best disk", k: recovering("d", cluster.Log{}, []cluster.Source{disk("b", 7, 100)}, of("old", "b"), empty("e"))},
-		{name: "bad day, archive best, lowest empty founds", k: recovering("d", cluster.Log{}, []cluster.Source{disk("b", 6, 100), place("s3://old", 7, 50)}, of("old", "b"), empty("e"), empty("f")),
-			founder: "d", from: "s3://old", claim: true},
 	} {
 		got := steps(t, c.k)
 		switch {
@@ -207,8 +191,8 @@ func TestAccessBeforeTermStart(t *testing.T) {
 	restoring.Place.Identity.From = "s3://old"
 	restoring.Sources = []cluster.Source{place("s3://old", 7, 100)}
 	recovering := founder(created(), true, copy1)
-	recovering.Intent = founding.Intent{Kind: founding.Recovering, Declared: []founding.Declaration{{Member: "x", By: "operator"}}}
-	recovering.Place.Identity.From = "a"
+	recovering.Place.Identity.From, recovering.Place.Identity.Declared = "a", []cluster.MemberID{"x"}
+	recovering.Place.Rebuild = lost("x")
 	for name, k := range map[string]founding.Knowledge{
 		"day one":  founder(created(), true, copy1),
 		"restore":  restoring,
@@ -305,41 +289,6 @@ func TestChoose(t *testing.T) {
 	}
 }
 
-func TestRecover(t *testing.T) {
-	b := founding.BadDay{
-		Membership: members("a", "b", "c"),
-		Serving:    []cluster.MemberID{"a"},
-		Sources:    []cluster.Source{disk("a", 7, 100), place("s3://old", 7, 50)},
-	}
-	if o := founding.Recover(b); o.Verdict != founding.Ask || o.Question.Source.Member != "a" {
-		t.Fatalf("ask: %+v", o)
-	}
-	b.Declared = []founding.Declaration{{Member: "a", By: "ops"}, {Member: "c", By: "ops"}}
-	if o := founding.Recover(b); o.Verdict != founding.Refused {
-		t.Fatalf("a declared member answers: %+v", o)
-	}
-	b.Declared = []founding.Declaration{{Member: "b", By: "ops"}, {Member: "c", By: "ops"}}
-	if o := founding.Recover(b); o.Verdict != founding.Proceed || o.Source.Member != "a" {
-		t.Fatalf("proceed: %+v", o)
-	}
-}
-
-func TestRecoverAsksWhileAMissingMemberIsUndeclared(t *testing.T) {
-	b := founding.BadDay{
-		Membership: members("a", "b", "c", "d", "e"),
-		Serving:    []cluster.MemberID{"d"},
-		Sources:    []cluster.Source{disk("d", 7, 100)},
-		Declared:   []founding.Declaration{{Member: "a", By: "ops"}, {Member: "b", By: "ops"}, {Member: "c", By: "ops"}},
-	}
-	if o := founding.Recover(b); o.Verdict != founding.Ask {
-		t.Fatalf("e neither serves nor is declared: %+v", o)
-	}
-	b.Declared = append(b.Declared, founding.Declaration{Member: "e", By: "ops"})
-	if o := founding.Recover(b); o.Verdict != founding.Proceed || o.Source.Member != "d" {
-		t.Fatalf("every missing member declared: %+v", o)
-	}
-}
-
 func TestShortRestoreWaitsForANewerCopy(t *testing.T) {
 	k := founder(cluster.Log{End: 0x9000, Lineage: cluster.Lineage{{Number: 7}, {Number: 8, At: 0x7000}}}, false, cluster.Copy{})
 	k.Intent.Kind = founding.Restoring
@@ -369,66 +318,6 @@ func TestFounderTakesTheLowestEmptyDisks(t *testing.T) {
 		t.Errorf("an unreadable disk taken for an empty one: %+v", id)
 	}
 	only[founding.Wait](t, steps(t, knowledge("a", founding.DayOne, unreadable, empty("c"))))
-
-	k := knowledge("b", founding.Recovering, empty("f"), empty("d"), empty("e"))
-	k.Log, k.Sources = oldLog(7, 100), []cluster.Source{disk("b", 7, 100)}
-	k.Intent.Declared = []founding.Declaration{{Member: "a", By: "ops"}, {Member: "c", By: "ops"}}
-	if id := claimOf(k); id.Founder != "b" || !id.Membership.Equal(members("b", "d", "e")) || id.FromCluster != "old" || id.FromTerm != 7 {
-		t.Errorf("a surviving disk with three empty disks: %+v", id)
-	}
-}
-
-func TestQuestionSaysLostUnreachableAndUnreadable(t *testing.T) {
-	q := founding.Question{
-		Lost: []cluster.MemberID{"a"}, Unreachable: []cluster.MemberID{"b", "d"}, Unreadable: []cluster.MemberID{"c"},
-		Unconfirmed: []cluster.MemberID{"b"}, Source: disk("e", 7, 100),
-	}.String()
-	for _, want := range []string{"lost: a", "unreachable: b and d", "cannot be read: c", "b is stopped", "term 7"} {
-		if !strings.Contains(q, want) {
-			t.Errorf("question %q does not say %q", q, want)
-		}
-	}
-}
-
-func TestRecoverCountsServing(t *testing.T) {
-	b := founding.BadDay{Membership: members("a", "b", "c"), Sources: []cluster.Source{place("s3://old", 7, 50)}}
-	if o := founding.Recover(b); o.Verdict != founding.Ask {
-		t.Fatalf("a and b answer with disks that cannot be read: %+v", o)
-	}
-	b.Declared = []founding.Declaration{{Member: "a", By: "ops"}, {Member: "b", By: "ops"}, {Member: "c", By: "ops"}}
-	if o := founding.Recover(b); o.Verdict != founding.Proceed {
-		t.Fatalf("declared members that cannot be read: %+v", o)
-	}
-	b.Serving = []cluster.MemberID{"a"}
-	if o := founding.Recover(b); o.Verdict != founding.Refused {
-		t.Fatalf("a declared member serves: %+v", o)
-	}
-	b.Declared, b.Serving = nil, []cluster.MemberID{"a", "c"}
-	if o := founding.Recover(b); o.Verdict != founding.Refused {
-		t.Fatalf("a majority serves: %+v", o)
-	}
-}
-
-func TestASurvivorFoundsOnlyWithItsEmptyDisks(t *testing.T) {
-	k := knowledge("b", founding.Recovering, empty("d"))
-	k.Log, k.Sources = oldLog(7, 100), []cluster.Source{disk("b", 7, 100)}
-	k.Postgres = cluster.PostgresState{Running: true, Primary: true}
-	k.Intent.Declared = []founding.Declaration{{Member: "a", By: "ops"}, {Member: "c", By: "ops"}}
-	if d, ok := founding.Decide(k); ok {
-		t.Fatalf("a surviving disk with one empty disk of two founds: %+v", d)
-	}
-	k.Peers = append(k.Peers, empty("e"))
-	only[founding.Claim](t, steps(t, k))
-}
-
-// Two clusters would serve the same data if a survivor founded a new one while the old one works.
-func TestASurvivorFoundsNothingWhileAMajorityServes(t *testing.T) {
-	k := knowledge("b", founding.Recovering, empty("d"), empty("e"), of("old", "a"))
-	k.Log, k.Sources = oldLog(7, 100), []cluster.Source{disk("b", 7, 100)}
-	k.Intent.Declared = []founding.Declaration{{Member: "c", By: "ops"}}
-	if d, ok := founding.Decide(k); ok {
-		t.Fatalf("a and b of three serve, yet b founds: %+v", d)
-	}
 }
 
 func TestAFollowerIsFoundedFromTheSlotOfTheClusterThatServes(t *testing.T) {

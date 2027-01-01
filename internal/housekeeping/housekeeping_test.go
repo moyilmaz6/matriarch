@@ -367,110 +367,53 @@ func TestAskedReplacementRemovesTheAsker(t *testing.T) {
 	expect(t, k, remove("b", -1))
 }
 
-func TestRecoveryCutsOffThenAddsDisks(t *testing.T) {
-	abc := members("a", "b", "c")
-	k := whole(3)
-	k.Declared = []cluster.MemberID{"b", "c"}
-	seat(&k, 0, answer("a", abc, cluster.Standby))
-	silent(&k, 1, "b")
+// A rebuild that runs out of slots never starts, and one that frees the wrong slot loses the newest writes.
+func TestARebuildFreesOnlySlotsItDoesNotRead(t *testing.T) {
+	five := members("a", "b", "c", "d", "e")
+	old := func(id cluster.MemberID) *cluster.StatusAnswer { return answer(id, five, cluster.Standby) }
+	k := whole(5)
+	k.Declared = []cluster.MemberID{"c", "d", "data-9"}
+	k.Recovery = housekeeping.Recovery{Goes: true, Needs: 4, Waits: []cluster.MemberID{"a", "b"}, Before: []cluster.ClusterID{"c0", "c1"}}
+	seat(&k, 0, old("a"))
+	seat(&k, 1, old("b"))
 	silent(&k, 2, "c")
-	switch c := housekeeping.Decide(k).(type) {
-	case housekeeping.CutOff, housekeeping.CreateDisk:
-		t.Fatalf("%+v without the go", c)
-	}
-	k.Recovery.Goes = true
-	var order []housekeeping.Change
-	for range 20 {
-		change := housekeeping.Decide(k)
-		switch c := change.(type) {
+	seat(&k, 3, old("d"))
+	silent(&k, 4, "")
+	k.Slots[4].Disk = "data-9"
+	earlier := old("z")
+	earlier.Status.Cluster, earlier.Status.Stopped = "c0", true
+	seat(&k, 5, earlier)
+	var aside []int
+	for range 40 {
+		switch c := housekeeping.Decide(k).(type) {
 		case housekeeping.CutOff:
 			k.Slots[c.Slot] = housekeeping.Slot{}
+			aside = append(aside, c.Slot)
+		case housekeeping.SetAside:
+			k.Slots[c.Slot] = housekeeping.Slot{}
+			aside = append(aside, c.Slot)
 		case housekeeping.CreateDisk:
 			k.Slots[c.Slot].Disk = disk(c.Slot)
 		case housekeeping.CreatePod:
-			k.Slots[c.Slot].Pod = housekeeping.Pod{Exists: true}
-		case housekeeping.Take:
-			t.Fatalf("a take %+v during a recovery", c)
-		case housekeeping.Wait:
-			continue
-		}
-		order = append(order, change)
-	}
-	if order[0] != (housekeeping.CutOff{Member: "b", Slot: 1}) || order[1] != (housekeeping.CutOff{Member: "c", Slot: 2}) {
-		t.Fatalf("got %+v, want b and then c cut off first", order)
-	}
-	created := 0
-	for _, c := range order {
-		if _, ok := c.(housekeeping.CreateDisk); ok {
-			created++
+			seat(&k, c.Slot, empty(cluster.MemberID("new-"+disk(c.Slot))))
 		}
 	}
-	if created != 3 {
-		t.Fatalf("got %d disks, want 3 empty disks when the archive founds", created)
+	if !slices.Equal(aside, []int{2, 3, 4, 5}) {
+		t.Fatalf("slots %v were freed, want the declared machines' and the one of a database before that ended", aside)
 	}
-
-	full := whole(3)
-	full.Recovery.Goes = true
-	survivor := func(id cluster.MemberID) *cluster.StatusAnswer { return answer(id, abc, cluster.Standby) }
-	seat(&full, 0, survivor("a"))
-	seat(&full, 1, survivor("x"))
-	silent(&full, 2, "y")
-	full.Slots[2].Standing = nil
-	full.Slots[0].Standing.Membership = without(members("a", "b", "c", "y"), "y")
-	seat(&full, 3, empty("n1"))
-	seat(&full, 4, empty("n2"))
-	seat(&full, 5, survivor("z"))
-	if got, want := housekeeping.Decide(full), (housekeeping.SetAside{Slot: 2, Why: "its slot is needed for the recovery"}); got != want {
-		t.Fatalf("a leftover first: got %+v, want %+v", got, want)
+	if got := housekeeping.Decide(k); got != (housekeeping.Wait{Why: "the database is rebuilt"}) {
+		t.Fatalf("with room for it: %+v", got)
 	}
-	seat(&full, 2, survivor("w"))
-	if got, want := housekeeping.Decide(full), (housekeeping.SetAside{Slot: 5, Why: "its slot is needed for the recovery"}); got != want {
-		t.Fatalf("then the survivor in the highest slot: got %+v, want %+v", got, want)
-	}
-	full.Recovery.Source = "a"
-	seat(&full, 4, survivor("v"))
-	if got := housekeeping.Decide(full); got != (housekeeping.Wait{Why: "the recovery founds from the disk of a in slot 0 with 1 of 2 empty disks, and no slot can be freed"}) {
-		t.Fatalf("a survivor taken while a disk founds: %+v", got)
-	}
-}
-
-func TestRecoverySourceIsOfTheCluster(t *testing.T) {
-	k := whole(3)
-	k.Declared = []cluster.MemberID{"b", "c"}
-	k.Clusters = []cluster.ClusterID{"c1"}
-	k.Recovery.Goes = true
-	seat(&k, 0, answer("a", members("a", "b", "c"), cluster.Standby))
-	best := answer("r", without(members("a", "b", "c", "r"), "r"), cluster.Standby)
-	best.Status.History = cluster.History{Term: 2, End: 50}
-	seat(&k, 1, best)
-	foreign := answer("f", members("f", "g", "h"), cluster.Primary)
-	foreign.Status.Cluster, foreign.Status.History = "c9", cluster.History{Term: 9, End: 900}
-	seat(&k, 2, foreign)
-	for slot, id := range map[int]cluster.MemberID{3: "d", 4: "e", 5: "g"} {
-		seat(&k, slot, answer(id, members("a", "b", "c"), cluster.Standby))
-	}
-	v := housekeeping.Look(k)
-	if v.Cluster != "c1" || v.Primary != nil || !v.Membership.Removed("r") {
-		t.Fatalf("the newest view is cluster %s, primary %v, membership %+v; want c1's, with no primary", v.Cluster, v.Primary, v.Membership)
-	}
-	for _, s := range v.Sources() {
-		if s.Cluster != "c1" {
-			t.Fatalf("a disk of cluster %s is a source", s.Cluster)
-		}
-	}
-	k.Recovery.Source = "r"
-	if got, ok := housekeeping.Decide(k).(housekeeping.Wait); !ok {
-		t.Fatalf("got %+v, want a wait: the source's slot is never set aside", housekeeping.Decide(k))
-	} else if got.Why != "the recovery founds from the disk of r in slot 1 with 0 of 2 empty disks, and no slot can be freed" {
-		t.Fatalf("got %q", got.Why)
+	k.Recovery.Late = []int{5}
+	if got, ok := housekeeping.Decide(k).(housekeeping.SetAside); !ok || got.Slot != 5 {
+		t.Fatalf("a new disk never answered: %+v", got)
 	}
 }
 
 func TestOldSurvivorsSetAsideOnceWhole(t *testing.T) {
 	xyz := members("x", "y", "z")
 	k := whole(3)
-	k.Declared = []cluster.MemberID{"b", "c"}
-	k.Recovery = housekeeping.Recovery{Claimed: true, Founded: true, Cluster: "c2", From: "c1"}
+	k.Recovery.Before = []cluster.ClusterID{"c1"}
 	of := func(id cluster.MemberID, role cluster.Role) *cluster.StatusAnswer {
 		a := answer(id, xyz, role)
 		a.Status.Cluster = "c2"
@@ -491,38 +434,6 @@ func TestOldSurvivorsSetAsideOnceWhole(t *testing.T) {
 	k.Slots[3].Standing.Status.Cluster = "c9"
 	if got, ok := housekeeping.Decide(k).(housekeeping.Wait); !ok {
 		t.Fatalf("another cluster's disk: got %+v, want a wait", got)
-	}
-}
-
-func TestStaleSecretsAtARecovery(t *testing.T) {
-	abc := members("a", "b", "c")
-	build := func(r housekeeping.Recovery, secret housekeeping.Secret, cluster2 bool) housekeeping.Knowledge {
-		k := whole(3)
-		k.Declared = []cluster.MemberID{"b", "c"}
-		k.Recovery = r
-		k.Shared.App = secret
-		seat(&k, 0, answer("a", abc, cluster.Standby))
-		if cluster2 {
-			k.Slots[0].Standing.Status.Cluster = "c2"
-		}
-		return k
-	}
-	for name, tc := range map[string]struct {
-		k    housekeeping.Knowledge
-		make bool
-	}{
-		"goes":                     {build(housekeeping.Recovery{Goes: true}, housekeeping.Stale, false), true},
-		"claimed":                  {build(housekeeping.Recovery{Claimed: true, Cluster: "c2"}, housekeeping.Stale, false), true},
-		"founded without it":       {build(housekeeping.Recovery{Claimed: true, Founded: true, Cluster: "c2", From: "c1"}, housekeeping.Stale, true), true},
-		"refused":                  {build(housekeeping.Recovery{}, housekeeping.Stale, false), false},
-		"founded by another":       {build(housekeeping.Recovery{Claimed: true, Founded: true, Cluster: "c2", From: "c1"}, housekeeping.Stale, false), false},
-		"retirement, day-one mark": {build(housekeeping.Recovery{Claimed: true, Founded: true, Cluster: "c1"}, housekeeping.Made, false), false},
-	} {
-		got := housekeeping.Decide(tc.k)
-		_, made := got.(housekeeping.MakeApp)
-		if made != tc.make {
-			t.Errorf("%s: got %+v, want the application's Secret made again %v", name, got, tc.make)
-		}
 	}
 }
 
@@ -906,15 +817,16 @@ func TestAJoinerLostBeforeItsAdmissionIsErasedAndReplaced(t *testing.T) {
 
 func TestOneInstanceNeverMakesASecondWriter(t *testing.T) {
 	for name, slot := range map[string]housekeeping.Slot{
-		"a running pod and its disk gone":         {Pod: housekeeping.Pod{Exists: true}},
-		"a terminating pod and its disk gone":     {Pod: housekeeping.Pod{Exists: true, Deleting: true}},
-		"an ended pod and its disk gone":          {Pod: housekeeping.Pod{Exists: true, Ended: true}},
-		"a running pod and its disk lost":         {Disk: disk(0), Lost: true, Pod: housekeeping.Pod{Exists: true}},
-		"a terminating pod and its disk lost":     {Disk: disk(0), Lost: true, Pod: housekeeping.Pod{Exists: true, Deleting: true}},
-		"a terminating pod on its disk":           {Disk: disk(0), Pod: housekeeping.Pod{Exists: true, Deleting: true}},
-		"no pod and its old claim being deleted":  {Going: true},
-		"no pod and its old claim lost":           {Disk: disk(0), Lost: true},
-		"a terminating pod and a claim going too": {Going: true, Pod: housekeeping.Pod{Exists: true, Deleting: true}},
+		"a running pod and its disk gone":           {Pod: housekeeping.Pod{Exists: true}},
+		"a terminating pod and its disk gone":       {Pod: housekeeping.Pod{Exists: true, Deleting: true}},
+		"an ended pod and its disk gone":            {Pod: housekeeping.Pod{Exists: true, Ended: true}},
+		"a running pod and its disk lost":           {Disk: disk(0), Lost: true, Pod: housekeeping.Pod{Exists: true}},
+		"a terminating pod and its disk lost":       {Disk: disk(0), Lost: true, Pod: housekeeping.Pod{Exists: true, Deleting: true}},
+		"a terminating pod on its disk":             {Disk: disk(0), Pod: housekeeping.Pod{Exists: true, Deleting: true}},
+		"no pod and its old claim being deleted":    {Going: true},
+		"no pod and its old claim lost":             {Disk: disk(0), Lost: true},
+		"a dead machine's pod and its disk cut off": {Pod: housekeeping.Pod{Exists: true, Kept: true}},
+		"a terminating pod and a claim going too":   {Going: true, Pod: housekeeping.Pod{Exists: true, Deleting: true}},
 	} {
 		k := whole(1)
 		k.Slots[0] = slot

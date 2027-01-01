@@ -135,6 +135,9 @@ spec:
                 recover:
                   type: object
                   properties:
+                    question:
+                      type: string
+                      maxLength: 64
                     lost:
                       type: array
                       maxItems: 64

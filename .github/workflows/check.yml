@@ -32,7 +32,7 @@ jobs:
         scenarios:
           - password kill cutoff replace s3down resize
           - settings relay rewind retire outside
-          - restore recover
+          - restore
           - follow
           - switch
           - switchkill

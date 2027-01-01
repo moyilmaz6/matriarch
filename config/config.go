@@ -51,11 +51,14 @@ type Config struct {
 	Kubernetes   Kubernetes   `json:"kubernetes"`
 }
 
-// Recover declares the members lost for good and who says so.
+// Recover answers the question in the status: Question is its code, Lost the members it names, and By who answers.
 type Recover struct {
-	Lost []string `json:"lost"`
-	By   string   `json:"by"`
+	Question string   `json:"question,omitempty"`
+	Lost     []string `json:"lost"`
+	By       string   `json:"by"`
 }
+
+func (r Recover) Empty() bool { return r.Question == "" && len(r.Lost) == 0 }
 
 type Postgres struct {
 	Image        string `json:"image"`
@@ -73,7 +76,7 @@ type Timing struct {
 	PrimaryLost  Duration `json:"primaryLost"`
 	ReplaceAfter Duration `json:"replaceAfter"`
 	RebuildEvery Duration `json:"rebuildEvery"`
-	// RecoverAfter is how long a declaration in recover.lost can be cancelled before it takes effect.
+	// RecoverAfter is how long an answer in recover can be taken back before it takes effect.
 	RecoverAfter Duration `json:"recoverAfter,omitzero"`
 }
 
@@ -285,9 +288,6 @@ func (c Config) Validate() error {
 	if c.Instances != 1 && c.Instances != 3 && c.Instances != 5 {
 		errs = append(errs, fmt.Errorf("instances is 1, or 3 or 5, not %d", c.Instances))
 	}
-	if c.Instances == 1 && len(c.Recover.Lost) > 0 {
-		errs = append(errs, errors.New("one instance has no bad day: instances 1 cannot go with recover"))
-	}
 	if len(c.Name)+len(numbered) > cluster.MaxFollowerName {
 		errs = append(errs, fmt.Errorf("name is at most %d characters, so a following's slot holds the name of each cluster a change founds, the name with %q, not %d", cluster.MaxFollowerName-len(numbered), numbered, len(c.Name)))
 	}
@@ -326,14 +326,11 @@ func (c Config) Validate() error {
 	if r := c.Timing.RecoverAfter.Duration; r < 0 || r > MaxRecoverAfter {
 		errs = append(errs, fmt.Errorf("timing.recoverAfter is from 0s to %s, not %s", MaxRecoverAfter, c.Timing.RecoverAfter))
 	}
-	if len(c.Recover.Lost) > 0 && c.Recover.By == "" {
-		errs = append(errs, errors.New("recover.by says who declares the lost members"))
+	if !c.Recover.Empty() && strings.TrimSpace(c.Recover.By) == "" {
+		errs = append(errs, errors.New("recover.by is the name of the person who answers"))
 	}
 	if slices.Contains(c.Recover.Lost, "") || len(slices.Compact(slices.Sorted(slices.Values(c.Recover.Lost)))) != len(c.Recover.Lost) {
 		errs = append(errs, errors.New("recover.lost names each member once"))
-	}
-	if len(c.Recover.Lost) > 0 && c.New {
-		errs = append(errs, errors.New("recover.lost recovers a cluster that exists: it cannot go with new"))
 	}
 	if c.Reads.MaxLag.Duration <= 0 {
 		errs = append(errs, fmt.Errorf("reads.maxLag is above zero, not %s", c.Reads.MaxLag))
@@ -393,7 +390,7 @@ func (c Config) validateReplica() []error {
 	if n := c.Replica.Instances; n < 1 || n > cluster.MaxReplicas {
 		errs = append(errs, fmt.Errorf("replica.instances is from 1 to %d, not %d", cluster.MaxReplicas, n))
 	}
-	if c.New || len(c.Recover.Lost) > 0 {
+	if c.New || !c.Recover.Empty() {
 		errs = append(errs, errors.New("a replica install founds nothing: it cannot go with new or recover"))
 	}
 	return errs

@@ -5,6 +5,7 @@ Scenarios are in SCENARIOS; no names runs RUN_A. Needs docker, mise, kubectl and
 """
 
 import base64
+import calendar
 import concurrent.futures
 import contextlib
 import hashlib
@@ -1129,6 +1130,17 @@ def empty_disk(info):
     return folder
 
 
+def asks_about(ids):
+    text = report()
+    line = answer_to(text).get("recover", {}) if answer_of(text) == "needs you" else {}
+    return text if line.get("question") and set(ids) <= set(line["lost"]) else None
+
+
+def answer_to(text):
+    found = re.search(r'recover: \{question: "(\w+)", lost: \[([^]]*)\], by: "your name"\}', report_doc(text).get("question", ""))
+    return {"recover": {"question": found[1], "lost": json.loads(f"[{found[2]}]"), "by": "gate"}} if found else {}
+
+
 def scenario_badday():
     primary = settled(3)
     victims = [pod_info(n) for n in live_names() if n != primary]
@@ -1143,30 +1155,20 @@ def scenario_badday():
     emptied = time.monotonic()
     say(f"emptied the disks of {', '.join(lost)} and deleted their pods; the primary {primary} stays")
 
-    def called_lost(text):
-        _, _, named = report_doc(text).get("question", "").partition("Not serving, lost: ")
-        return set(re.split(r", | and ", re.split(r"[;.]", named, maxsplit=1)[0])) if named else set()
-
-    def asked():
-        text = report()
-        return text if answer_of(text) == "needs you" and set(lost.values()) <= called_lost(text) else None
-    text = wait_until("the operator asks which members are gone", asked, 90)
-    g.check("badday: the answer is needs you and its question calls both wiped members lost",
-            bool(text), f"after {time.monotonic() - emptied:.0f}s; {(text or report())[:500]}")
+    text = wait_until("the operator asks about the missing members", lambda: asks_about(lost.values()), 90)
+    g.check("badday: the answer is needs you, and its question names both wiped members in the line to paste",
+            bool(text), f"after {time.monotonic() - emptied:.0f}s; {(text or report())[:800]}")
     if not text:
         return
-    question, old_folder = report_doc(text).get("question", ""), f"{store_url()}/{old_cluster}"
-    g.check("badday: the question ends with the lines to paste into the spec: both wiped members in recover.lost, and the old cluster's folder in restore.from",
-            "recover: {lost: [" in question and all(f'"{i}"' in question for i in lost.values()) and f'restore: {{from: ["{old_folder}"]}}' in question,
-            question[-400:])
-
-    config.update({"recover": {"lost": list(lost.values()), "by": "gate"}})
-    config["archive"] = {**config["archive"], "restoreFrom": [old_folder]}
+    question = report_doc(text).get("question", "")
+    g.check("badday: the question says to bring a machine back if it can, and to switch the others off before they are called gone",
+            "bring it back" in question and "switch those machines off" in question, question[:800])
+    config.update(answer_to(text))
     declared, healthy_before = time.time(), [r for r, _ in events()].count("Healthy")
     hand_over(3)
-    say("declared the two members lost, restoring from the old cluster's folder in the same store")
+    say("pasted the question's line")
     healed = wait_until("a new cluster of three, and the operator says healthy", lambda: settled(3) and (t := report()) and answer_of(t) == "healthy" and t, 180)
-    g.check("badday: after the declaration one primary is followed by two members and the answer is healthy again", bool(healed), (report() or "no answer")[:400])
+    g.check("badday: after the answer one primary is followed by two members and the answer is healthy again", bool(healed), (report() or "no answer")[:400])
     new_app = secret(APP_SECRET) or {}
     g.check("badday: the application keeps the user's password and the issuer's authority",
             bool(new_app.get("password")) and new_app.get("password") == old_app.get("password") == PASSWORD and bool(new_app.get("ca.crt")) and new_app.get("ca.crt") == old_app.get("ca.crt"),
@@ -1177,15 +1179,17 @@ def scenario_badday():
     g.check("badday: the same password still connects", p.returncode == 0, f"rc {p.returncode}, '{common.first_line(p.stderr)}'")
     identity_doc = folder_doc("identity.json") or {}
     old_stopped = store_doc("", f"{old_cluster}/stopped.json") or {}
-    g.check("badday: the live folder of the same store holds a new identity that comes from the old cluster, and the old folder is still there, stopped here",
+    g.check("badday: the live folder of the same store holds a new identity that comes from the old cluster, and the old folder is still there; its end names the new one and holds the answer",
             bool(identity_doc.get("Cluster")) and identity_doc.get("Cluster") != old_cluster and identity_doc.get("FromCluster") == old_cluster
-            and (store_doc("", f"{old_cluster}/identity.json") or {}).get("Cluster") == old_cluster and old_stopped.get("Cluster") == old_cluster,
+            and (store_doc("", f"{old_cluster}/identity.json") or {}).get("Cluster") == old_cluster and old_stopped.get("Cluster") == old_cluster
+            and old_stopped.get("HandedTo") == identity_doc.get("Cluster") and old_stopped.get("Answer", {}).get("Question") == config["recover"]["question"],
             f"identity {identity_doc.get('Cluster')}, from {identity_doc.get('FromCluster')}, old {old_cluster}, stopped {json.dumps(old_stopped)[:200]}")
     loss = wait_until("loss.json is in the new folder", lambda: folder_doc("loss.json"), 60) or {}
     g.check("badday: loss.json is in the new folder and names the old cluster and both declared members",
             loss.get("old") == old_cluster and {d.get("Member") for d in loss.get("declared") or []} == set(lost.values()), json.dumps(loss)[:400])
     said = wait_until("a loss event", lambda: "Loss" in [r for r, _ in events()], 60)
     g.check("badday: a loss event is on the Postgres object", bool(said), f"events {sorted({r for r, _ in events()})}")
+    g.check("badday: the line left in the file does nothing and says so", wait_until("the status says so", lambda: "no question" in report_doc(report()).get("why", ""), 30), report()[:600])
     check_healthy("badday", healthy_before)
     hold_confirmed("badday", 3)
 
@@ -1194,51 +1198,41 @@ def scenario_cancel():
     primary, old, disks, before = settled(3), folder(), set(claims()), json.dumps(config)
     standbys = {n: identity(n) for n in live_names() if n != primary}
 
-    def told():
-        items = json.loads(kubectl("get", "configmap", "-l", f"matriarch.io/cluster={NAME}", "-o", "json").stdout)["items"]
-        return any(json.loads(v)["recover"].get("lost") for i in items for k, v in i["data"].items() if k == "config.json")
-
     def untouched():
         cut = [c["metadata"]["name"] for c in json.loads(kubectl("get", "pvc", "-o", "json").stdout)["items"] if "matriarch.io/cut-off" in c["metadata"].get("annotations", {})]
-        return not cut and not told() and set(claims()) == disks and folder() == old
+        return not cut and not store_doc("", f"{old}/stopped.json") and set(claims()) == disks and folder() == old
 
-    def declare():
-        config.update({"recover": {"lost": list(standbys.values()), "by": "gate"}})
-        config["archive"] = {**config["archive"], "restoreFrom": [f"{store_url()}/{old}"]}
+    def put(lines):
+        config.clear()
+        config.update(json.loads(before), **lines)
         install(config)
         return time.time()
 
-    def cancel():
-        config.clear()
-        config.update(json.loads(before))
-        install(config)
-
     def asked():
-        return wait_until("the operator asks which members are gone", lambda: all(i in report_doc(report()).get("question", "") for i in ("gone for good", *standbys.values())), 120)
+        return wait_until("the operator asks about the missing members", lambda: asks_about(standbys.values()), 120)
 
-    def starts():
-        found = wait_until("the status says when the rebuild starts and how to cancel it", lambda: re.search(r"rebuild declared in recover.lost starts at (\S+)\. To cancel it", report()), 30)
-        return found[1] if found else ""
+    def counts():
+        found = wait_until("the status says when the answer counts and how to cancel it", lambda: re.search(r"is answered\. At (\S+) .* To cancel before then, remove the lines", report()), 30)
+        return calendar.timegm(time.strptime(found[1], "%Y-%m-%dT%H:%M:%SZ")) if found else 0
 
     groups = [cgroup_of(n) for n in standbys]
     for node, group in groups:
         freeze(node, group, True)
     say(f"cancel: froze both standbys, {standbys}")
     try:
-        question = asked()
-        declare()
-        counting = starts()
+        first = answer_to(asked())
+        put(first)
+        counting = counts()
     finally:
         for node, group in groups:
             freeze(node, group, False)
-    g.check("cancel: with both standbys unreachable the operator asks, and once they are declared lost the status says when the rebuild starts and how to cancel it", bool(question) and bool(counting), report()[:600])
-    refused_lost = wait_until("the declared members serve again", lambda: "is declared gone but still serves" in report(), 60)
-    time.sleep(CANCEL_WITHIN + 10)
-    g.check("cancel: the members come back during the countdown, so it stops: past its end no disk is given up and no instance is told", bool(refused_lost) and untouched(), report()[:600])
+    g.check("cancel: with both standbys unreachable the operator asks, and once its line is pasted the status says when the answer counts and how to cancel it", bool(first) and bool(counting), report()[:600])
     since = time.time()
-    cancel()
     well = wait_until("the operator says healthy", lambda: settled(3) and answer_of(report()) == "healthy", 90)
-    g.check("cancel: with the lines put back the same database is healthy on the same disks, and writes go on", bool(well) and untouched() and bool(writes_resume("cancel", since)), report()[:600])
+    time.sleep(CANCEL_WITHIN + 10)
+    says = report_doc(report()).get("why", "")
+    g.check("cancel: the members come back before it counts, so it stops: past that time nothing is given up, writes go on, and the status says the line does nothing",
+            bool(well) and untouched() and bool(writes_resume("cancel", since)) and "no question" in says, says[:600])
     hold_confirmed("cancel", 3)
 
     primary, kept = settled(3), set(confirmed())
@@ -1247,28 +1241,33 @@ def scenario_cancel():
         empty_disk(victim)
     kubectl("delete", "pod", *standbys, "--grace-period=2", "--wait=true", timeout=60)
     say(f"cancel: emptied the disks of {', '.join(standbys)}; {primary} stays")
-    question = asked()
-    declare()
-    counting = starts()
-    cancel()
+    stale = wait_until("the status says the line answers an older question", lambda: asks_about(standbys.values()) and "they answer question" in report(), 120)
     time.sleep(CANCEL_WITHIN + 10)
-    g.check("cancel: cancelled during the countdown, past its end no disk is given up, no instance is told, and the operator asks again", bool(question) and bool(counting) and untouched() and bool(asked()), report()[:600])
+    second = answer_to(report())
+    g.check("cancel: the line in the file answers the older question, so the same members lost again are asked about with another code, and nothing starts",
+            bool(stale) and untouched() and second.get("recover", {}).get("question") not in (None, first["recover"]["question"]), report()[:800])
 
-    declared = declare()
-    counting = starts()
+    put(second)
+    counting = counts()
+    put({})
+    time.sleep(CANCEL_WITHIN + 10)
+    g.check("cancel: the line removed before it counts, past that time nothing is given up and the operator asks the same again",
+            bool(counting) and untouched() and bool(asked()) and answer_to(report()) == second, report()[:800])
+
+    answered = put(second)
+    counting = counts()
     restarted = restart_operator("cancel")
-    again = starts()
-    g.check("cancel: declared again, the operator restarted during the countdown keeps its end", restarted and bool(counting) and again == counting, f"{counting}, then {again}")
-    began = wait_until("the instances are told", lambda: told() and time.time(), CANCEL_WITHIN + 60)
-    g.check("cancel: left to run out, the instances are told no sooner than the countdown's end", bool(began) and began - declared >= CANCEL_WITHIN - 1, f"after {began - declared if began else 0:.0f}s of {CANCEL_WITHIN}")
-    cancel()
-    late = wait_until("the status says it cannot be cancelled", lambda: "has started and cannot be cancelled" in report(), 60)
+    again = counts()
+    g.check("cancel: answered again, an operator that restarts waits the whole time again", restarted and again > counting > 0, f"{counting}, then {again}")
+    began = wait_until("the old database ends", lambda: store_doc("", f"{old}/stopped.json") and time.time(), CANCEL_WITHIN + 60)
+    g.check("cancel: left alone, the old database ends no sooner than the status said", bool(began) and began >= again - 1, f"after {began - answered if began else 0:.0f}s")
+    put({})
+    late = wait_until("the status says it cannot be cancelled", lambda: "cannot be cancelled any more" in report(), 60)
     rebuilt = wait_until("a new cluster of three", lambda: folder() not in ("", old) and settled(3), 240)
-    g.check("cancel: cancelled too late, the status says so and the rebuild finishes", bool(late) and bool(rebuilt), report()[:600])
-    declare()
+    g.check("cancel: removed too late, the status says so and the rebuild finishes", bool(late) and bool(rebuilt), report()[:600])
     well = wait_until("the operator says healthy", lambda: settled(3) and answer_of(report()) == "healthy", 120)
     on = well and wait_until("every confirmed row is there", lambda: (r := rows(settled(3))) is not None and kept <= r, 60)
-    g.check("cancel: with the lines put back it is healthy, and holds every write confirmed before the loss", bool(on), report()[:600])
+    g.check("cancel: it is healthy, and holds every write confirmed before the loss", bool(on), report()[:600])
     hold_confirmed("cancel", 3)
 
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +134,10 @@ func (a *lossPlace) Sources(context.Context, cluster.Moment) ([]cluster.Source, 
 	return []cluster.Source{{Place: "old", Cluster: "c1", ShippedAt: 5_000_000}}, nil
 }
 
+func (a *lossPlace) Stopped(context.Context, cluster.ClusterID) (cluster.Stopped, error) {
+	return cluster.Stopped{Answer: cluster.LossAnswer{By: "ops"}}, nil
+}
+
 func (a *lossPlace) KeepLoss(_ context.Context, body []byte) (bool, error) {
 	if a.exists {
 		return false, nil
@@ -172,7 +177,7 @@ func TestLossIsWrittenOnceWithTheOldClustersUntil(t *testing.T) {
 		of cluster.ClusterID
 	}{{lost, "c1"}, {lost.Add(time.Hour), "c2"}} {
 		k := primaryOf(seen.of)
-		c.judgeDay(&k, &badDay{}, seen.at)
+		c.judgeDay(&k, &judged{}, seen.at)
 	}
 	founded := primaryOf("c2")
 	c.watch.read.place, _ = store.State(t.Context())
@@ -193,18 +198,78 @@ func TestLossIsWrittenOnceWithTheOldClustersUntil(t *testing.T) {
 	if err := json.Unmarshal(store.bodies[0], &loss); err != nil {
 		t.Fatal(err)
 	}
-	if !loss.Until.Equal(lost) || loss.Old != "c1" || !loss.Since.Equal(time.UnixMicro(5_000_000)) {
+	if !loss.Until.Equal(lost) || loss.Old != "c1" || loss.Declared[0] != (report.Declaration{Member: "y", By: "ops"}) || !loss.Since.Equal(time.UnixMicro(5_000_000)) {
 		t.Fatalf("until %v, old %s, since %v; want until %v, old c1, since the source's last shipping", loss.Until, loss.Old, loss.Since, lost)
 	}
+}
+
+type lostPlace struct {
+	Place
+	line    []cluster.Identity
+	pending cluster.Rebuild
+	held    []cluster.Source
+	ends    []cluster.Stopped
+	chosen  []cluster.ClusterID
+	err     error
+}
+
+func (p *lostPlace) Holds(context.Context, cluster.ClusterID) (cluster.Holds, error) {
+	return cluster.Holds{}, p.err
+}
+
+func (p *lostPlace) Choose(_ context.Context, _ *cluster.Ambiguous, which cluster.ClusterID, _ cluster.LossAnswer) error {
+	p.chosen = append(p.chosen, which)
+	return nil
+}
+
+func (p *lostPlace) Reach(_ context.Context, line []cluster.Identity) (cluster.PlaceState, cluster.Left, []cluster.Source, error) {
+	last := line[len(line)-1]
+	state := cluster.PlaceState{Reachable: true, Identity: last, Founded: cluster.Founded{Cluster: last.Cluster}}
+	if last.Name == "orders-2" {
+		state.Founded = cluster.Founded{}
+	}
+	left := cluster.Left{Last: line[0], From: []cluster.Begun{{Cluster: line[0].Cluster}}}
+	for _, b := range line {
+		left.Before = append(left.Before, b.Cluster)
+	}
+	return state, left, p.held, p.err
+}
+
+func (p *lostPlace) Stop(_ context.Context, end cluster.Stopped) error {
+	p.ends = append(p.ends, end)
+	return nil
+}
+
+func seenBy(t *testing.T, name string, size int, of cluster.ClusterID, since time.Time, now time.Time, slots ...housekeeping.Slot) *Cluster {
+	t.Helper()
+	k, day := housekeeping.Knowledge{Members: size}, judged{}
+	copy(k.Slots[:], slots)
+	c := newCluster(rendered.Config{Config: config.Config{Name: name}}, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler))
+	c.seen.cfg.Timing.ReplaceAfter.Duration = 30 * time.Minute
+	for i := range slots {
+		c.seen.claims[i] = kube.Claim{Meta: kube.Meta{Name: slots[i].Disk, Annotations: map[string]string{AnnotationUnansweredSince: since.UTC().Format(time.RFC3339)}}}
+	}
+	c.judgeDay(&k, &day, now)
+	c.looked = &looked{view: housekeeping.Look(k), disks: day.disks, whole: k.Whole}
+	return c
+}
+
+func lostWith(cs ...*Cluster) (*Controller, *lostPlace, line) {
+	store := &lostPlace{held: []cluster.Source{{Place: "s/c1", Cluster: "c1", History: cluster.History{Term: 1, End: 50}, Copy: cluster.Copy{Name: "copy"}}}}
+	c := &Controller{cfg: config.Config{Name: "orders"}, store: store, runs: map[string]*Cluster{}}
+	for _, run := range cs {
+		c.runs[run.cfg.Name] = run
+	}
+	return c, store, line{serving: 1, last: 1, chain: []cluster.Identity{{Cluster: "c1", Name: "orders", Founder: "a"}}}
 }
 
 // A false question can make a person give up a working database, and a missing one leaves a lost database down.
 func TestOnlyADatabaseThatLostItsMajorityAsksToBeRecovered(t *testing.T) {
 	const old = time.Hour
 	running := housekeeping.Pod{Exists: true, Started: true}
-	unplaced := housekeeping.Slot{Disk: "d", Pod: housekeeping.Pod{Exists: true, Unplaced: "no room"}}
+	unplaced := housekeeping.Slot{Disk: "u", Pod: housekeeping.Pod{Exists: true, Unplaced: "no room"}}
 	silent := func(noted cluster.MemberID) housekeeping.Slot {
-		return housekeeping.Slot{Disk: "d", Member: noted, Pod: running}
+		return housekeeping.Slot{Disk: "data-" + string(noted), Member: noted, Pod: running}
 	}
 	for name, tc := range map[string]struct {
 		members   []cluster.MemberID
@@ -230,37 +295,20 @@ func TestOnlyADatabaseThatLostItsMajorityAsksToBeRecovered(t *testing.T) {
 		}
 		primary := answer("a", cluster.Primary)
 		primary.Streaming = tc.streaming
-		slots := []housekeeping.Slot{{Disk: "d", Member: "a", Standing: primary, Pod: running}}
+		slots := []housekeeping.Slot{{Disk: "data-a", Member: "a", Standing: primary, Pod: running}}
 		if tc.exits {
 			exits := answer("b", cluster.Standby)
 			exits.Status.Exited = "FATAL"
-			slots = append(slots, housekeeping.Slot{Disk: "d", Member: "b", Standing: exits, Pod: running})
+			slots = append(slots, housekeeping.Slot{Disk: "data-b", Member: "b", Standing: exits, Pod: running})
 		}
-		slots = append(slots, tc.rest...)
-		for _, declared := range []bool{false, true} {
-			k, day, now := housekeeping.Knowledge{Members: 3}, badDay{}, time.Now()
-			copy(k.Slots[:], slots)
-			c := newCluster(rendered.Config{}, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler))
-			c.seen.cfg.Timing.ReplaceAfter.Duration = old / 2
-			for i := range slots {
-				c.seen.claims[i] = kube.Claim{Meta: kube.Meta{Name: "d", Annotations: map[string]string{AnnotationUnansweredSince: now.Add(-tc.since).UTC().Format(time.RFC3339)}}}
-			}
-			running := cluster.ClusterID("c1")
-			if declared {
-				running = ""
-				for _, id := range tc.members[1:] {
-					k.Declared = append(k.Declared, id)
-					day.declared = append(day.declared, founding.Declaration{Member: id, By: "ops"})
-				}
-			}
-			c.watch.read = placeRead{places: placesOf(c.seen.cfg, running), at: now, withSources: true, place: cluster.PlaceState{Reachable: true, Identity: cluster.Identity{Cluster: "c1"}}}
-			c.judgeDay(&k, &day, now)
-			if asks := question(day) != ""; !declared && asks != tc.asks {
-				t.Errorf("%s: asks %v, want %v: %s", name, asks, tc.asks, question(day))
-			}
-			if recovers := k.Recovery.Goes; declared && recovers != (len(tc.streaming) == 0) {
-				t.Errorf("%s: declared lost, recovers %v while %v stream", name, recovers, tc.streaming)
-			}
+		now := time.Now()
+		c, _, at := lostWith(seenBy(t, "orders", 3, "c1", now.Add(-tc.since), now, append(slots, tc.rest...)...))
+		r, err := c.recovery(t.Context(), c.cfg, founding.Given{}, at, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if asks := r.asks != ""; asks != tc.asks {
+			t.Errorf("%s: asks %v, want %v: %s", name, asks, tc.asks, r.asks)
 		}
 	}
 }
@@ -305,58 +353,142 @@ func TestNoKeyIsFreeWhileAnAgentMaySealWithIt(t *testing.T) {
 	}
 }
 
-type configMapKube struct {
-	Kubernetes
-	written kube.ConfigMap
-}
-
-func (k *configMapKube) UpdateConfigMap(_ context.Context, cm kube.ConfigMap) error {
-	k.written = cm
-	return nil
-}
-
-// A rebuild cannot be undone, so no instance may hear of a declaration a person can still cancel.
-func TestADeclarationReachesTheInstancesOnlyAfterItsWholeCountdown(t *testing.T) {
-	before := config.Default()
-	before.Name, before.New, before.Archive.Store = "orders", true, "s"
-	declared := before
-	declared.New, declared.Recover, declared.Archive.RestoreFrom = false, config.Recover{Lost: []string{"b", "c"}, By: "ops"}, []string{"s/c1"}
-	other := declared
-	other.Recover.Lost = []string{"b", "d"}
-	at := func(seconds int) time.Time { return time.Unix(1_000_000+int64(seconds), 0) }
-	type round struct {
-		config    config.Config
-		does      effect
-		restarted bool
-		at        int
-		told      bool
-		cutsOff   bool
+// A rebuild cannot be undone, so nothing is written before a person had the whole time to take the answer back.
+func TestAnAnswerCountsOnlyAfterItsPauseAndForTheCurrentDatabase(t *testing.T) {
+	now := time.Now()
+	abc, err := cluster.NewMembership("a", "b", "c")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, rounds := range map[string][]round{
-		"left to run out":            {{declared, effectRebuild, false, 0, false, false}, {declared, effectRebuild, false, 59, false, false}, {declared, effectRebuild, false, 60, true, false}},
-		"the operator restarts":      {{declared, effectRebuild, false, 0, false, false}, {declared, effectUnknown, true, 30, false, false}, {declared, effectRebuild, false, 59, false, false}, {declared, effectRebuild, false, 60, true, false}},
-		"an answer is missed":        {{declared, effectRebuild, false, 0, false, false}, {declared, effectUnknown, false, 30, false, false}, {declared, effectUnknown, false, 60, false, false}, {declared, effectRebuild, false, 61, true, false}},
-		"a member comes back":        {{declared, effectRebuild, false, 0, false, false}, {declared, effectNone, false, 30, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}, {declared, effectRebuild, false, 120, true, false}},
-		"cancelled, then declared":   {{declared, effectRebuild, false, 0, false, false}, {before, effectRebuild, false, 30, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}},
-		"another is declared":        {{declared, effectRebuild, false, 0, false, false}, {other, effectRebuild, false, 60, false, false}, {other, effectRebuild, false, 119, false, false}},
-		"a disk is given up":         {{declared, effectCutOff, false, 0, false, false}, {declared, effectCutOff, false, 59, false, false}, {declared, effectCutOff, false, 60, false, true}},
-		"then a rebuild is possible": {{declared, effectCutOff, false, 0, false, false}, {declared, effectRebuild, false, 60, false, false}, {declared, effectRebuild, false, 119, false, false}},
-	} {
-		first := objects{n: 1, last: render(before, 1, objects{}, marks{}, ""), cm: &kube.ConfigMap{}}
-		for _, r := range rounds {
-			k := &configMapKube{written: *first.cm}
-			c := &Controller{kube: k, runs: map[string]*Cluster{"orders": {declaredDoes: r.does}}}
-			if r.restarted {
-				c.runs = nil
-			}
-			d, err := c.declaration(t.Context(), r.config, first, at(r.at))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if told := len(d.runs.Recover.Lost) > 0; told != r.told || d.cutsOff != r.cutsOff {
-				t.Errorf("%s: after %d s, told %v and cuts off %v; want %v and %v", name, r.at, told, d.cutsOff, r.told, r.cutsOff)
-			}
-			first.cm = &k.written
+	survivor := housekeeping.Slot{Disk: "data-a", Member: "a", Pod: housekeeping.Pod{Exists: true, Started: true}, Standing: &cluster.StatusAnswer{
+		Status: cluster.Status{Member: "a", Cluster: "c1", History: cluster.History{Term: 1, End: 100}, TermAt: 60}, Membership: abc,
+	}}
+	silent := housekeeping.Slot{Disk: "data-k", Member: "k", Pod: housekeeping.Pod{Exists: true, Started: true}}
+	u := config.Config{Name: "orders"}
+	u.Timing.RecoverAfter.Duration = time.Minute
+	start := func(upgrading bool) (*Controller, *lostPlace, line) {
+		runs := []*Cluster{seenBy(t, "orders", 3, "c1", now.Add(-time.Hour), now, survivor)}
+		if upgrading {
+			runs = append(runs, seenBy(t, "orders-2", 3, "c2", now.Add(-time.Hour), now, silent))
 		}
+		c, store, at := lostWith(runs...)
+		if upgrading {
+			half := cluster.Identity{Cluster: "c2", Name: "orders-2", Founder: "k", FromCluster: "c1", Follows: true, Membership: abc}
+			at.chain, at.named = append(at.chain, half), 2
+		}
+		return c, store, at
+	}
+	answerTo := func(c *Controller, at line) founding.Given {
+		t.Helper()
+		r, err := c.recovery(t.Context(), u, founding.Given{}, at, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		given := founding.Given{By: "ops"}
+		_, rest, _ := strings.Cut(r.asks, `{question: "`)
+		given.Question, rest, _ = strings.Cut(rest, `", lost: ["`)
+		rest, _, _ = strings.Cut(rest, `"]`)
+		given.Lost = strings.Split(rest, `", "`)
+		return given
+	}
+	type round struct {
+		after            int
+		lines, restarted bool
+		ended            bool
+	}
+	heard := func(answers bool) *Cluster {
+		standing := survivor
+		if !answers {
+			standing.Standing = nil
+		}
+		return seenBy(t, "orders", 3, "c1", now, now, standing)
+	}
+	for name, tc := range map[string]struct {
+		upgrading bool
+		older     bool
+		misses    bool
+		rounds    []round
+		ends      cluster.ClusterID
+	}{
+		"left to run out":              {rounds: []round{{0, true, false, false}, {59, true, false, false}, {60, true, false, true}}, ends: "c1"},
+		"the lines are removed":        {rounds: []round{{0, true, false, false}, {59, false, false, false}, {60, true, false, false}, {119, true, false, false}}},
+		"the survivor misses a round":  {misses: true, rounds: []round{{0, true, false, false}, {59, true, false, false}, {60, true, false, true}}, ends: "c1"},
+		"the operator restarts":        {rounds: []round{{0, true, false, false}, {30, true, true, false}, {60, true, false, false}, {90, true, false, true}}, ends: "c1"},
+		"code: an older question":      {older: true, rounds: []round{{0, true, false, false}, {300, true, false, false}}},
+		"reach: the next one was lost": {upgrading: true, rounds: []round{{0, true, false, false}, {60, true, false, true}}, ends: "c2"},
+	} {
+		c, store, at := start(tc.upgrading)
+		given := answerTo(c, at)
+		if tc.older {
+			given.Question = "k7f2"
+		}
+		for _, r := range tc.rounds {
+			if r.restarted {
+				c.pause = pause{}
+			}
+			lines := founding.Given{}
+			if r.lines {
+				lines = given
+			}
+			if tc.misses {
+				whole := c.runs
+				c.runs = map[string]*Cluster{"orders": heard(false)}
+				if got, err := c.recovery(t.Context(), u, lines, at, now.Add(time.Duration(r.after)*time.Second)); err != nil || got.ended || got.asks+got.note == "" || strings.Contains(got.note, "nothing") {
+					t.Errorf("%s, after %d s: %+v %v, want nothing to change", name, r.after, got, err)
+				}
+				c.runs = whole
+			}
+			got, err := c.recovery(t.Context(), u, lines, at, now.Add(time.Duration(r.after)*time.Second))
+			if err != nil || got.ended != r.ended || got.ended != (len(store.ends) > 0) {
+				t.Errorf("%s, after %d s: %+v %v, want an end %v", name, r.after, got, err, r.ended)
+			}
+			if got.asks == "" && !got.ended {
+				t.Errorf("%s, after %d s: nothing is said", name, r.after)
+			}
+		}
+		if tc.ends == "" {
+			continue
+		}
+		end := store.ends[0]
+		if end.Cluster != tc.ends || end.HandedTo != after(tc.ends) || end.Answer.By != "ops" || end.Answer.Name != "orders" || end.Answer.Question != given.Question || !slices.Equal(end.Answer.Waits, []cluster.MemberID{"a"}) || end.History.End != 100 {
+			t.Errorf("%s: the end is %+v", name, end)
+		}
+	}
+
+	c, store, at := start(false)
+	given := answerTo(c, at)
+	store.err = cluster.ErrUnreachable
+	if _, err := c.recovery(t.Context(), u, given, at, now.Add(time.Hour)); err == nil || len(store.ends) > 0 {
+		t.Errorf("the storage cannot be read: %v, ends %+v", err, store.ends)
+	}
+}
+
+// Taking the wrong one of two databases gives up everything the right one confirmed.
+func TestOnlyAPersonSaysWhichOfTwoDatabasesIsTheCurrentOne(t *testing.T) {
+	a := &cluster.Ambiguous{Name: "orders", After: "a", Could: []cluster.ClusterID{"b", "c"}}
+	u := config.Config{Name: "orders"}
+	u.Timing.RecoverAfter.Duration = time.Minute
+	c, store, _ := lostWith()
+	hear := func(question string) string {
+		t.Helper()
+		u.Recover = config.Recover{Question: question, By: "ops"}
+		if err := c.ambiguous(t.Context(), u, "", a); err != nil {
+			t.Fatal(err)
+		}
+		return c.choice
+	}
+	_, rest, _ := strings.Cut(hear(""), `for c, `)
+	_, rest, _ = strings.Cut(rest, `{question: "`)
+	code, _, _ := strings.Cut(rest, `"`)
+	slices.Reverse(a.Could)
+	if says := hear("k7f2"); !strings.Contains(says, code) || !strings.Contains(says, "none of these questions is k7f2") || len(store.chosen) > 0 {
+		t.Errorf("a code of neither: %s, chosen %v", says, store.chosen)
+	}
+	if says := hear(code); !strings.Contains(says, "database c is the current one") || len(store.chosen) > 0 {
+		t.Errorf("before the pause is over: %s, chosen %v", says, store.chosen)
+	}
+	c.pause.since = c.pause.since.Add(-time.Minute)
+	if hear(code); !slices.Equal(store.chosen, []cluster.ClusterID{"c"}) {
+		t.Errorf("chosen %v, want c", store.chosen)
 	}
 }

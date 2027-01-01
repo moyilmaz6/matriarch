@@ -25,7 +25,11 @@ const ReplicaCertificate = "replica"
 
 const StoreStandby = "store"
 
-const MaxReplicas = 5
+const (
+	MaxReplicas = 5
+	// MaxSlots is how many disks of one cluster run at a time.
+	MaxSlots = 6
+)
 
 type Upstream struct {
 	Member  MemberID
@@ -60,6 +64,8 @@ type Status struct {
 	ServesReads    bool
 	Superseded     bool
 	Ahead          bool
+	TermAt         Position
+	Stopped        bool
 }
 
 func (s Status) Serves() bool { return s.Member != "" && !s.Unreadable && s.Exited == "" }
@@ -138,6 +144,7 @@ type StatusAnswer struct {
 	Serves          bool
 	Follows         Follows
 	Number          uint64
+	Applied         Position
 	Switch          string
 	Handover        PastHandover
 	DiskUsed        uint64

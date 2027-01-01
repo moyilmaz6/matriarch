@@ -34,13 +34,15 @@ const observeSQL = `SELECT json_build_object(
   'lowered', CASE WHEN pg_is_in_recovery() THEN '[]'::json ELSE coalesce((SELECT json_agg(w ORDER BY w) FROM (` + loweredSQL + `) lowered), '[]'::json) END);`
 
 const subscriptionSQL = `WITH dbs AS (` + followedDatabases + `),
-    subs AS (SELECT dbs.hex, s.oid, s.subslotname::text AS slot, s.subenabled,
+    subs AS (SELECT dbs.hex, s.oid, s.subslotname::text AS slot, s.subenabled, o.remote_lsn,
         (SELECT sum(c.n::bigint) FROM jsonb_each_text(to_jsonb(t)) AS c(name, n) WHERE c.name LIKE 'confl\_%') AS conflicts
       FROM dbs LEFT JOIN pg_subscription s ON s.subdbid = dbs.oid AND s.subname = '` + subscription + `'
-      LEFT JOIN pg_stat_subscription_stats t ON t.subid = s.oid)
+      LEFT JOIN pg_stat_subscription_stats t ON t.subid = s.oid
+      LEFT JOIN pg_replication_origin_status o ON o.external_id = 'pg_' || s.oid)
   SELECT json_build_object(
     'slot', CASE WHEN bool_and(slot IS NOT NULL AND right(slot, 9) = '_' || hex) AND count(DISTINCT left(slot, -9)) = 1 THEN min(left(slot, -9)) ELSE '' END,
     'applying', bool_and(coalesce(subenabled, false)),
+    'applied', coalesce(max(remote_lsn), '0/0')::text,
     'conflicts', coalesce(sum(conflicts), 0))
   FROM subs HAVING bool_or(oid IS NOT NULL)`
 
@@ -64,6 +66,7 @@ type observed struct {
 	Subscription *struct {
 		Slot      string `json:"slot"`
 		Applying  bool   `json:"applying"`
+		Applied   string `json:"applied"`
 		Conflicts uint64 `json:"conflicts"`
 	} `json:"subscription"`
 	Replicas []struct {
@@ -112,6 +115,9 @@ func (p *Postgres) Observe(ctx context.Context) (cluster.PostgresState, error) {
 	}
 	if o.Subscription != nil {
 		state.Subscription, state.Applying, state.Conflicts = o.Subscription.Slot, o.Subscription.Applying, o.Subscription.Conflicts
+		if state.Applied, err = cluster.ParsePosition(o.Subscription.Applied); err != nil {
+			return cluster.PostgresState{}, fmt.Errorf("observe: %w", err)
+		}
 	}
 	if o.Primary {
 		if state.Followers, err = p.followers(ctx); err != nil {

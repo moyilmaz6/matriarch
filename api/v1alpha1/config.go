@@ -12,9 +12,9 @@ func (p Postgres) Config(image string) ([]byte, error) {
 	c := configJSON{
 		Name:      p.Metadata.Name,
 		Endpoint:  s.Endpoint,
-		New:       len(s.Recover.Lost) == 0 && s.Replica.Instances <= 0,
+		New:       s.Replica.Instances <= 0,
 		Instances: s.Instances,
-		Recover:   recoverJSON{Lost: s.Recover.Lost, By: s.Recover.By},
+		Recover:   recoverJSON{Question: s.Recover.Question, Lost: s.Recover.Lost, By: s.Recover.By},
 		Postgres: postgresJSON{
 			Image: s.Image, Storage: s.Storage, StorageClass: s.StorageClass, CPU: s.CPU, Memory: s.Memory,
 			Settings: s.Settings, Extensions: s.Extensions,
@@ -51,8 +51,9 @@ type configJSON struct {
 }
 
 type recoverJSON struct {
-	Lost []string `json:"lost,omitempty"`
-	By   string   `json:"by,omitempty"`
+	Question string   `json:"question,omitempty"`
+	Lost     []string `json:"lost,omitempty"`
+	By       string   `json:"by,omitempty"`
 }
 
 type postgresJSON struct {

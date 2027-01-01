@@ -2,6 +2,7 @@ package safety_test
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1054,17 +1055,17 @@ func TestTheSwitchIsTheServingClustersYes(t *testing.T) {
 	closed.Stored = end - 1
 	unstored := closed
 	unstored.Postgres.Followers = []cluster.Follower{{Name: "green", Slot: slot, At: end, Streaming: true}}
-	refused("closed, the store short of the closed position", unstored, "waiting until the storage holds its log up to "+end.String())
+	refused("storehandover: closed, the store short of the closed position", unstored, "waiting until the storage holds its log up to "+end.String())
 	closed.Stored = end
 	refused("closed, the slot short of the closed position", closed, "waiting until green's majority holds "+end.String())
 	waited := closed
 	waited.Closed.Waited = true
 	late := "within twice primaryLost it was not so that green's majority holds " + end.String()
 	if d, a := safety.AnswerYes(waited, act); a.Yes || a.Why != late || len(d.Steps) != 1 || d.Steps[0] != (safety.Reopen{Why: late}) {
-		t.Errorf("after the wait: reopens %+v %+v", d, a)
+		t.Errorf("reopen: after the wait: reopens %+v %+v", d, a)
 	}
 	if _, ok := has[safety.Reopen](safety.Decide(waited, safety.Hearsay{})); !ok {
-		t.Error("a primary closed past the wait with no switch record does not reopen")
+		t.Error("reopen: a primary closed past the wait with no switch record does not reopen")
 	}
 	closedUncarried := closed
 	closedUncarried.Uncarried = cluster.Uncarried{LargeObjects: 2}
@@ -1127,7 +1128,7 @@ func TestOneMemberHandsOverOnlyWhatTheStoreHolds(t *testing.T) {
 	}
 	handed.Stored = end + 100
 	want := cluster.Stopped{Cluster: "c", History: cluster.History{Term: 8, End: end}, Last: end - 100, HandedTo: "green"}
-	if _, a := safety.AnswerYes(handed, act); !a.Yes || a.Switch.Ended != want || safety.Open(handed) {
+	if _, a := safety.AnswerYes(handed, act); !a.Yes || !reflect.DeepEqual(a.Switch.Ended, want) || safety.Open(handed) {
 		t.Errorf("the store holds the hand-over: %+v, open %v", a, safety.Open(handed))
 	}
 }
@@ -1163,7 +1164,7 @@ func TestTheTakerOpensOnlyOnTheYes(t *testing.T) {
 	level, lok := d.Steps[0].(safety.Level)
 	_, eok := d.Steps[1].(safety.EndSubscription)
 	w, wok := d.Steps[2].(safety.Write)
-	if !lok || len(level.Carried.Sequences) != 1 || !eok || !wok || w.Record != (cluster.Serving{Number: 3}) {
+	if !lok || len(level.Carried.Sequences) != 1 || !eok || !wok || !reflect.DeepEqual(w.Record, cluster.Serving{Number: 3}) {
 		t.Errorf("then Level and EndSubscription, then Serving: %+v", d.Steps)
 	}
 

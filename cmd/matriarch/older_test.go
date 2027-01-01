@@ -52,6 +52,7 @@ type emptyKubernetes struct {
 	controller.Kubernetes
 	stop     context.CancelFunc
 	rendered map[string]string
+	said     string
 }
 
 func (emptyKubernetes) ListPods(context.Context, kube.Labels) ([]kube.Pod, error) { return nil, nil }
@@ -74,7 +75,13 @@ func (k *emptyKubernetes) CreateConfigMap(_ context.Context, cm kube.ConfigMap) 
 	return errRendered
 }
 
-func podsRun(t *testing.T, cfg config.Config) rendered.Config {
+func (k *emptyKubernetes) CreateEvent(_ context.Context, e kube.Event) error {
+	k.said = e.Message
+	k.stop()
+	return nil
+}
+
+func podsRun(t *testing.T, cfg config.Config) (pods rendered.Config, refused string) {
 	t.Helper()
 	body, err := json.Marshal(cfg)
 	if err != nil {
@@ -88,11 +95,14 @@ func podsRun(t *testing.T, cfg config.Config) rendered.Config {
 	if err := controller.New(cfg, file(body), k, connect, nil, kube.ObjectRef{}, slog.New(slog.DiscardHandler)).Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pods, err := rendered.Parse([]byte(k.rendered[controller.KeyConfig]))
+	if k.said != "" {
+		return pods, k.said
+	}
+	pods, err = rendered.Parse([]byte(k.rendered[controller.KeyConfig]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pods
+	return pods, ""
 }
 
 // Everything in Kubernetes can be lost, and the file at hand can be older than the database.
@@ -105,6 +115,7 @@ func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 	for name, tc := range map[string]struct {
 		births  string
 		restore string
+		recover bool
 		want    string
 		refused bool
 	}{
@@ -113,8 +124,9 @@ func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 		"recovered":                {births: "a recovered:b", want: "b"},
 		"recovered twice":          {births: "a recovered:b recovered:c", want: "c"},
 		"recovered, then upgraded": {births: "a recovered:b upgraded:c", want: "c"},
-		"the file no longer says it was restored":     {births: "restored:a", want: "a"},
-		"the file restores what the name already has": {births: "a", restore: "a", refused: true},
+		"the file no longer says it was restored":           {births: "restored:a", want: "a"},
+		"the file still holds the lines of an old recovery": {births: "a recovered:b", restore: "a", recover: true, want: "b"},
+		"the file restores another one over the name":       {births: "a", restore: "f", refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := s3test.NewServer()
@@ -132,24 +144,23 @@ func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 					how, who = "", birth
 				}
 				lines, born := rendered.Config{Config: older}, cluster.Identity{Cluster: id(who), Founder: "x", Membership: three, Endpoint: "orders", FromCluster: last}
-				var stops cluster.ClusterID
 				switch how {
 				case "restored":
 					lines.Archive.RestoreFrom = folder("f")
 					born.From, born.FromCluster = folder("f")[0], id("f")
 				case "recovered":
-					lines.New, lines.Recover, lines.Archive.RestoreFrom = false, config.Recover{Lost: []string{"y", "z"}, By: "ops"}, []string{cluster.Folder(older.Archive.Store, last)}
-					born.From, born.TakesOver, born.Declared, stops = lines.Archive.RestoreFrom[0], last, []cluster.MemberID{"y", "z"}, last
+					born.From, born.TakesOver, born.Declared = cluster.Folder(older.Archive.Store, last), last, []cluster.MemberID{"y", "z"}
 				case "upgraded":
 					n++
 					lines.Name, lines.Change.Built = config.ClusterName("orders", n), true
 					born.From, born.Follows = cluster.Folder(older.Archive.Store, last), true
 				}
 				p := placeUnder(t, lines)
-				err := errors.Join(p.Claim(t.Context(), born), p.Found(t.Context(), cluster.Founded{Cluster: born.Cluster}, stops))
-				if born.Follows {
+				err := p.Claim(t.Context(), born)
+				if last != "" {
 					err = errors.Join(err, p.Stop(t.Context(), cluster.Stopped{Cluster: last, HandedTo: born.Cluster}))
 				}
+				err = errors.Join(err, p.Found(t.Context(), cluster.Founded{Cluster: born.Cluster}))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -158,16 +169,24 @@ func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 			if tc.restore != "" {
 				older.Archive.RestoreFrom = folder(tc.restore)
 			}
-			pods := podsRun(t, older)
+			if tc.recover {
+				older.Recover = config.Recover{Lost: []string{"y", "z"}, By: "ops"}
+			}
+			pods, why := podsRun(t, older)
+			if refused := strings.Contains(why, "give it a new name"); refused || tc.refused || why != "" {
+				if refused != tc.refused {
+					t.Fatalf("it says %q, want it refused: %v", why, tc.refused)
+				}
+				return
+			}
 			state, err := placeUnder(t, pods).State(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
 			d, _ := founding.Decide(founding.Knowledge{Self: "new", Members: pods.Instances, Intent: intent(pods), Place: state})
-			refused := slices.ContainsFunc(d.Steps, func(s founding.Step) bool { _, ok := s.(founding.Refuse); return ok })
 			rebuilds := slices.ContainsFunc(d.Steps, func(s founding.Step) bool { _, ok := s.(founding.Rebuild); return ok })
-			if refused != tc.refused || !tc.refused && (!rebuilds || state.Identity.Cluster != id(tc.want)) {
-				t.Fatalf("an empty disk of %s does %+v with database %q, want it filled from %q (refused: %v)", pods.Name, d.Steps, state.Identity.Cluster, id(tc.want), tc.refused)
+			if !rebuilds || state.Identity.Cluster != id(tc.want) {
+				t.Fatalf("an empty disk of %s does %+v with database %q, want it filled from %q", pods.Name, d.Steps, state.Identity.Cluster, id(tc.want))
 			}
 		})
 	}

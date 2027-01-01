@@ -21,6 +21,8 @@ type Knowledge struct {
 	Closed       Closed
 	Stored       cluster.Position
 	Uncarried    cluster.Uncarried
+	// Regained is whether the majority was away since the last term start. The next one then shows that the cluster served again.
+	Regained bool
 }
 
 // Hearsay may start an act, never grant one.

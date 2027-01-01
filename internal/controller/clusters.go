@@ -18,6 +18,7 @@ import (
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/internal/authority"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
+	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/kube"
 	"github.com/moyilmaz6/matriarch/internal/rendered"
 	"github.com/moyilmaz6/matriarch/internal/report"
@@ -43,6 +44,8 @@ type Controller struct {
 	serving          *Cluster
 	refusal, refused string
 	storeUnread      bool
+	choice           string
+	pause            pause
 }
 
 type Connect func(cfg func() rendered.Config, running func() cluster.ClusterID) (Members, Place, Cable, error)
@@ -52,7 +55,7 @@ func New(cfg config.Config, desired Desired, k Kubernetes, connect Connect, keep
 }
 
 func ValidateHanded(cfg config.Config) error {
-	if cfg.New && len(cfg.Archive.RestoreFrom) > 0 && cfg.Endpoint != "" && cfg.Endpoint != cfg.Name {
+	if cfg.New && cfg.Recover.Empty() && len(cfg.Archive.RestoreFrom) > 0 && cfg.Endpoint != "" && cfg.Endpoint != cfg.Name {
 		return fmt.Errorf("%w: a restore founds a new endpoint, its own name: it cannot serve the endpoint %s", config.ErrInvalid, cfg.Endpoint)
 	}
 	return nil
@@ -66,6 +69,11 @@ type part struct {
 	keeps        cluster.ClusterID
 	held, change string
 	asks         []string
+	note         string
+	lost         []cluster.MemberID
+	by           string
+	before       []cluster.ClusterID
+	current      cluster.ClusterID
 	count        *counting
 	config       string
 	settles      bool
@@ -100,12 +108,18 @@ func (m marks) one() (bool, bool) {
 	return size == 1, size > 0
 }
 
-// line is which cluster serves, which one its end already names, and every birth the store holds by its cluster's number.
+// line is which cluster serves, which one its end already names, and every birth the store holds by its cluster's number. Of the chain, last counts the databases up to the newest one that may take writes.
 type line struct {
 	serving, named int
 	chain          []cluster.Identity
+	last           int
 	births         map[int]cluster.Identity
+	marks          map[string]cluster.Identity
 	stopped        map[cluster.ClusterID]bool
+}
+
+func (at line) rebuilds() bool {
+	return at.last < len(at.chain) && at.chain[len(at.chain)-1].Rebuilds()
 }
 
 // removal is why a cluster goes, and which one must be heard serving first when it was being built to come after it.
@@ -209,16 +223,11 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 	if err != nil {
 		return err
 	}
-	if len(u.Recover.Lost) == 0 {
-		if err := c.countFrom(ctx, clusters[1], ""); err != nil {
-			return err
-		}
-	}
-	if err := immutable(u, c.cfg.Name, clusters); err != nil {
+	if err := immutable(u, clusters); err != nil {
 		c.refuse(ctx, fingerprint, err)
 		return fmt.Errorf("read the desired state: %w", err)
 	}
-	c.refuse(ctx, "", nil)
+	before := c.now
 	c.now = u
 	certCtx, cancelCert := context.WithTimeout(ctx, rendered.TimersOf(c.now.Timing).PlaceWait)
 	err = c.keepCertificate(certCtx)
@@ -250,25 +259,40 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 	}
 	if !u.Replicas() {
 		if err := c.stand(readCtx, u, clusters, &at); err != nil {
+			return c.ambiguous(readCtx, u, fingerprint, err)
+		}
+	}
+	c.choose("", "")
+	runs, err := restores(u, c.cfg.Name, clusters[1].last, at)
+	if err != nil {
+		c.now = before
+		c.refuse(ctx, fingerprint, err)
+		return fmt.Errorf("read the desired state: %w", err)
+	}
+	c.refuse(ctx, "", nil)
+	given := founding.Given{Question: u.Recover.Question, Lost: u.Recover.Lost, By: u.Recover.By}
+	r, err := c.recovery(readCtx, u, given, at, time.Now())
+	if err != nil {
+		c.mu.Lock()
+		c.storeUnread = true
+		c.mu.Unlock()
+		return fmt.Errorf("read what is left of the database: %w", err)
+	}
+	if r.ended {
+		if err := c.stand(readCtx, u, clusters, &at); err != nil {
 			return err
 		}
 	}
+	u = runs
+	c.now = u
 	s := at.serving
 	abandoned := at.abandoned(clusters, begun)
-	d := declaration{runs: u}
-	if s == 1 {
-		if d, err = c.declaration(readCtx, u, clusters[1], time.Now()); err != nil {
-			return err
-		}
-		u = d.runs
-		c.now = u
-	}
 	st, err := c.decide(readCtx, u, clusters, at)
 	if err != nil {
 		return err
 	}
 	delete(c.logged, "refused")
-	runs := map[int]*Cluster{}
+	running := map[int]*Cluster{}
 	for _, n := range slices.Sorted(maps.Keys(st.runs)) {
 		if err := c.render(readCtx, clusters[n].cm, st.runs[n]); err != nil {
 			return err
@@ -277,20 +301,25 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 		if err != nil {
 			return err
 		}
-		runs[n] = run
+		running[n] = run
 	}
 	var wg sync.WaitGroup
-	for _, n := range slices.Sorted(maps.Keys(runs)) {
-		run := runs[n]
+	current := at.current(u.Name)
+	for _, n := range slices.Sorted(maps.Keys(running)) {
+		run := running[n]
 		cfg := st.runs[n]
 		run.part = st.parts[n]
 		run.part.config = fingerprint
-		run.part.settles = n == s && d.asks == "" && settles(u, st, s)
+		run.part.settles = n == s && !at.rebuilds() && settles(u, st, s)
+		if n == current {
+			run.part.lost, run.part.by = r.lost, given.By
+			run.part.current, run.part.before = at.before()
+		}
 		if n == s {
-			run.waiting, run.cutsOff = d.waiting, d.cutsOff
 			run.part.abandoned = abandoned
-			if d.asks != "" {
-				run.part.asks = append(run.part.asks, d.asks)
+			run.part.note = r.note
+			if r.asks != "" {
+				run.part.asks = append(run.part.asks, r.asks)
 			}
 			c.mu.Lock()
 			c.serving = run
@@ -314,7 +343,7 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 	return nil
 }
 
-func immutable(u config.Config, name string, clusters map[int]objects) error {
+func immutable(u config.Config, clusters map[int]objects) error {
 	var errs []error
 	say := func(err error) {
 		if !slices.ContainsFunc(errs, func(e error) bool { return e.Error() == err.Error() }) {
@@ -331,10 +360,6 @@ func immutable(u config.Config, name string, clusters map[int]objects) error {
 		}
 		if r.Certificates.Issuer != u.Certificates.Issuer {
 			say(fmt.Errorf("certificates.issuer cannot change: the database's certificates come from %s %s", r.Certificates.Issuer.Kind, r.Certificates.Issuer.Name))
-		}
-		declares := !sameSet(u.Recover.Lost, r.Recover.Lost)
-		if n == 1 && u.Name == name && !u.Replicas() && !r.Change.Built && !declares && rendered.FoundingMark(r) != foundingMark(u, 1) {
-			say(errors.New("archive.restoreFrom, archive.restoreUntil and recover are the lines the running cluster was founded under: they stay as they are, and change only to declare a recovery in recover.lost or to cancel one, which puts them all back as they were"))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -408,7 +433,7 @@ func (c *Controller) stand(ctx context.Context, u config.Config, clusters map[in
 	if err != nil {
 		return fmt.Errorf("read the births in the store: %w", err)
 	}
-	at.births = numbered(w, births, clusters)
+	at.marks, at.births = births, numbered(w, births, clusters)
 	chain, err := c.store.Chain(ctx, w.EndpointName())
 	switch {
 	case errors.Is(err, cluster.ErrNoCurrent) && len(clusters) == 1:
@@ -420,16 +445,28 @@ func (c *Controller) stand(ctx context.Context, u config.Config, clusters map[in
 		return nil
 	}
 	at.chain = chain
-	last := chain[len(chain)-1]
-	at.serving = at.number(w.Name, last)
-	if len(chain) > 1 {
-		opened, err := c.store.Opened(ctx, last.Cluster)
+	for at.last = len(chain); at.last > 1; at.last-- {
+		id := chain[at.last-1].Cluster
+		opened, err := c.store.Opened(ctx, id)
 		if err != nil {
-			return fmt.Errorf("read whether folder %s may take writes: %w", last.Cluster, err)
+			return fmt.Errorf("read whether folder %s may take writes: %w", id, err)
 		}
-		if !opened {
-			at.named, at.serving = at.serving, at.number(w.Name, chain[len(chain)-2])
+		if opened {
+			break
 		}
+	}
+	numbers := make([]int, len(chain))
+	for i, b := range chain {
+		numbers[i] = at.number(w.Name, b)
+	}
+	for i, n := range numbers {
+		if n > 1 {
+			at.births[n] = chain[i]
+		}
+	}
+	at.serving, at.named = numbers[at.last-1], 0
+	if named := numbers[len(chain)-1]; named != at.serving {
+		at.named = named
 	}
 	if _, has := clusters[at.named]; !has && at.named > 0 {
 		clusters[at.named] = objects{n: at.named, name: config.ClusterName(w.Name, at.named)}
@@ -460,6 +497,24 @@ func (at line) number(name string, birth cluster.Identity) int {
 		}
 	}
 	return 1
+}
+
+func (at line) current(name string) int {
+	if len(at.chain) == 0 {
+		return at.serving
+	}
+	return at.number(name, at.chain[len(at.chain)-1])
+}
+
+// before is the current database and every one that led to it.
+func (at line) before() (current cluster.ClusterID, before []cluster.ClusterID) {
+	for _, b := range at.chain {
+		if current != "" {
+			before = append(before, current)
+		}
+		current = b.Cluster
+	}
+	return current, before
 }
 
 // numbered finds a birth that does not say its cluster's name by the mark that name gives it.
@@ -495,7 +550,7 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 	if u.Replicas() {
 		r.Endpoint, r.Members = "", ReplicasService(r.Name)
 	}
-	r.Timing.RecoverAfter = config.Duration{}
+	r.Recover, r.Timing.RecoverAfter = config.Recover{}, config.Duration{}
 	last := o.last
 	switch {
 	case u.Replicas():
@@ -521,7 +576,7 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 		}
 	}
 	if n > 1 {
-		r.New, r.Recover, r.Change.Built = true, config.Recover{}, true
+		r.New, r.Change.Built = true, true
 		r.Archive.RestoreFrom, r.Archive.RestoreUntil = nil, config.Time{}
 		if from != "" {
 			r.Archive.RestoreFrom = []string{from}
@@ -597,6 +652,12 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 			}
 			st.runs[n], st.parts[n] = render(c.cfg, n, o, m, source(c.cfg.Archive.Store, m)), part{serving: n == s, major: m.identity.Major, held: why}
 		}
+		return st, nil
+	}
+	if at.rebuilds() {
+		last := at.chain[at.last-1]
+		ms.identity.Membership, ms.identity.Major = last.Membership, last.Major
+		st.runs[s], st.parts[s] = render(u, s, have, ms, source(u.Archive.Store, ms)), part{serving: true, major: last.Major}
 		return st, nil
 	}
 	rs := render(u, s, have, ms, source(u.Archive.Store, ms))
@@ -707,9 +768,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 		switch lost := c.strandedOf(bname); {
 		case finished:
 			serving.change = fmt.Sprintf("%s handed over to %s, which cannot be undone any more: %s is finished whatever the config says", rs.Name, bname, bname)
-			if len(lost) > 0 {
-				serving.asks = append(serving.asks, fmt.Sprintf("%s handed over to %s, and %s lost %s before it opened, so nothing takes writes.", rs.Name, bname, bname, strings.Join(lost, " and ")))
-			} else if broken := c.broken(rs.Name, bname); broken != "" {
+			if broken := c.broken(rs.Name, bname); broken != "" {
 				serving.asks = append(serving.asks, fmt.Sprintf("%s handed over to %s, which cannot open: %s.", rs.Name, bname, broken))
 			}
 		case undecided:
@@ -1078,18 +1137,24 @@ func (c *Controller) refuse(ctx context.Context, fingerprint string, err error) 
 
 func (c *Controller) Current(now time.Time) report.Report {
 	c.mu.Lock()
-	run, why, fingerprint, unknown := c.serving, c.refusal, c.refused, report.NoReport
-	if c.storeUnread {
+	run, why, fingerprint, choice, unread, unknown := c.serving, c.refusal, c.refused, c.choice, c.storeUnread, report.NoReport
+	if unread {
 		unknown = storeUnread
 	}
 	c.mu.Unlock()
 	switch {
+	case choice != "":
+		return report.Make(report.Round{At: now, Config: fingerprint, Question: choice})
 	case why != "":
 		return refused(now, fingerprint, why)
 	case run == nil:
 		return report.Stale(report.Report{}, now, 0, unknown)
 	}
-	return run.current(now, unknown)
+	r := run.current(now, unknown)
+	if unread && r.Question != "" {
+		r.Why = storeUnread
+	}
+	return r
 }
 
 const ReasonSpecRefused = "SpecRefused"

@@ -9,7 +9,7 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-const Slots = 6
+const Slots = cluster.MaxSlots
 
 type Knowledge struct {
 	Members          int
@@ -32,7 +32,6 @@ type Knowledge struct {
 	Whole            bool
 	Rebuild          cluster.MemberID
 	Clusters         []cluster.ClusterID
-	Founded          cluster.Membership
 	Probe            Probe
 	Scratch          Scratch
 }
@@ -52,10 +51,13 @@ type Follower struct {
 	Gone       bool
 }
 
+// Recovery is a rebuild that an answer named. It begins with Needs empty disks and still reads those of Waits. Before are the databases that came before this one, and Late the slots that are silent past the replacement time.
 type Recovery struct {
-	Goes, Claimed, Founded bool
-	Source                 cluster.MemberID
-	Cluster, From          cluster.ClusterID
+	Goes, Born bool
+	Needs      int
+	Waits      []cluster.MemberID
+	Before     []cluster.ClusterID
+	Late       []int
 }
 
 type Slot struct {
@@ -264,23 +266,22 @@ func Decide(k Knowledge) Change {
 		return PointEndpoint{}
 	}
 	v := Look(k)
-	again := v.disks == 0 || founds(k) || founded(k, v)
-	if k.Endpoint == EndpointHere && k.Shared.Authority && (k.Shared.App == Missing || k.Shared.App == Behind || k.Shared.App == Stale && again) {
+	if k.Endpoint == EndpointHere && k.Shared.Authority && (k.Shared.App == Missing || k.Shared.App == Behind || k.Shared.App == Stale && v.disks == 0) {
 		if change, ok := app(k); ok {
 			return change
 		}
 	}
-	if k.Members == 1 {
-		return single(k)
-	}
 	if change, ok := cutOff(k, v); ok {
 		return change
+	}
+	if k.Members == 1 {
+		return single(k)
 	}
 	if change, ok := pods(k.Slots[:], false, k.Probe); ok {
 		return change
 	}
-	if k.Recovery.Goes && !k.Recovery.Founded {
-		return recoveryDisks(k, v)
+	if k.Recovery.Goes {
+		return rebuildDisks(k)
 	}
 	held := Idle
 	if change, why := unadmitted(k, v); change != nil {
@@ -333,11 +334,11 @@ func Decide(k Knowledge) Change {
 		if a == nil || a.Status.Cluster == "" || a.Status.Cluster == v.Cluster {
 			continue
 		}
-		if k.Recovery.From != "" && a.Status.Cluster == k.Recovery.From {
-			if k.Whole {
-				return SetAside{Slot: i, Why: fmt.Sprintf("a disk of cluster %s, which the cluster was recovered from", a.Status.Cluster)}
+		if slices.Contains(k.Recovery.Before, a.Status.Cluster) {
+			if k.Whole || v.Primary != nil && v.Membership.Size() < k.Members {
+				return SetAside{Slot: i, Why: fmt.Sprintf("a disk of cluster %s, which came before this one", a.Status.Cluster)}
 			}
-			held = fmt.Sprintf("slot %d holds a disk of cluster %s, which the cluster was recovered from; it is set aside once the cluster is whole", i, a.Status.Cluster)
+			held = fmt.Sprintf("slot %d holds a disk of cluster %s, which came before this one; it is set aside once the cluster is whole", i, a.Status.Cluster)
 			continue
 		}
 		held = fmt.Sprintf("slot %d holds a disk of another cluster, %s", i, a.Status.Cluster)
@@ -354,6 +355,8 @@ func Decide(k Knowledge) Change {
 func single(k Knowledge) Change {
 	s := k.Slots[0]
 	switch {
+	case s.Pod.Exists && s.Pod.Kept:
+		return DeletePod{Slot: 0}
 	case (s.Disk == "" || s.Lost) && s.Pod.Exists && s.Pod.Ended && !s.Pod.Deleting:
 		return DeletePod{Slot: 0}
 	case (s.Disk == "" || s.Lost) && (s.Pod.Exists || s.Going):
@@ -362,6 +365,8 @@ func single(k Knowledge) Change {
 		return EraseLost{Slot: 0}
 	case s.Disk != "" && s.Standing != nil && s.Standing.Status.Superseded:
 		return SetAside{Slot: 0, Why: "its disk lost to another disk's log in the store; it is kept, and the instance is restored from the store"}
+	case s.Standing != nil && s.Standing.Status.Stopped && slices.Contains(k.Recovery.Before, s.Standing.Status.Cluster):
+		return SetAside{Slot: 0, Why: fmt.Sprintf("a disk of cluster %s, which came before this one; the instance is restored from the store", s.Standing.Status.Cluster)}
 	}
 	if change, ok := pods(k.Slots[:1], false, k.Probe); ok {
 		return change
@@ -577,60 +582,45 @@ func lowestOld(k Knowledge, of func(cluster.MemberID) bool) int {
 	return -1
 }
 
-func founds(k Knowledge) bool {
-	return len(k.Declared) > 0 && !k.Recovery.Founded && (k.Recovery.Goes || k.Recovery.Claimed)
-}
-
-func founded(k Knowledge, v View) bool {
-	return len(k.Declared) > 0 && k.Recovery.Founded && v.Cluster != "" && v.Cluster == k.Recovery.Cluster
-}
-
 func cutOff(k Knowledge, v View) (CutOff, bool) {
 	for i, s := range k.Slots {
-		if s.Disk == "" || !slices.Contains(k.Declared, s.Member) || s.Standing != nil && s.Standing.Status.Member != s.Member {
+		id := s.Member
+		if id == "" {
+			id = cluster.MemberID(s.Disk)
+		}
+		if s.Disk == "" || !slices.Contains(k.Declared, id) || s.Standing != nil && s.Standing.Status.Member != s.Member {
 			continue
 		}
-		if k.Recovery.Goes || v.Primary != nil && v.Membership.Contains(s.Member) && !v.Serves(s.Member) {
-			return CutOff{Member: s.Member, Slot: i}, true
+		if k.Recovery.Goes || k.Members == 1 || v.Primary != nil && v.Membership.Contains(id) && !v.Serves(id) {
+			return CutOff{Member: id, Slot: i}, true
 		}
 	}
 	return CutOff{}, false
 }
 
-func recoveryDisks(k Knowledge, v View) Change {
-	need, source, from := k.Members, -1, "the archive"
-	if id := k.Recovery.Source; id != "" {
-		need--
-		from = "the disk of " + string(id)
-		if source = slices.IndexFunc(k.Slots[:], func(s Slot) bool { return s.Standing != nil && s.Standing.Status.Member == id }); source >= 0 {
-			from = fmt.Sprintf("the disk of %s in slot %d", id, source)
-		}
+// rebuildDisks makes room for the empty disks a rebuild begins with. A disk it still reads keeps its slot.
+func rebuildDisks(k Knowledge) Change {
+	r, empty := k.Recovery, 0
+	needed := func(i int, s Slot) bool {
+		return slices.Contains(r.Waits, s.member()) || emptyDisk(s) && !slices.Contains(r.Late, i)
 	}
-	empty := 0
-	for _, s := range k.Slots {
-		if emptyDisk(s) {
+	for i, s := range k.Slots {
+		if emptyDisk(s) && needed(i, s) {
 			empty++
 		}
 	}
-	if empty >= need {
-		return wait(k.Slots[:], false, "the recovery founds from "+from)
+	if r.Born || empty >= r.Needs {
+		return wait(k.Slots[:], false, "the database is rebuilt")
 	}
 	if slot, ok := emptySlot(k); ok {
 		return CreateDisk{Slot: slot}
 	}
 	for i, s := range k.Slots {
-		if i != source && v.Seated(s) {
-			return SetAside{Slot: i, Why: "its slot is needed for the recovery"}
+		if s.Disk != "" && !needed(i, s) && (s.Standing != nil || slices.Contains(r.Late, i)) {
+			return SetAside{Slot: i, Why: "its slot is needed for the rebuild"}
 		}
 	}
-	if k.Recovery.Source == "" {
-		for i := Slots - 1; i >= 0; i-- {
-			if a := k.Slots[i].Standing; a != nil && a.Status.Cluster != "" && a.Status.Cluster == v.Cluster {
-				return SetAside{Slot: i, Why: "its slot is needed for the recovery"}
-			}
-		}
-	}
-	return wait(k.Slots[:], false, fmt.Sprintf("the recovery founds from %s with %d of %d empty disks, and no slot can be freed", from, empty, need))
+	return wait(k.Slots[:], false, fmt.Sprintf("the rebuild has %d of %d empty disks, and no slot can be freed yet", empty, r.Needs))
 }
 
 func emptyDisk(s Slot) bool {
@@ -966,16 +956,6 @@ func Look(k Knowledge) View {
 
 func (v View) Known() bool { return v.exists }
 
-func (v View) Sources() []cluster.Source {
-	var sources []cluster.Source
-	for _, s := range v.slots {
-		if a := s.Standing; a != nil && a.Status.Cluster != "" && cluster.Ours(v.clusters, a.Status.Cluster) {
-			sources = append(sources, cluster.Source{Member: a.Status.Member, Cluster: a.Status.Cluster, History: a.Status.History})
-		}
-	}
-	return sources
-}
-
 func (v View) Unheard() []cluster.MemberID {
 	if v.Primary == nil {
 		return nil
@@ -1047,12 +1027,6 @@ func (v View) Serving() []cluster.MemberID {
 
 func (v View) Answered() bool {
 	return slices.ContainsFunc(v.slots[:], func(s Slot) bool { return s.Standing != nil })
-}
-
-func (v View) Unreadable(id cluster.MemberID) bool {
-	return slices.ContainsFunc(v.slots[:], func(s Slot) bool {
-		return s.Standing != nil && s.Standing.Status.Member == id && s.Standing.Status.Unreadable
-	})
 }
 
 func (v View) Gone(id cluster.MemberID) bool {

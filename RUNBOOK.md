@@ -43,7 +43,7 @@ It prints the time.
 | `refuses postgres.settings` | The same |
 | `exits at every start` | [A setting stopped Postgres](#a-setting-stopped-postgres) |
 | `% full` or `will be full` | [A disk is full](#a-disk-is-full) |
-| `Which of them are gone for good?` | [Most disks are lost](#most-disks-are-lost) |
+| `If they are gone for good` | [Most disks are lost](#most-disks-are-lost) |
 | `the store` | [S3 doesn't answer](#s3-doesnt-answer) |
 | `cannot be placed` | Add a machine with room, in the zone that lost one |
 
@@ -126,20 +126,22 @@ If you only corrected a typo in the same key, also delete the pods, one at a tim
 
 ## Most disks are lost
 
-Writes stop until you say which disks are gone. If a machine can still come back, bring it back instead, and the database recovers by itself.
+The question names every machine that doesn't answer. If one of them can still come back, bring it back instead, and the database recovers by itself.
 
-If they're gone for good, the question ends with the lines to add to `orders.yaml`, under `spec`. Copy them, put your name in `by`, and apply:
+If they're gone for good:
+
+1. Switch those machines off. One that still runs can go on confirming writes, and those are lost.
+2. The question holds one line to add to `orders.yaml`, under `spec`. Copy it, put your name in `by`, and apply:
 
 ```yaml
-  recover: {lost: ["...", "..."], by: "your name"}
-  restore: {from: ["https://.../orders/..."]}
+  recover: {question: "k7f2", lost: ["...", "..."], by: "your name"}
 ```
 
-The status then says when the rebuild starts, one minute later unless you changed `timing.recoverAfter`.
+The status then says when the answer counts, one minute later unless you changed `timing.recoverAfter`. To cancel before that, remove the line and apply. Once the rebuild has started it can't be cancelled.
 
-Declared by mistake? Put `recover` and `restore` back as they were, in one edit, before that time. Once the rebuild has started it can't be cancelled.
+The code belongs to this one question. Afterwards the line does nothing, and you can remove it. If more machines are lost during the rebuild, there's a new question with a new code. Answer that one the same way.
 
-Otherwise leave those lines in the file afterwards.
+Nothing is asked and no answer counts while the storage can't be read. Fix that first.
 
 ## Someone deleted the database
 
@@ -178,7 +180,7 @@ You can go back as far as `backup.keep`, a week unless you changed it. If the da
 You need `orders.yaml`, the S3 keys and `orders.key`. Without `orders.key` nobody can read the backups.
 
 1. Follow the [README](README.md) on the new cluster, but use your saved `orders.key` instead of making one.
-2. Apply `orders.yaml`. It says `needs you`, because the backups belong to disks that are gone.
+2. Apply `orders.yaml`. It says `needs you`, because the machines in the backups are gone.
 3. Do what [Most disks are lost](#most-disks-are-lost) says.
 
 Not sure you saved the key? While the cluster runs, this writes it to a file:
@@ -189,7 +191,7 @@ kubectl get secret orders-key -n shop -o jsonpath='{.data.key}' | base64 -d > or
 
 ## An upgrade went wrong
 
-**Matriarch:**
+**Matriarch:** first remove the `recover` lines from the file and apply, if it has any: an older version reads them as a new answer.
 
 ```
 helm rollback matriarch -n matriarch

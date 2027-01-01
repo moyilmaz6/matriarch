@@ -1,9 +1,7 @@
 package v1alpha1
 
 import (
-	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -41,16 +39,3 @@ var specFields = strings.NewReplacer(
 	"kubernetes.serviceAccountName", "serviceAccountName",
 	"kubernetes.image", "the operator's -image",
 )
-
-// Declaration is the lines to put in the spec to recover.
-func Declaration(lost []string, folder string) string {
-	quoted := make([]string, len(lost))
-	for i, id := range lost {
-		quoted[i] = strconv.Quote(id)
-	}
-	s := fmt.Sprintf(`To recover, put in the spec, naming only those gone for good: recover: {lost: [%s], by: "…"}`, strings.Join(quoted, ", "))
-	if folder != "" {
-		s += fmt.Sprintf(` and restore: {from: [%s]}`, strconv.Quote(folder))
-	}
-	return s
-}

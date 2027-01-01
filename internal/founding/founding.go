@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
@@ -28,9 +26,7 @@ type Intent struct {
 	Kind        Kind
 	Name        string
 	Until       cluster.Moment
-	Declared    []Declaration
 	Named       string
-	Store       string
 	RestoreFrom []string
 	TakesOver   cluster.ClusterID
 	Endpoint    string
@@ -138,10 +134,7 @@ type Access struct{}
 
 type Write struct{ Record cluster.TermStart }
 
-type Publish struct {
-	Founded cluster.Founded
-	Stops   cluster.ClusterID
-}
+type Publish struct{ Founded cluster.Founded }
 
 type AskToFollow struct{ At cluster.Position }
 
@@ -197,17 +190,14 @@ func Decide(k Knowledge) (d Decision, ok bool) {
 		return Decision{}, false
 	case k.Place.Refused != "":
 		return refuse(k.Place.Refused), true
+	case !k.Place.Rebuild.Empty():
+		return rebuild(k), true
 	case builds(k) && !Done(k.Place) && (k.Log.Empty() || OfSource(k.Intent, k.Log) || claimed && k.Log.Cluster == marker.Cluster):
 		return build(k), true
 	case builds(k) && OfSource(k.Intent, k.Log):
 		return do(Discard{}), true
 	case claimed && marker.Founder == k.Self && !Done(k.Place):
 		return found(k), true
-	case k.Place.Reachable && marker.Empty() && survivor(k) && !majorityServes(k):
-		if len(emptyDisks(k)) < k.Members-1 {
-			return Decision{}, false
-		}
-		return claim(k), true
 	case !emptyDisk(k):
 		return Decision{}, false
 	case !k.Place.Reachable && primaryHeard(k, ""):
@@ -256,10 +246,11 @@ func Reaches(filled cluster.Log, s cluster.Source, p cluster.Point, reached clus
 }
 
 type Plan struct {
-	From  cluster.Source
-	Until cluster.Moment
-	Disks []cluster.ClusterID
-	Place cluster.Identity
+	From   cluster.Source
+	Until  cluster.Moment
+	Disks  []cluster.ClusterID
+	Before []cluster.ClusterID
+	Place  cluster.Identity
 }
 
 func Check(p Plan) error {
@@ -267,7 +258,7 @@ func Check(p Plan) error {
 		return fmt.Errorf("%w: the place carries the founding of cluster %s from %q", ErrForeign, p.Place.Cluster, p.Place.From)
 	}
 	for _, c := range p.Disks {
-		if c != "" && c != p.From.Cluster && c != p.Place.Cluster {
+		if c != "" && c != p.From.Cluster && c != p.Place.Cluster && !slices.Contains(p.Before, c) {
 			return fmt.Errorf("%w: a disk belongs to cluster %s", ErrForeign, c)
 		}
 	}
@@ -281,119 +272,9 @@ func Choose(sources []cluster.Source, until cluster.Moment) (cluster.Source, boo
 		if !qualifies(s, until) {
 			continue
 		}
-		if c := s.History.Compare(best.History); !found || c > 0 || c == 0 && origin(s) < origin(best) {
+		if c := s.Reached().Compare(best.Reached()); !found || c > 0 || c == 0 && origin(s) < origin(best) {
 			best, found = s, true
 		}
 	}
 	return best, found
-}
-
-type Declaration struct {
-	Member cluster.MemberID
-	By     string
-}
-
-type BadDay struct {
-	Membership  cluster.Membership
-	Declared    []Declaration
-	Serving     []cluster.MemberID
-	Sources     []cluster.Source
-	Folder      string
-	RestoreFrom []string
-}
-
-type Verdict uint8
-
-const (
-	Ask Verdict = iota
-	Refused
-	Proceed
-)
-
-type Outcome struct {
-	Verdict  Verdict
-	Question Question
-	Source   cluster.Source
-	Why      string
-}
-
-type Question struct {
-	Lost        []cluster.MemberID
-	Unreachable []cluster.MemberID
-	Unreadable  []cluster.MemberID
-	Unconfirmed []cluster.MemberID
-	LastKnown   bool
-	Source      cluster.Source
-	Folder      string
-}
-
-func (q Question) String() string { return q.Ask(ConfigDeclaration) }
-
-func ConfigDeclaration(lost []string, folder string) string {
-	quoted := make([]string, len(lost))
-	for i, id := range lost {
-		quoted[i] = strconv.Quote(id)
-	}
-	s := fmt.Sprintf(`To recover, put in the config, naming only those gone for good: "recover": {"lost": [%s], "by": "…"}`, strings.Join(quoted, ", "))
-	if folder != "" {
-		s += fmt.Sprintf(` and "archive": {"restoreFrom": [%s]}`, strconv.Quote(folder))
-	}
-	return s
-}
-
-func (q Question) Ask(declare func(lost []string, folder string) string) string {
-	var b strings.Builder
-	var says []string
-	for _, part := range []struct {
-		what string
-		ids  []cluster.MemberID
-	}{{"lost", q.Lost}, {"unreachable", q.Unreachable}, {"answering with a disk that cannot be read", q.Unreadable}} {
-		if len(part.ids) > 0 {
-			says = append(says, part.what+": "+names(part.ids))
-		}
-	}
-	if q.LastKnown {
-		b.WriteString("No disk that can be reached holds the database; the members named are the last known. ")
-	}
-	fmt.Fprintf(&b, "Not serving, %s. Which of them are gone for good?", strings.Join(says, "; "))
-	if len(q.Unreachable) > 0 {
-		b.WriteString(" If an unreachable one can come back, bring it back instead: its disk may hold newer writes.")
-	}
-	if len(q.Unconfirmed) > 0 {
-		verb := "is"
-		if len(q.Unconfirmed) > 1 {
-			verb = "are"
-		}
-		fmt.Fprintf(&b, " The platform could not confirm that %s %s stopped.", names(q.Unconfirmed), verb)
-	}
-	fmt.Fprintf(&b, " Recovery would found a new cluster from %s, cut at term %d, position %s; writes after the cut are lost.",
-		describe(q.Source), q.Source.History.Term, q.Source.History.End)
-	var lost []string
-	for _, id := range slices.Concat(q.Lost, q.Unreachable, q.Unreadable) {
-		lost = append(lost, string(id))
-	}
-	b.WriteString(" " + declare(lost, q.Folder))
-	return b.String()
-}
-
-func Recover(b BadDay) Outcome {
-	members := b.Membership.Members()
-	gone := declaredIDs(b.Declared)
-	if i := slices.IndexFunc(b.Serving, func(id cluster.MemberID) bool { return slices.Contains(gone, id) }); i >= 0 {
-		return Outcome{Verdict: Refused, Why: fmt.Sprintf("%s is declared gone but still serves", b.Serving[i])}
-	}
-	if serving := filter(members, func(id cluster.MemberID) bool { return slices.Contains(b.Serving, id) }); len(serving) >= b.Membership.Majority() {
-		return Outcome{Verdict: Refused, Why: "a majority of the members serves, so the cluster recovers by itself"}
-	}
-	source, ok := Choose(b.Sources, 0)
-	if !ok {
-		return Outcome{Verdict: Refused, Why: "no surviving disk and no place to recover from"}
-	}
-	if slices.ContainsFunc(members, func(id cluster.MemberID) bool { return !slices.Contains(b.Serving, id) && !slices.Contains(gone, id) }) {
-		return Outcome{Verdict: Ask, Question: Question{Source: source}}
-	}
-	if b.Folder != "" && !slices.Contains(b.RestoreFrom, b.Folder) {
-		return Outcome{Verdict: Refused, Why: fmt.Sprintf("a recovery reads the folder of the cluster it recovers as a source: archive.restoreFrom must name %s", b.Folder)}
-	}
-	return Outcome{Verdict: Proceed, Source: source}
 }

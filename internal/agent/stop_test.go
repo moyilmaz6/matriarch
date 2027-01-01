@@ -38,6 +38,7 @@ type folder struct {
 	ends   map[cluster.ClusterID]cluster.Stopped
 	holds  cluster.Holds
 	opened bool
+	ending cluster.Stopped
 	err    error
 }
 
@@ -48,7 +49,9 @@ func (f *folder) Identity(_ context.Context, id cluster.ClusterID) (cluster.Iden
 func (f *folder) Opened(context.Context, cluster.ClusterID) (bool, error) { return f.opened, f.err }
 
 func (f *folder) Open(context.Context, cluster.Opened) error {
-	f.opened = f.err == nil
+	if f.opened = f.err == nil; !f.ending.Empty() {
+		f.ends[f.ending.Cluster] = f.ending
+	}
 	return f.err
 }
 
@@ -117,32 +120,38 @@ func TestTheEndIsReadAgainWhileItRuns(t *testing.T) {
 func TestANewDatabaseOpensOnlyOnceTheStoreHoldsItsStart(t *testing.T) {
 	start := cluster.History{Term: 3, End: 200}
 	copied := cluster.Holds{Newest: cluster.Copy{Name: "first"}, Shipped: start}
-	named := map[cluster.ClusterID]cluster.Stopped{"a": {Cluster: "a", HandedTo: "b"}}
+	named := func() map[cluster.ClusterID]cluster.Stopped {
+		return map[cluster.ClusterID]cluster.Stopped{"a": {Cluster: "a", HandedTo: "b"}}
+	}
 	for name, tc := range map[string]struct {
 		ends  map[cluster.ClusterID]cluster.Stopped
 		holds cluster.Holds
+		own   cluster.Stopped
 		want  bool
 	}{
-		"it writes the end itself":         {nil, copied, true},
-		"the old one ended for another":    {map[cluster.ClusterID]cluster.Stopped{"a": {Cluster: "a", HandedTo: "c"}}, copied, false},
-		"the store holds no full copy":     {named, cluster.Holds{Shipped: start}, false},
-		"the store is short of its start":  {named, cluster.Holds{Newest: copied.Newest, Shipped: cluster.History{Term: 3, End: 199}}, false},
-		"it is named and the store has it": {named, copied, true},
+		"it writes the end itself":                     {nil, copied, cluster.Stopped{}, true},
+		"the old one ended for another":                {map[cluster.ClusterID]cluster.Stopped{"a": {Cluster: "a", HandedTo: "c"}}, copied, cluster.Stopped{}, false},
+		"logonold: the store holds no full copy":       {named(), cluster.Holds{Shipped: start}, cluster.Stopped{}, false},
+		"storedfirst: the store is short of its start": {named(), cluster.Holds{Newest: copied.Newest, Shipped: cluster.History{Term: 3, End: 199}}, cluster.Stopped{}, false},
+		"ownend: it was replaced while it opened":      {named(), copied, cluster.Stopped{Cluster: "b", HandedTo: "c"}, false},
+		"it is named and the store has it":             {named(), copied, cluster.Stopped{}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := &folder{births: map[cluster.ClusterID]cluster.Identity{"b": {Cluster: "b", FromCluster: "a", Follows: true}}, ends: tc.ends, holds: tc.holds}
+			f := &folder{births: map[cluster.ClusterID]cluster.Identity{"b": {Cluster: "b", FromCluster: "a", Follows: true}}, ends: tc.ends, holds: tc.holds, ending: tc.own}
 			opened := false
+			stored := tc.want || !tc.own.Empty()
 			seconds(t, f, func(ctx context.Context, _ int, s *agent.Stopping) {
-				if _, known := s.Stopped(ctx, "b"); known && !s.Opened("b") {
+				stopped, known := s.Stopped(ctx, "b")
+				if known && !s.Opened("b") {
 					s.Open(ctx, "b", start, cluster.Stopped{})
 				}
-				opened = s.Opened("b")
+				opened = opened || known && !stopped && s.Opened("b")
 			})
 			if tc.want && f.ends["a"].HandedTo != "b" {
 				t.Fatalf("it opened beside an old one whose end says %+v", f.ends["a"])
 			}
-			if opened != tc.want || f.opened != tc.want {
-				t.Fatalf("opened %v and the store says %v, want %v", opened, f.opened, tc.want)
+			if opened != tc.want || f.opened != stored {
+				t.Fatalf("opened %v and the store says %v, want %v", opened, f.opened, stored)
 			}
 		})
 	}

@@ -314,7 +314,7 @@ func (l *listing) settle() {
 				l.holds.Last, l.holds.ShippedAt, found = from, p.modified, true
 			}
 		}
-		l.holds.Shipped = cluster.History{Term: highest, End: end}
+		l.holds.Shipped, l.holds.Lineage = cluster.History{Term: highest, End: end}, l.chain
 	}
 }
 

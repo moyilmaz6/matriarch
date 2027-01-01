@@ -86,6 +86,10 @@ type Place interface {
 	Opened(ctx context.Context, id cluster.ClusterID) (bool, error)
 	Births(ctx context.Context) (map[string]cluster.Identity, error)
 	Chain(ctx context.Context, name string) ([]cluster.Identity, error)
+	Reach(ctx context.Context, line []cluster.Identity) (cluster.PlaceState, cluster.Left, []cluster.Source, error)
+	Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error)
+	Stop(ctx context.Context, end cluster.Stopped) error
+	Choose(ctx context.Context, a *cluster.Ambiguous, which cluster.ClusterID, answer cluster.LossAnswer) error
 }
 
 type Cable interface {
@@ -96,24 +100,11 @@ type Cable interface {
 	Sealing() (first string, with []string, err error)
 }
 
-type badDay struct {
-	stranded    []string
-	waits       bool
-	restoreFrom []string
-	does        effect
-	outcome     founding.Outcome
-	question    founding.Question
-	exiting     []exit
-	gone        []cluster.MemberID
-	silent      []cluster.MemberID
-	declared    []founding.Declaration
-	place       cluster.PlaceState
-	placeRead   bool
-}
-
-type exit struct {
-	member cluster.MemberID
-	why    string
+type judged struct {
+	stranded  []string
+	disks     []founding.Disk
+	place     cluster.PlaceState
+	placeRead bool
 }
 
 type Desired interface {
@@ -140,11 +131,8 @@ type Cluster struct {
 	given   map[cluster.ClusterID]cluster.GivenUp
 
 	stranded []string
+	looked   *looked
 	owner    kube.ObjectRef
-
-	waiting      config.Config
-	cutsOff      bool
-	declaredDoes effect
 }
 
 type disk struct {
@@ -245,7 +233,7 @@ const roundDeadline = 4
 
 func (c *Cluster) round(ctx context.Context, desired rendered.Config) error {
 	c.now.Store(&desired)
-	c.heard = nil
+	c.heard, c.looked = nil, nil
 	defer c.readPlace(ctx)
 	c.logDelete()
 	roundCtx, cancel := context.WithTimeout(ctx, roundDeadline*c.timers().Round)
@@ -260,8 +248,9 @@ func (c *Cluster) round(ctx context.Context, desired rendered.Config) error {
 	if err != nil {
 		return err
 	}
-	c.declaredDoes = day.does
-	c.heard, c.stranded, c.gaveUp = housekeeping.Look(k).Primary, day.stranded, ""
+	v := housekeeping.Look(k)
+	c.looked = &looked{view: v, disks: day.disks, whole: k.Whole}
+	c.heard, c.stranded, c.gaveUp = v.Primary, day.stranded, ""
 	for _, s := range k.Slots {
 		if s.Standing != nil {
 			c.gaveUp = cmp.Or(c.gaveUp, s.Standing.Broken)
@@ -280,7 +269,7 @@ func (c *Cluster) round(ctx context.Context, desired rendered.Config) error {
 		c.watch.mu.Lock()
 		c.watch.acts++
 		c.watch.mu.Unlock()
-		err = c.act(roundCtx, k, change)
+		err = c.act(roundCtx, k, day, change)
 	}
 	c.keepMarks(roundCtx)
 	if err := c.countGivenUp(roundCtx); err != nil {
@@ -424,26 +413,15 @@ func (c *Cluster) logOnce(topic, text string, log func()) {
 	}
 }
 
-func (c *Cluster) observe(ctx context.Context, desired rendered.Config) (housekeeping.Knowledge, badDay, error) {
+func (c *Cluster) observe(ctx context.Context, desired rendered.Config) (housekeeping.Knowledge, judged, error) {
 	var k housekeeping.Knowledge
-	var day badDay
+	var day judged
 	if desired.Replicas() != c.cfg.Replicas() {
 		return k, day, errors.New("the config and the one the controller started with differ in whether they make a replica install")
 	}
 	k.Members, k.Replicas = desired.Instances, desired.Replica.Instances
 	k.Follows = desired.Change.Follows != ""
-	waits := len(c.waiting.Recover.Lost) > 0
-	declared := desired.Config
-	if waits {
-		declared = c.waiting
-	}
-	day.waits, day.restoreFrom = waits, declared.Archive.RestoreFrom
-	for _, lost := range declared.Recover.Lost {
-		day.declared = append(day.declared, founding.Declaration{Member: cluster.MemberID(lost), By: declared.Recover.By})
-		if !waits || c.cutsOff {
-			k.Declared = append(k.Declared, cluster.MemberID(lost))
-		}
-	}
+	k.Declared, k.Recovery.Before = c.part.lost, c.part.before
 	c.seen = seen{cfg: desired, cutOff: map[string]bool{}, strays: map[string]kube.Claim{}}
 	member, replica := Selector(c.cfg.Name, ComponentMember), Selector(c.cfg.Name, ComponentReplica)
 	pods, err := c.kube.ListPods(ctx, member)
@@ -814,7 +792,7 @@ func isKept(claim kube.Claim) bool {
 	return cutOff || setAside
 }
 
-func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time) {
+func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *judged, now time.Time) {
 	if c.cfg.Replicas() {
 		unheard := k.UnheardReplicas()
 		for i := range k.ReplicaSlots {
@@ -829,13 +807,8 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 	w.mu.Lock()
 	read, readErr, running := w.read, w.err, w.running
 	w.mu.Unlock()
-	switch heard := housekeeping.Look(housekeeping.Knowledge{Slots: k.Slots}).Cluster; {
-	case len(k.Declared) > 0:
-		running = ""
-	case heard != "":
-		running = heard
-	}
-	places := placesOf(c.seen.cfg, running)
+	running = cmp.Or(housekeeping.Look(housekeeping.Knowledge{Slots: k.Slots}).Cluster, running)
+	places := placesOf(c.seen.cfg, running, c.part.current)
 	if readErr != nil {
 		c.logOnce("place", readErr.Error(), func() { c.log.Warn("the place is not read", "err", readErr) })
 	}
@@ -844,16 +817,17 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 		id := read.place.Identity
 		day.place, day.placeRead = read.place, true
 		day.place.Reachable = read.place.Reachable && now.Sub(read.at) <= report.Recent
-		k.Recovery.Claimed = !id.Empty()
-		k.Recovery.Founded = founding.Done(read.place)
-		k.Recovery.Cluster = id.Cluster
-		k.Recovery.From = id.FromCluster
-		var restoresFrom []cluster.Source
-		if len(k.Declared) > 0 {
-			restoresFrom = read.sources
+		if !id.Empty() {
+			k.Clusters = append([]cluster.ClusterID{id.Cluster}, c.part.before...)
+			if from := id.FromCluster; from != "" && !slices.Contains(k.Clusters, from) {
+				k.Clusters = append(k.Clusters, from)
+			}
 		}
-		k.Clusters = id.Clusters(restoresFrom)
-		k.Founded = id.Membership
+		if r := read.place.Rebuild; !r.Empty() {
+			k.Declared = r.Left.Lost
+			k.Recovery.Goes, k.Recovery.Born, k.Recovery.Waits = true, id.Born(), r.Answer.Waits
+			k.Recovery.Needs = founding.Empties(k.Members, c.rebuildSource(*k, read), r.Answer.Waits)
+		}
 	}
 	v := housekeeping.Look(*k)
 	unheard, unadmitted := v.Unheard(), v.UnheardUnadmitted()
@@ -869,13 +843,18 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 				k.Silent = append(k.Silent, s.Member)
 			}
 		}
-		unknown := s.Member == ""
-		if c.past(claim, AnnotationUnansweredSince, s.Disk != "" && s.Standing == nil && (!unknown || s.Pod.Started), now) {
-			if unknown {
-				k.SilentUnknown = append(k.SilentUnknown, i)
-			} else {
+		unknown, bound := s.Member == "", s.Pod.Started || claim.Status.Phase == "Bound"
+		late := c.past(claim, AnnotationUnansweredSince, s.Disk != "" && s.Standing == nil && (!unknown || bound), now)
+		if late {
+			k.Recovery.Late = append(k.Recovery.Late, i)
+			if !unknown {
 				unanswered[s.Member] = true
+			} else if s.Pod.Started {
+				k.SilentUnknown = append(k.SilentUnknown, i)
 			}
+		}
+		if s.Disk != "" && (s.Standing != nil || !unknown || bound) {
+			day.disks = append(day.disks, diskOf(s, c.seen.pods[i].Spec.NodeName, late))
 		}
 	}
 	v = housekeeping.Look(*k)
@@ -891,10 +870,8 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 			}
 		}
 	}
-	day.silent = k.Silent
-
 	if placeKnown {
-		day.stranded = stranded(*k, v, read.place.Identity, unanswered)
+		day.stranded = stranded(*k, v, read.place, unanswered)
 	}
 
 	identity := v.Cluster
@@ -910,73 +887,39 @@ func (c *Cluster) judgeDay(k *housekeeping.Knowledge, day *badDay, now time.Time
 		k.Rebuild = rebuildDue(*k, v, rendered.TimersOf(c.seen.cfg.Timing).RebuildEvery, now)
 	}
 
-	serving, answering := v.Serving(), v.Answered()
-	members := v.Membership
-	lastKnownOnly := !v.Known() && answering && placeKnown && k.Recovery.Founded && noAnsweringDiskHolds(*k)
-	if lastKnownOnly {
-		members = lastKnown(*k, read.place.Identity.Membership)
-	}
-	for _, id := range members.Members() {
-		if v.Gone(id) {
-			day.gone = append(day.gone, id)
-		}
-	}
-	missing := answering && members.Size() > 0 && len(slices.DeleteFunc(members.Members(), func(id cluster.MemberID) bool { return !slices.Contains(serving, id) })) < members.Majority()
 	w.mu.Lock()
-	w.want, w.wantSources, w.running = places, len(k.Declared) > 0 || missing, running
+	w.want, w.wantSources, w.running = places, k.Recovery.Goes, running
 	w.mu.Unlock()
-	day.does = whatDeclaredDoes(v, *day, missing)
-	if !missing || !placeKnown || !read.withSources {
-		return
+}
+
+func diskOf(s housekeeping.Slot, node string, late bool) founding.Disk {
+	d := founding.Disk{Member: cmp.Or(s.Member, cluster.MemberID(s.Disk)), Node: node, Late: late}
+	if a := s.Standing; a != nil {
+		d.Status = &a.Status
+		d.Member = cmp.Or(a.Status.Member, d.Member)
 	}
-	sources := append(slices.Clone(read.sources), v.Sources()...)
-	recovered := cmp.Or(identity, v.Cluster)
-	if len(k.Declared) > 0 && k.Recovery.Claimed {
-		recovered = k.Recovery.From
-	}
-	var folder string
-	if recovered != "" {
-		folder = cluster.Folder(c.seen.cfg.Archive.Store, recovered)
-	}
-	day.outcome = founding.Recover(founding.BadDay{
-		Membership: members, Declared: day.declared, Serving: serving, Sources: sources, Folder: folder, RestoreFrom: day.restoreFrom,
-	})
-	day.does = whatDeclaredDoes(v, *day, missing)
-	if k.Recovery.Goes = day.does == effectRebuild && !day.waits; k.Recovery.Goes {
-		k.Recovery.Source = day.outcome.Source.Member
-	}
-	if day.outcome.Verdict != founding.Ask {
-		return
-	}
-	q := founding.Question{Source: day.outcome.Question.Source, LastKnown: lastKnownOnly, Folder: folder}
-	var exiting []exit
-	for _, id := range members.Members() {
-		switch at := slices.IndexFunc(k.Slots[:], func(s housekeeping.Slot) bool { return s.Standing != nil && s.Standing.Status.Member == id }); {
-		case slices.Contains(serving, id):
-		case v.Gone(id) && len(k.SilentUnknown) > 0:
-			q.Unreachable = append(q.Unreachable, id)
-			q.Unconfirmed = append(q.Unconfirmed, id)
-		case v.Gone(id):
-			q.Lost = append(q.Lost, id)
-		case v.Unreadable(id):
-			q.Unreadable = append(q.Unreadable, id)
-		case at >= 0 && k.Slots[at].Standing.Status.Exited != "":
-			exiting = append(exiting, exit{member: id, why: k.Slots[at].Standing.Status.Exited})
-		case unanswered[id]:
-			q.Unreachable = append(q.Unreachable, id)
-			if slices.ContainsFunc(k.Slots[:], func(s housekeeping.Slot) bool { return s.Member == id && s.Pod.Exists && !s.Pod.Ended }) {
-				q.Unconfirmed = append(q.Unconfirmed, id)
-			}
-		default:
-			return
+	return d
+}
+
+// rebuildSource is where the rebuild starts from, as far as it is read.
+func (c *Cluster) rebuildSource(k housekeeping.Knowledge, read placeRead) cluster.Source {
+	sources, left := slices.Clone(read.sources), read.place.Rebuild.Left
+	for _, s := range k.Slots {
+		if s.Standing == nil || slices.Contains(left.Lost, s.Standing.Status.Member) {
+			continue
+		}
+		if disk, ok := founding.DiskSource(left, s.Standing.Status); ok {
+			sources = append(sources, disk)
 		}
 	}
-	day.question, day.exiting = q, exiting
+	best, _ := founding.Choose(sources, 0)
+	return best
 }
 
 // stranded names what a cluster that is still being built lost when it cannot be finished without it.
-func stranded(k housekeeping.Knowledge, v housekeeping.View, birth cluster.Identity, unanswered map[cluster.MemberID]bool) []string {
+func stranded(k housekeeping.Knowledge, v housekeeping.View, place cluster.PlaceState, unanswered map[cluster.MemberID]bool) []string {
 	var lost []string
+	birth := place.Identity
 	if birth.Empty() {
 		for i, s := range k.Slots {
 			if slices.Contains(k.SilentUnknown, i) || unanswered[s.Member] {
@@ -989,14 +932,14 @@ func stranded(k housekeeping.Knowledge, v housekeeping.View, birth cluster.Ident
 	if v.Cluster == birth.Cluster {
 		members = v.Membership
 	}
-	founder := false
+	founder, done := false, founding.Done(place)
 	for _, id := range members.Members() {
 		if v.Gone(id) || unanswered[id] {
 			lost, founder = append(lost, string(id)), founder || id == birth.Founder
 		}
 	}
 	few := len(lost) <= members.Size()-members.Majority()
-	if k.Recovery.Founded && (few || v.Primary != nil) || few && !founder {
+	if done && (few || v.Primary != nil) || few && !founder {
 		return nil
 	}
 	return lost
@@ -1103,29 +1046,8 @@ func rebuildDue(k housekeeping.Knowledge, v housekeeping.View, every time.Durati
 	return oldest
 }
 
-func noAnsweringDiskHolds(k housekeeping.Knowledge) bool {
-	return !slices.ContainsFunc(k.Slots[:], func(s housekeeping.Slot) bool {
-		a := s.Standing
-		return a != nil && (a.Status.Cluster != "" || a.Status.Marked || a.Status.Unreadable)
-	})
-}
-
-func lastKnown(k housekeeping.Knowledge, founded cluster.Membership) cluster.Membership {
-	ids := founded.Members()
-	for _, s := range k.Slots {
-		if s.Member != "" && (s.Standing == nil || s.Standing.Status.Member != s.Member) && !slices.Contains(ids, s.Member) {
-			ids = append(ids, s.Member)
-		}
-	}
-	members, err := cluster.NewMembership(ids...)
-	if err != nil {
-		return founded
-	}
-	return members
-}
-
-func placesOf(cfg rendered.Config, running cluster.ClusterID) string {
-	return strings.Join(append([]string{cfg.Archive.Store, string(running), rendered.FoundingMark(cfg)}, cfg.Archive.RestoreFrom...), " ")
+func placesOf(cfg rendered.Config, running, current cluster.ClusterID) string {
+	return strings.Join(append([]string{cfg.Archive.Store, string(running), string(current), rendered.FoundingMark(cfg)}, cfg.Archive.RestoreFrom...), " ")
 }
 
 func (c *Cluster) Running() cluster.ClusterID {
@@ -1277,7 +1199,7 @@ func (c *Cluster) getSecret(ctx context.Context, name string) (secret kube.Secre
 
 func (c *Cluster) foundingMark() string {
 	cfg := c.seen.cfg
-	if cfg.Change.Built || !cfg.New && len(cfg.Recover.Lost) == 0 {
+	if cfg.Change.Built || !cfg.New {
 		return ""
 	}
 	return rendered.FoundingMark(cfg)
@@ -1287,7 +1209,7 @@ func (c *Cluster) claimRuns() bool {
 	w := &c.watch
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.running != "" && w.read.places == placesOf(c.seen.cfg, w.running) && w.read.place.Claimed == w.running
+	return w.running != "" && w.read.places == placesOf(c.seen.cfg, w.running, c.part.current) && w.read.place.Claimed == w.running
 }
 
 func judge(found bool, secret kube.Secret, mark string) housekeeping.Secret {
@@ -1360,7 +1282,7 @@ func slotOf(meta kube.Meta, limit int) (int, bool) {
 	return slot, err == nil && slot >= 0 && slot < limit
 }
 
-func (c *Cluster) act(ctx context.Context, k housekeeping.Knowledge, change housekeeping.Change) error {
+func (c *Cluster) act(ctx context.Context, k housekeeping.Knowledge, day judged, change housekeeping.Change) error {
 	var err error
 	switch change := change.(type) {
 	case housekeeping.CreateShared:
@@ -1395,7 +1317,7 @@ func (c *Cluster) act(ctx context.Context, k housekeeping.Knowledge, change hous
 		pod := c.seen.pod(change.Slot, change.Replica)
 		err = c.kube.DeletePod(ctx, pod.Meta.Name, pod.Meta.UID, c.seen.cutOff[dataClaim(pod)] && !stopped(instance(k, change.Slot, change.Replica).Pod))
 	case housekeeping.CutOff:
-		by, pod := cmp.Or(c.waiting.Recover.By, c.seen.cfg.Recover.By), k.Slots[change.Slot].Pod
+		by, pod := cmp.Or(c.part.by, day.place.Rebuild.Answer.By), k.Slots[change.Slot].Pod
 		if !stopped(pod) {
 			by += "; " + notStopped
 		}

@@ -371,6 +371,7 @@ type PostgresState struct {
 	Followers       []Follower
 	Subscription    string
 	Applying        bool
+	Applied         Position
 	Conflicts       uint64
 	Restart         []string
 	Lowered         []string

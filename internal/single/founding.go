@@ -23,7 +23,7 @@ func (s *Single) want(w Wanted) {
 }
 
 func (s *Single) placeKnown(ctx context.Context, log cluster.Log) bool {
-	if s.began(log) && (s.wanted.Founding.Kind == founding.None || founding.Done(s.place.state)) {
+	if s.began(log) && !s.stopping.Ended(log.Cluster) && (s.wanted.Founding.Kind == founding.None || founding.Done(s.place.state)) {
 		return true
 	}
 	s.readPlace(ctx)
@@ -35,17 +35,17 @@ func (s *Single) readPlace(ctx context.Context) {
 		return
 	}
 	s.place.reading = true
-	asked, intent := s.place.asked, s.wanted.Founding
+	asked, intent, rebuild := s.place.asked, s.wanted.Founding, s.place.state.Rebuild
 	go func() {
 		read, cancel := context.WithTimeout(ctx, s.cfg.PlaceWait)
 		defer cancel()
 		state, err := s.places.State(read)
 		if err != nil {
 			s.log.Warn("the place cannot be read", "err", err)
-			state = cluster.PlaceState{}
+			state = cluster.PlaceState{Rebuild: rebuild}
 		}
 		var sources []cluster.Source
-		if state.Reachable && (intent.Kind == founding.Restoring || intent.Kind == founding.Moving) {
+		if state.Reachable && (!state.Rebuild.Empty() || intent.Kind == founding.Restoring || intent.Kind == founding.Moving) {
 			if sources, err = s.places.Sources(read, intent.Until); err != nil {
 				s.log.Warn("the places to restore from cannot be read", "err", err)
 			}
@@ -79,7 +79,7 @@ func (s *Single) foundingKnowledge(log cluster.Log, state cluster.PostgresState)
 }
 
 func (s *Single) building() bool {
-	return s.wanted.Founding.Kind == founding.Moving && !founding.Done(s.place.state)
+	return founding.Builds(s.wanted.Founding, s.place.state)
 }
 
 func rebuilds(d founding.Decision) bool {
@@ -169,7 +169,7 @@ func (s *Single) foundStep(ctx context.Context, step founding.Step) error {
 		if err := s.pg.Stop(ctx); err != nil {
 			return err
 		}
-		if err := s.places.Found(ctx, step.Founded, step.Stops); err != nil && !errors.Is(err, cluster.ErrTaken) {
+		if err := s.places.Found(ctx, step.Founded); err != nil && !errors.Is(err, cluster.ErrTaken) {
 			return err
 		}
 		return nil
@@ -183,11 +183,13 @@ func (s *Single) foundStep(ctx context.Context, step founding.Step) error {
 }
 
 func (s *Single) claim(ctx context.Context, id cluster.Identity) error {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Errorf("new cluster identity: %w", err)
+	if id.Empty() {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			return fmt.Errorf("new cluster identity: %w", err)
+		}
+		id.Cluster = cluster.ClusterID(hex.EncodeToString(b))
 	}
-	id.Cluster = cluster.ClusterID(hex.EncodeToString(b))
 	return s.places.Claim(ctx, id)
 }
 

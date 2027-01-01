@@ -14,7 +14,7 @@ import (
 )
 
 func (a *Member) placeKnown(ctx context.Context, log cluster.Log) bool {
-	if !log.Empty() && (a.wanted.Founding.Kind == founding.None || founding.Done(a.place.state)) {
+	if !log.Empty() && !a.stopping.Ended(log.Cluster) && (a.wanted.Founding.Kind == founding.None || founding.Done(a.place.state)) {
 		return true
 	}
 	a.readPlace(ctx)
@@ -26,17 +26,17 @@ func (a *Member) readPlace(ctx context.Context) {
 		return
 	}
 	a.place.reading = true
-	asked, intent := a.place.asked, a.wanted.Founding
+	asked, intent, rebuild := a.place.asked, a.wanted.Founding, a.place.state.Rebuild
 	go func() {
 		read, cancel := context.WithTimeout(ctx, a.cfg.Timers.PlaceWait)
 		defer cancel()
 		state, err := a.places.State(read)
 		if err != nil {
 			a.log.Warn("the place cannot be read", "err", err)
-			state = cluster.PlaceState{}
+			state = cluster.PlaceState{Rebuild: rebuild}
 		}
 		var sources []cluster.Source
-		if state.Reachable && (intent.Kind == founding.Restoring || intent.Kind == founding.Recovering || intent.Kind == founding.Following || intent.Kind == founding.Moving) {
+		if state.Reachable && (!state.Rebuild.Empty() || intent.Kind == founding.Restoring || intent.Kind == founding.Following || intent.Kind == founding.Moving) {
 			if sources, err = a.places.Sources(read, intent.Until); err != nil {
 				a.log.Warn("the places to restore from cannot be read", "err", err)
 			}
@@ -57,26 +57,13 @@ func (a *Member) readPlace(ctx context.Context) {
 }
 
 func (a *Member) building() bool {
-	k := a.wanted.Founding.Kind
-	return (k == founding.Moving || k == founding.Following) && !founding.Done(a.place.state)
+	return founding.Builds(a.wanted.Founding, a.place.state)
 }
 
 func (a *Member) foundingKnowledge(k safety.Knowledge, h safety.Hearsay) founding.Knowledge {
-	sources := a.place.sources
-	if a.wanted.Founding.Kind == founding.Recovering {
-		clusters := a.place.state.Identity.Clusters(a.place.sources)
-		if !k.Log.Empty() && cluster.Ours(clusters, k.Log.Cluster) {
-			sources = append(sources, cluster.Source{Member: a.base.Self, Cluster: k.Log.Cluster, History: k.Log.History()})
-		}
-		for _, s := range h.Peers {
-			if s.Cluster != "" && cluster.Ours(clusters, s.Cluster) {
-				sources = append(sources, cluster.Source{Member: s.Member, Cluster: s.Cluster, History: s.History})
-			}
-		}
-	}
 	return founding.Knowledge{
 		Self: a.base.Self, Members: a.wanted.Members, Intent: a.wanted.Founding,
-		Log: k.Log, Postgres: k.Postgres, Place: a.place.state, Sources: sources, Peers: h.Peers, Made: a.founding.made, Short: a.founding.short,
+		Log: k.Log, Postgres: k.Postgres, Place: a.place.state, Sources: a.place.sources, Peers: h.Peers, Made: a.founding.made, Short: a.founding.short,
 		Followed: a.servingFollow(), Older: a.founding.made && a.pg.Older(), Unfit: a.founding.unfit, Ahead: a.founding.ahead, Copied: a.founding.copied, Uncarried: a.founding.uncarried, TakesOver: a.place.takesOver,
 	}
 }
@@ -185,7 +172,7 @@ func (a *Member) foundStep(ctx context.Context, s founding.Step) error {
 		if err := a.pg.Stop(ctx); err != nil {
 			return err
 		}
-		if err := a.places.Found(ctx, s.Founded, s.Stops); err != nil && !errors.Is(err, cluster.ErrTaken) {
+		if err := a.places.Found(ctx, s.Founded); err != nil && !errors.Is(err, cluster.ErrTaken) {
 			return err
 		}
 		return nil
@@ -199,11 +186,13 @@ func (a *Member) foundStep(ctx context.Context, s founding.Step) error {
 }
 
 func (a *Member) claim(ctx context.Context, id cluster.Identity) error {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Errorf("new cluster identity: %w", err)
+	if id.Empty() {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			return fmt.Errorf("new cluster identity: %w", err)
+		}
+		id.Cluster = cluster.ClusterID(hex.EncodeToString(b))
 	}
-	id.Cluster = cluster.ClusterID(hex.EncodeToString(b))
 	return a.places.Claim(ctx, id)
 }
 

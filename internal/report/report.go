@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/moyilmaz6/matriarch/internal/cluster"
-	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/status"
 )
 
@@ -77,6 +76,7 @@ type Round struct {
 	Replicas                      bool
 	Standbys                      int
 	Doing, Why, Question, Refusal string
+	Note                          string
 	Config                        string
 	Settled                       bool
 	Kept, Seated                  []string
@@ -92,14 +92,20 @@ type Round struct {
 }
 
 type Loss struct {
-	Cut      cluster.History        `json:"cut"`
-	Source   string                 `json:"source"`
-	Old      cluster.ClusterID      `json:"old"`
-	New      cluster.ClusterID      `json:"new"`
-	Since    time.Time              `json:"since,omitzero"`
-	Until    time.Time              `json:"until,omitzero"`
-	Declared []founding.Declaration `json:"declared"`
-	SetAside []string               `json:"setAside"`
+	Cut      cluster.History   `json:"cut"`
+	Source   string            `json:"source"`
+	Old      cluster.ClusterID `json:"old"`
+	New      cluster.ClusterID `json:"new"`
+	Since    time.Time         `json:"since,omitzero"`
+	Until    time.Time         `json:"until,omitzero"`
+	Declared []Declaration     `json:"declared"`
+	SetAside []string          `json:"setAside"`
+}
+
+// Declaration is a machine that a person gave up.
+type Declaration struct {
+	Member cluster.MemberID
+	By     string
 }
 
 func Make(r Round) Report {
@@ -133,6 +139,10 @@ func Make(r Round) Report {
 		rep.Answer = Healthy
 		rep.Doing, rep.Why = "nothing to do", "everything was read recently and every promise holds"
 	}
+	if r.Note != "" && rep.Why != "" {
+		rep.Why = strings.TrimSuffix(rep.Why, ".") + ". "
+	}
+	rep.Why += r.Note
 	rep.Settled = r.Settled && rep.Answer != NeedsYou
 	return rep
 }

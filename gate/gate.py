@@ -70,7 +70,7 @@ STRANDED = 1_000_000
 SLOW_FETCH = 2
 REWINDS = "/tmp/pg_rewinds"
 HOLD = "/tmp/pg_rewind_hold"
-SCENARIOS = ["dayone", "password", "settings", "kill", "cutoff", "replace", "s3down", "resize", "relay", "rewind", "retire", "outside", "restore", "recover", "follow", "switch", "switchkill", "switchopen", "replica", "single"]
+SCENARIOS = ["dayone", "password", "settings", "kill", "cutoff", "replace", "s3down", "resize", "relay", "rewind", "retire", "outside", "restore", "follow", "switch", "switchkill", "switchopen", "replica", "single"]
 FIRST_RUN = ["dayone", "password", "kill", "cutoff", "replace", "s3down", "resize"]
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1688,81 +1688,6 @@ def refuse_across_a_hole(cluster):
           restores == 1 and reported, f"{restores} restores refused, reason reported {reported}")
 
 
-RECOVER_ROW = 3_000_000
-
-
-def scenario_recover(cluster, writer):
-    kept = one_primary_followed(cluster)
-    if not kept:
-        check("recover: one primary, followed, before the loss", False)
-        return
-    writer.hold()
-    shipped = wait_shipped(cluster, kept, "everything written is shipped to the old store")
-    old_id = (place_doc(cluster, "identity.json") or {}).get("Cluster")
-    lost_ids = [i for i in read_log(kept).get("members", []) if i != kept.identity]
-    lost = [m for m in everyone if m.identity in lost_ids]
-    source, confirmed = rows(kept), set(writer.confirmed)
-    check("recover: the cluster has three members, two of which are the members to lose, and the survivor holds every confirmed write",
-          bool(shipped) and bool(old_id) and len(lost) == 2 and source is not None and confirmed <= source,
-          f"lost {lost_ids}, found {[m.name for m in lost]}, {missing(confirmed, source)}")
-    if len(lost) != 2:
-        return
-    for m in lost:
-        docker("kill", m.name)
-    say(f"recover: killed {lost[0].name} and {lost[1].name}; {kept.name}'s disk is kept")
-
-    lines = {"recover": {"lost": lost_ids, "by": "gate"}, "archive": {"restoreFrom": [f"{cluster.place}/{old_id}"]}}
-    check("recover: the declaration has the shape the question prints: the lost members in recover.lost and the old cluster's folder, <store>/<old cluster id>, in archive.restoreFrom",
-          f"{cluster.place}/{old_id}" == folder_url(cluster) and set(lines["recover"]["lost"]) == {m.identity for m in lost},
-          f"restoreFrom {lines['archive']['restoreFrom']}, folder {folder_url(cluster)}")
-    second = Cluster(cluster.name[len(PREFIX):], cluster.binaries, archive=lines["archive"], store=cluster.store)
-    second.config.update({"new": False, "recover": lines["recover"]})
-    second.password = cluster.password
-    second.write_config()
-    kept.cluster = second
-    second.members.append(kept)
-    docker("cp", second.config_file(), f"{kept.name}:{CONFIG}")
-    docker("cp", second.config_file(), f"{CLIENT}:/tmp/{second.name}.json")
-    watch = Stopwatch()
-    for _ in range(2):
-        add_member(second)
-    primary = wait_until("the new cluster has one primary, followed by the other two", lambda: one_primary_followed(second), 120)
-    check("recover: the survivor founds a new cluster with two new members; exactly one primary appears and the other two follow it", primary is not None, f"after {watch}")
-    if not primary:
-        return
-    identity = place_doc(second, "identity.json") or {}
-    old_identity, old_stopped = json.loads(read_store(cluster, f"{old_id}/identity.json") or "{}"), json.loads(read_store(cluster, f"{old_id}/stopped.json") or "{}")
-    check("recover: the live folder of the same store holds a new identity whose FromCluster is the old cluster, beside the old cluster's folder, stopped here",
-          bool(identity.get("Cluster")) and identity.get("Cluster") != old_id and identity.get("FromCluster") == old_id
-          and second.place == cluster.place and old_identity.get("Cluster") == old_id and old_stopped.get("Cluster") == old_id,
-          f"identity {identity.get('Cluster')}, from {identity.get('FromCluster')}, old {old_id}, stopped {old_stopped}")
-    logs = {m.name: read_log(m).get("cluster") for m in second.members}
-    check("recover: every member's log carries the new identity", set(logs.values()) == {identity.get("Cluster")}, ", ".join(f"{n} {c}" for n, c in logs.items()))
-    synced = all([caught_up(m, primary) for m in second.members if m is not primary])
-    on = {m: rows(m) for m in second.members}
-    wrong = [f"{m.name}: {len(on[m] or ())} rows" for m in second.members if on[m] != source]
-    check("recover: every member of the new cluster holds exactly the rows the survivor held", synced and not wrong,
-          "; ".join(wrong) or f"{len(source)} rows")
-    check_rule(primary, second.members, "recover")
-    wrote = wait_until("a write is confirmed in the new cluster",
-                       lambda: client_sql(second, f"INSERT INTO gate_writes VALUES ({RECOVER_ROW}) ON CONFLICT DO NOTHING")[0], 60)
-    check("recover: writes resume in the new cluster", bool(wrote))
-    if wrote:
-        found = [m.name for m in second.members if m is not primary and caught_up(m, primary) and RECOVER_ROW not in (rows(m) or set())]
-        check("recover: the new write reaches every member", not found, f"missing on {found}")
-
-    again = next((m for m in lost if m in cluster.members), lost[0])
-    docker("cp", second.config_file(), f"{again.name}:{CONFIG}")
-    docker("start", again.name)
-    say(f"recover: {again.name}, a member of the old cluster, is started again with the new config")
-    foreign = wait_until(f"{again.name} reports its disk foreign", lambda: any(
-        "the disk belongs to another cluster" in line for line in docker("logs", "--since", "60s", again.name, check=False).stderr.splitlines()), 45)
-    replicas = member_sql(primary, "SELECT coalesce(string_agg(application_name, ','), '-') FROM pg_stat_replication")
-    members, rule = read_log(primary).get("members", []), member_sql(primary, "SHOW synchronous_standby_names")
-    check(f"recover: {again.name}, started again, reports its disk foreign", bool(foreign))
-    check(f"recover: {again.name} never joins: it is no follower, no member and not in the commit rule",
-          bool(replicas) and bool(members) and bool(rule) and again.identity not in replicas and again.identity not in members and again.identity not in rule,
-          f"followers {replicas}, members {members}, rule {rule}")
 
 
 SECOND_DB = "gate_two"

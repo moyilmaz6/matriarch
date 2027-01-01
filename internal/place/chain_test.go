@@ -1,6 +1,7 @@
 package place
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -37,20 +38,34 @@ func (l ledger) must(err error) {
 
 func (l ledger) claim(b cluster.Identity) {
 	l.t.Helper()
-	if b.Endpoint == "" {
-		b.Endpoint = "orders"
-	}
+	b.Founder, b.Endpoint = "x", cmp.Or(b.Endpoint, "orders")
 	l.must(l.under("lines of "+string(b.Cluster)).Claim(l.t.Context(), b))
 }
 
-func (l ledger) found(id, stops cluster.ClusterID) {
+func (l ledger) found(id cluster.ClusterID) {
 	l.t.Helper()
-	l.must(l.under("lines of "+string(id)).Found(l.t.Context(), cluster.Founded{Cluster: id}, stops))
+	mark := "lines of " + string(id)
+	if b, err := l.under("").Claimed(l.t.Context(), string(id)); err != nil || !b.Empty() {
+		l.must(err)
+		mark = string(id)
+	}
+	l.must(l.under(mark).Found(l.t.Context(), cluster.Founded{Cluster: id}))
 }
 
 func (l ledger) end(id, handedTo cluster.ClusterID) {
 	l.t.Helper()
 	l.must(l.under("").Stop(l.t.Context(), cluster.Stopped{Cluster: id, HandedTo: handedTo}))
+}
+
+func (l ledger) answer(id, next cluster.ClusterID) {
+	l.t.Helper()
+	l.must(l.under("").Stop(l.t.Context(), cluster.Stopped{Cluster: id, HandedTo: next, Answer: cluster.LossAnswer{Question: "k7f2", Lost: []cluster.MemberID{"b", "c"}, By: "ops", Name: "orders"}}))
+}
+
+func (l ledger) rebuild(id, of cluster.ClusterID) {
+	l.answer(of, id)
+	l.claimRecovery(id, of)
+	l.found(id)
 }
 
 func (l ledger) forget(id cluster.ClusterID) {
@@ -62,12 +77,12 @@ func (l ledger) forget(id cluster.ClusterID) {
 
 func (l ledger) dayOne(id cluster.ClusterID) {
 	l.claim(cluster.Identity{Cluster: id})
-	l.found(id, "")
+	l.found(id)
 }
 
 func (l ledger) buildUpgrade(id, from cluster.ClusterID) {
 	l.claim(cluster.Identity{Cluster: id, FromCluster: from, Follows: true})
-	l.found(id, "")
+	l.found(id)
 }
 
 func (l ledger) upgrade(id, from cluster.ClusterID) {
@@ -82,13 +97,23 @@ func (l ledger) claimRecovery(id, of cluster.ClusterID) {
 func (l ledger) recover(id, of cluster.ClusterID) {
 	l.claimRecovery(id, of)
 	l.end(of, "")
-	l.found(id, "")
+	l.found(id)
+}
+
+func (l ledger) choose(which cluster.ClusterID) {
+	l.t.Helper()
+	_, err := l.under("").Chain(l.t.Context(), "orders")
+	var a *cluster.Ambiguous
+	if !errors.As(err, &a) {
+		return
+	}
+	l.must(l.under("").Choose(l.t.Context(), a, which, cluster.LossAnswer{Question: "k7f2", By: "ops"}))
 }
 
 func (l ledger) move(id, from, takesOver cluster.ClusterID) {
 	l.claim(cluster.Identity{Cluster: id, FromCluster: from, TakesOver: takesOver})
 	l.end(takesOver, "")
-	l.found(id, "")
+	l.found(id)
 }
 
 // A wrong answer here runs an old database again and leaves the newest one behind.
@@ -156,21 +181,22 @@ func TestTheCurrentDatabaseIsFoundFromWhatTheStoreHolds(t *testing.T) {
 		"the original of a restore": {write: func(l ledger) {
 			l.dayOne("a")
 			l.claim(cluster.Identity{Cluster: "b", FromCluster: "a", Endpoint: "orders-back"})
-			l.found("b", "")
+			l.found("b")
 		}, want: []cluster.ClusterID{"a"}},
 		"a restore under its new name, then recovered": {write: func(l ledger) {
 			l.dayOne("a")
 			l.claim(cluster.Identity{Cluster: "b", FromCluster: "a", Endpoint: "orders-back"})
-			l.found("b", "")
+			l.found("b")
 			l.claim(cluster.Identity{Cluster: "c", FromCluster: "b", TakesOver: "b", Endpoint: "orders-back"})
 			l.end("b", "")
-			l.found("c", "")
+			l.found("c")
 		}, name: "orders-back", want: []cluster.ClusterID{"b", "c"}},
 		"a recovery whose end names it": {write: func(l ledger) {
 			l.dayOne("a")
 			l.claimRecovery("b", "a")
 			l.claimRecovery("c", "a")
-			l.found("c", "a")
+			l.end("a", "c")
+			l.found("c")
 		}, want: []cluster.ClusterID{"a", "c"}},
 		"two recoveries were claimed and one got its first copy": {write: func(l ledger) {
 			l.dayOne("a")
@@ -181,21 +207,50 @@ func TestTheCurrentDatabaseIsFoundFromWhatTheStoreHolds(t *testing.T) {
 			l.dayOne("a")
 			l.upgrade("b", "a")
 			l.claimRecovery("c", "a")
-			l.found("c", "")
-		}, err: chain.ErrAmbiguous},
+			l.found("c")
+		}, err: cluster.ErrAmbiguous},
 		"two recoveries were claimed and none got its first copy": {write: func(l ledger) {
 			l.dayOne("a")
 			l.claimRecovery("b", "a")
 			l.claimRecovery("c", "a")
 			l.end("a", "")
-		}, err: chain.ErrAmbiguous},
+		}, err: cluster.ErrAmbiguous},
 		"the name was born twice": {write: func(l ledger) {
 			l.dayOne("a")
 			l.dayOne("b")
-		}, err: chain.ErrAmbiguous},
+		}, err: cluster.ErrAmbiguous},
 		"the name was born twice and one never got its first copy": {write: func(l ledger) {
 			l.claim(cluster.Identity{Cluster: "a"})
 			l.dayOne("b")
+		}, want: []cluster.ClusterID{"b"}},
+		"plannedend: answered, and the next one is not born": {write: func(l ledger) {
+			l.dayOne("a")
+			l.answer("a", "b")
+		}, want: []cluster.ClusterID{"a", "b"}},
+		"answered again before the next one was born": {write: func(l ledger) {
+			l.dayOne("a")
+			l.answer("a", "b")
+			l.answer("b", "c")
+			l.claimRecovery("c", "b")
+		}, want: []cluster.ClusterID{"a", "b", "c"}},
+		"chain: rebuilt, upgraded, rebuilt": {write: func(l ledger) {
+			l.dayOne("a")
+			l.rebuild("b", "a")
+			l.upgrade("c", "b")
+			l.rebuild("d", "c")
+		}, want: []cluster.ClusterID{"a", "b", "c", "d"}},
+		"a person said which of two took over": {write: func(l ledger) {
+			l.dayOne("a")
+			l.upgrade("b", "a")
+			l.claimRecovery("c", "a")
+			l.found("c")
+			l.choose("c")
+			l.choose("b")
+		}, want: []cluster.ClusterID{"a", "c"}},
+		"a person said which of two is the name's": {write: func(l ledger) {
+			l.dayOne("a")
+			l.dayOne("b")
+			l.choose("b")
 		}, want: []cluster.ClusterID{"b"}},
 		"the last one ended and nothing came after": {write: func(l ledger) {
 			l.dayOne("a")
@@ -243,20 +298,20 @@ func TestADatabaseMayTakeWritesOnlyOnceTheStoreSaysSo(t *testing.T) {
 		want  bool
 	}{
 		"before its first copy":            {func(l ledger) { l.claim(is(first)) }, false},
-		"with its first copy":              {func(l ledger) { l.claim(is(first)); l.found("b", "") }, true},
-		"an upgrade that follows":          {func(l ledger) { l.claim(is(follower)); l.found("b", "") }, false},
-		"an upgrade the old one ended for": {func(l ledger) { l.claim(is(follower)); l.found("b", ""); l.end("a", "b") }, false},
+		"with its first copy":              {func(l ledger) { l.claim(is(first)); l.found("b") }, true},
+		"an upgrade that follows":          {func(l ledger) { l.claim(is(follower)); l.found("b") }, false},
+		"an upgrade the old one ended for": {func(l ledger) { l.claim(is(follower)); l.found("b"); l.end("a", "b") }, false},
 		"an upgrade that opened": {func(l ledger) {
 			l.claim(is(follower))
 			l.must(l.under("").Open(t.Context(), cluster.Opened{Cluster: "b"}))
 		}, true},
-		"before the file, its first copy":   {func(l ledger) { l.claim(was(first)); l.found("b", ""); l.forget("b") }, true},
+		"before the file, its first copy":   {func(l ledger) { l.claim(was(first)); l.found("b"); l.forget("b") }, true},
 		"before the file, no copy":          {func(l ledger) { l.claim(was(first)) }, false},
-		"before the file, it still follows": {func(l ledger) { l.claim(was(follower)); l.found("b", "") }, false},
-		"before the file, it took over":     {func(l ledger) { l.claim(was(follower)); l.found("b", ""); l.end("a", "b") }, true},
+		"before the file, it still follows": {func(l ledger) { l.claim(was(follower)); l.found("b") }, false},
+		"before the file, it took over":     {func(l ledger) { l.claim(was(follower)); l.found("b"); l.end("a", "b") }, true},
 		"before the file, another took over": {func(l ledger) {
 			l.claim(was(follower))
-			l.found("b", "")
+			l.found("b")
 			l.end("a", "c")
 		}, false},
 	} {

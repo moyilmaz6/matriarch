@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,7 +36,7 @@ type Place interface {
 	State(ctx context.Context) (cluster.PlaceState, error)
 	Sources(ctx context.Context, until cluster.Moment) ([]cluster.Source, error)
 	Claim(ctx context.Context, id cluster.Identity) error
-	Found(ctx context.Context, f cluster.Founded, stops cluster.ClusterID) error
+	Found(ctx context.Context, f cluster.Founded) error
 	agent.StopPlace
 }
 
@@ -451,6 +452,7 @@ func (s *Single) statusAnswer() cluster.StatusAnswer {
 			Member: s.base.Self, Address: s.base.Address, Cluster: own, Term: s.known.History().Term, Role: role,
 			History: s.known.History(), Lineage: s.known.Lineage, Exited: s.exited, ServesReads: s.serves,
 			NeedsReplacing: s.unreadable, Unreadable: s.unreadable, Superseded: s.cable.Superseded(), Ahead: s.founding.ahead && s.founding.on,
+			Stopped: slices.Contains(s.place.state.Rebuild.Left.Before, s.known.Cluster) && !s.postgres.Running && !s.body.Busy(),
 		},
 		Founding:        s.founding.waits,
 		Broken:          s.founding.broken,

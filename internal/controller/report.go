@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/moyilmaz6/matriarch/api/v1alpha1"
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/endpoint"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
@@ -28,7 +27,7 @@ import (
 const (
 	blind          = "no slot answers the controller; the members' state is unknown"
 	outsidePrimary = "a disk outside the membership leads until its members hold its log"
-	storeUnread    = "the store cannot be read, so the state is unknown and nothing is changed; until it can, a member that restarted does not lead"
+	storeUnread    = "the store cannot be read, so the state is unknown, nothing is changed and no answer in recover counts; until it can, a member that restarted does not lead"
 	placeUnread    = "the place has not been read yet"
 	noReads        = "no standby serves reads, so the read name refuses every connection"
 )
@@ -51,10 +50,10 @@ type reporting struct {
 	staleAfter time.Duration
 	notWhole   time.Time
 	disks      map[cluster.MemberID][]diskSample
-	lossKept   bool
+	lossKept   cluster.ClusterID
 }
 
-func (c *Cluster) report(k housekeeping.Knowledge, change housekeeping.Change, day badDay) report.Report {
+func (c *Cluster) report(k housekeeping.Knowledge, change housekeeping.Change, day judged) report.Report {
 	if c.cfg.Replicas() {
 		return c.replicaReport(k, change)
 	}
@@ -93,15 +92,11 @@ func (c *Cluster) report(k housekeeping.Knowledge, change housekeeping.Change, d
 	case !day.placeRead:
 		round.Why = placeUnread
 	}
-	round.Settled = c.settled(k, change, round.Doing, restart)
+	round.Note, round.Settled = c.part.note, c.settled(k, change, round.Doing, restart)
 	asks := append(c.seen.image.asks(), c.part.asks...)
-	if ask := question(day); ask != "" {
-		asks = append(asks, ask+" Name the ones that are gone for good in recover.lost and say who you are in recover.by.")
-	}
 	asks = append(asks, notMatriarchs(k)...)
 	asks = append(asks, password(k)...)
 	asks = append(asks, foreign(k, v.Cluster)...)
-	asks = append(asks, unrepairable(k, v)...)
 	asks = append(asks, filling(k)...)
 	asks = append(asks, refusedSettings(k)...)
 	asks = append(asks, exiting(k, v)...)
@@ -120,7 +115,7 @@ func (c *Cluster) report(k housekeeping.Knowledge, change housekeeping.Change, d
 		}
 	}
 	round.Question = strings.Join(asks, " ")
-	says := refusals(k, v, day)
+	says := refusals(k, day)
 	if held := c.part.held; held != "" {
 		says = append(says, held)
 	}
@@ -231,7 +226,7 @@ func (c *Cluster) replicaReport(k housekeeping.Knowledge, change housekeeping.Ch
 
 	c.reports.mu.Lock()
 	defer c.reports.mu.Unlock()
-	round.Numbers = c.reports.numbers(k, nil, badDay{}, now)
+	round.Numbers = c.reports.numbers(k, nil, judged{}, now)
 	c.reports.latest = report.Make(round)
 	c.reports.staleAfter = 2 * roundDeadline * c.timers().Round
 	return c.reports.latest
@@ -274,26 +269,6 @@ func password(k housekeeping.Knowledge) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("The admin password cannot be used: %s. Put it in the Secret named in password, under the key %s.", k.Shared.Password, endpoint.KeyPassword)}
-}
-
-func question(day badDay) string {
-	q := day.question
-	if day.outcome.Verdict != founding.Ask {
-		return ""
-	}
-	var exits []string
-	for _, e := range day.exiting {
-		exits = append(exits, fmt.Sprintf("%s (%s)", e.member, e.why))
-	}
-	switch {
-	case len(q.Lost)+len(q.Unreachable)+len(q.Unreadable) > 0 && len(exits) > 0:
-		return q.Ask(v1alpha1.Declaration) + " Not serving either, as its Postgres exits at every start: " + strings.Join(exits, ", ") + "."
-	case len(q.Lost)+len(q.Unreachable)+len(q.Unreadable) > 0:
-		return q.Ask(v1alpha1.Declaration)
-	case len(exits) > 0:
-		return "Not serving, as its Postgres exits at every start: " + strings.Join(exits, ", ") + ". Which of them are gone for good?"
-	}
-	return ""
 }
 
 func describe(change housekeeping.Change) (doing, why string) {
@@ -379,34 +354,11 @@ func seated(k housekeeping.Knowledge, v housekeeping.View) []string {
 func foreign(k housekeeping.Knowledge, own cluster.ClusterID) []string {
 	var asks []string
 	for i, s := range k.Slots {
-		if a := s.Standing; a != nil && a.Status.Cluster != "" && a.Status.Cluster != own && a.Status.Cluster != k.Recovery.From {
+		if a := s.Standing; a != nil && a.Status.Cluster != "" && a.Status.Cluster != own && !slices.Contains(k.Recovery.Before, a.Status.Cluster) {
 			asks = append(asks, fmt.Sprintf("The disk in slot %d belongs to another cluster, %s. Remove it, or set it aside by hand.", i, a.Status.Cluster))
 		}
 	}
 	return asks
-}
-
-func unrepairable(k housekeeping.Knowledge, v housekeeping.View) []string {
-	primary := v.Primary
-	if primary == nil || len(primary.Status.CannotRewind) == 0 {
-		return nil
-	}
-	var absent []cluster.MemberID
-	for _, id := range v.Membership.Members() {
-		if !v.Serves(id) && !slices.Contains(primary.Retired, id) {
-			absent = append(absent, id)
-		}
-	}
-	if len(absent) == 0 {
-		return nil
-	}
-	ask := fmt.Sprintf("The primary cannot repair the disk of %s while %s does not serve. If %s is gone for good, declare it in recover.lost.", names(primary.Status.CannotRewind), names(absent), names(absent))
-	for _, s := range k.Slots {
-		if a := s.Standing; a != nil && a.Status.Exited != "" && slices.Contains(absent, a.Status.Member) {
-			ask += fmt.Sprintf(" Postgres of %s exits at every start: %s.", a.Status.Member, a.Status.Exited)
-		}
-	}
-	return []string{ask}
 }
 
 func filling(k housekeeping.Knowledge) []string {
@@ -477,20 +429,12 @@ func followers(primary *cluster.StatusAnswer) []status.Follower {
 	return all
 }
 
-func refusals(k housekeeping.Knowledge, v housekeeping.View, day badDay) []string {
+func refusals(k housekeeping.Knowledge, day judged) []string {
 	var says []string
 	for _, s := range k.Slots {
 		if a := s.Standing; a != nil && a.Refused != "" && !slices.Contains(says, a.Refused) {
 			says = append(says, a.Refused)
 		}
-	}
-	for _, d := range day.declared {
-		if v.Membership.Contains(d.Member) && v.Serves(d.Member) {
-			says = append(says, fmt.Sprintf("%s is declared gone but still serves. Take it out of recover.lost, and if none is left there, put restore back as it was.", d.Member))
-		}
-	}
-	if day.outcome.Verdict == founding.Refused && day.outcome.Why != "" && !slices.ContainsFunc(says, func(s string) bool { return strings.HasPrefix(s, day.outcome.Why) }) {
-		says = append(says, day.outcome.Why+".")
 	}
 	if why := cmp.Or(day.place.Refused, day.place.Unsafe); why != "" && !slices.ContainsFunc(says, func(s string) bool { return strings.HasPrefix(s, why) }) {
 		says = append(says, why+".")
@@ -506,7 +450,7 @@ func names(ids []cluster.MemberID) string {
 	return strings.Join(parts, ", ")
 }
 
-func (r *reporting) numbers(k housekeeping.Knowledge, primary *cluster.StatusAnswer, day badDay, now time.Time) report.Numbers {
+func (r *reporting) numbers(k housekeeping.Knowledge, primary *cluster.StatusAnswer, day judged, now time.Time) report.Numbers {
 	var n report.Numbers
 	if k.Whole {
 		r.notWhole = time.Time{}
@@ -619,7 +563,7 @@ func (c *Cluster) keepLoss(ctx context.Context, k housekeeping.Knowledge) error 
 	c.watch.mu.Lock()
 	read := c.watch.read.place
 	c.watch.mu.Unlock()
-	if kept || !recovered(read) || housekeeping.Look(k).Cluster != read.Identity.Cluster {
+	if kept == read.Identity.Cluster || !recovered(read) || housekeeping.Look(k).Cluster != read.Identity.Cluster {
 		return nil
 	}
 	state, err := c.places.State(ctx)
@@ -650,7 +594,7 @@ func (c *Cluster) keepLoss(ctx context.Context, k housekeeping.Knowledge) error 
 		Old:      old,
 		New:      state.Identity.Cluster,
 		Until:    until,
-		Declared: []founding.Declaration{},
+		Declared: []report.Declaration{},
 		SetAside: setAside(claims),
 	}
 	if i := slices.IndexFunc(sources, func(s cluster.Source) bool { return s.Place == from }); i >= 0 {
@@ -659,8 +603,12 @@ func (c *Cluster) keepLoss(ctx context.Context, k housekeeping.Knowledge) error 
 			loss.Since = time.UnixMicro(int64(at))
 		}
 	}
+	end, err := c.places.Stopped(ctx, cmp.Or(state.Identity.TakesOver, old))
+	if err != nil {
+		return fmt.Errorf("read who answered: %w", err)
+	}
 	for _, id := range state.Identity.Declared {
-		loss.Declared = append(loss.Declared, founding.Declaration{Member: id, By: c.seen.cfg.Recover.By})
+		loss.Declared = append(loss.Declared, report.Declaration{Member: id, By: end.Answer.By})
 	}
 	body, err := json.Marshal(loss)
 	if err != nil {
@@ -671,12 +619,12 @@ func (c *Cluster) keepLoss(ctx context.Context, k housekeeping.Knowledge) error 
 		return err
 	}
 	c.reports.mu.Lock()
-	c.reports.lossKept = true
+	c.reports.lossKept = loss.New
 	c.reports.mu.Unlock()
 	if !wrote {
 		return nil
 	}
-	c.say(ctx, report.Event{Warning: true, Reason: report.ReasonLoss, Message: fmt.Sprintf("A recovery founded cluster %s from %s. The loss report is in the store.", loss.New, loss.Source)})
+	c.say(ctx, report.Event{Warning: true, Reason: report.ReasonLoss, Message: fmt.Sprintf("The database was rebuilt as %s from %s. The loss report is in the store.", loss.New, loss.Source)})
 	return nil
 }
 

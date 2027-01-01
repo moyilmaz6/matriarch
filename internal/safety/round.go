@@ -115,7 +115,7 @@ func lead(k Knowledge, h Hearsay) Decision {
 		d.Steps = append(d.Steps, Wait{"the switch record waits for confirmation by the majority"})
 	case k.Postgres.Subscription != "" && !k.Postgres.Applying:
 		d.Steps = append(d.Steps, Apply{})
-	case k.Log.ChangeAt > 0 || k.Log.End-k.Log.TermAt >= cluster.RepeatEvery || copied(k, h):
+	case MajorityStreams(k) && (k.Regained || k.Log.ChangeAt > 0 || k.Log.End-k.Log.TermAt >= cluster.RepeatEvery || copied(k, h)):
 		d.Steps = append(d.Steps, Write{termStart(k, term)})
 	case len(d.Steps) == 0:
 		if id, ok := joining(k); ok {
@@ -123,6 +123,18 @@ func lead(k Knowledge, h Hearsay) Decision {
 		}
 	}
 	return d
+}
+
+// MajorityStreams is whether this primary can confirm a write now.
+func MajorityStreams(k Knowledge) bool {
+	members := k.Log.Membership()
+	with := 1
+	for _, m := range members.Members() {
+		if m != k.Self && streaming(k, m) {
+			with++
+		}
+	}
+	return with >= members.Majority()
 }
 
 func isolated(k Knowledge, h Hearsay) bool {

@@ -44,9 +44,9 @@ func FoundingMark(cfg Config) string {
 		RestoreUntil config.Time `json:"restoreUntil"`
 		Lost         []string    `json:"lost"`
 		By           string      `json:"by"`
-	}{cfg.Name, cfg.Archive.Store, cfg.Archive.RestoreFrom, cfg.Archive.RestoreUntil, cfg.Recover.Lost, cfg.Recover.By}
+	}{cfg.Name, cfg.Archive.Store, cfg.Archive.RestoreFrom, cfg.Archive.RestoreUntil, nil, ""}
 	if cfg.Change.Built {
-		lines.RestoreFrom, lines.RestoreUntil, lines.Lost, lines.By = nil, config.Time{}, nil, ""
+		lines.RestoreFrom, lines.RestoreUntil = nil, config.Time{}
 	}
 	body, err := json.Marshal(lines)
 	if err != nil {

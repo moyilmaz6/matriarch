@@ -52,7 +52,9 @@ func (a *Member) round(ctx context.Context) error {
 	a.known = k
 	a.reads.left = false
 	defer func() { a.body.SetReady(k.Postgres.Running && !a.founding.on && !a.unread && !a.body.Busy()) }()
-	if claimed := a.place.state.Claimed; a.building() && claimed != "" {
+	if claimed := a.place.state.Claimed; !a.place.state.Rebuild.Empty() {
+		a.peers.Identify("")
+	} else if a.building() && claimed != "" {
 		a.peers.Identify(claimed)
 	} else if k.Log.Cluster != "" {
 		a.peers.Identify(k.Log.Cluster)
@@ -172,6 +174,10 @@ func (a *Member) observe(ctx context.Context) (safety.Knowledge, error) {
 		return safety.Knowledge{}, fmt.Errorf("observe postgres: %w", err)
 	}
 	a.exited = a.body.Exited()
+	if pg.Primary && (!a.led || !safety.MajorityStreams(safety.Knowledge{Self: a.base.Self, Log: log, Postgres: pg})) {
+		a.lonely = log.TermAt
+	}
+	a.led = pg.Primary
 	belongs := a.place.state.Identity.Cluster
 	if belongs == "" {
 		belongs = log.Cluster
@@ -209,12 +215,14 @@ func (a *Member) observe(ctx context.Context) (safety.Knowledge, error) {
 
 		Closed: closed,
 		Stored: stored,
+
+		Regained: a.lonely > 0 && a.lonely == log.TermAt,
 	}, nil
 }
 
 func (a *Member) want(w Wanted) {
 	was := a.wanted
-	if w.Store != was.Store || w.Founding.Kind != was.Founding.Kind || w.Founding.Until != was.Founding.Until || !slices.Equal(w.Founding.Declared, was.Founding.Declared) {
+	if w.Store != was.Store || w.Founding.Kind != was.Founding.Kind || w.Founding.Until != was.Founding.Until {
 		a.place = place{reading: a.place.reading, asked: a.place.asked + 1}
 		a.founding.made, a.founding.copied = false, false
 	}
@@ -355,6 +363,8 @@ func (a *Member) status(k safety.Knowledge, h safety.Hearsay) cluster.Status {
 		Exited:         a.exited,
 		MayRewind:      mayRewind,
 		CannotRewind:   cannotRewind,
+		TermAt:         k.Log.TermAt,
+		Stopped:        slices.Contains(a.place.state.Rebuild.Left.Before, k.Log.Cluster) && !k.Postgres.Running && !a.body.Busy(),
 		ServesReads:    a.reads.serves && role != cluster.Primary && !a.body.Busy(),
 		Ahead:          a.founding.ahead && a.founding.uncarried == "" && a.founding.on,
 	}
@@ -743,6 +753,7 @@ func (a *Member) statusAnswer() cluster.StatusAnswer {
 		answer.Followers = a.followings()
 		answer.Unopened = a.cable.Unopened()
 		answer.Serves, answer.Follows, answer.Number = a.open, a.known.Log.Follows(), a.known.Log.Number()
+		answer.Applied = a.known.Postgres.Applied
 		answer.Switch = a.stopping.Said()
 	}
 	if status.Role == cluster.Primary && !a.body.Busy() {

@@ -35,7 +35,7 @@ func TestABuildIsReplacedWhenItCannotBeFinishedAndKeptOnceItMayServe(t *testing.
 		"it lost its founder and the old one is silent":         {"a", nil, &Cluster{stranded: []string{"x"}}, 0, "pg:18", waits},
 		"it lost its founder and the old one is closed":         {"a", &cluster.StatusAnswer{}, &Cluster{stranded: []string{"x"}}, 0, "pg:18", waits},
 		"the old one says it handed over":                       {"a", handed, &Cluster{}, 0, "pg:17", keeps},
-		"the old one's end names it, and it lost its founder":   {"a", nil, &Cluster{stranded: []string{"x"}}, 2, "pg:18", waits},
+		"the old one's end names it, and it lost its founder":   {"a", nil, &Cluster{stranded: []string{"x"}}, 2, "pg:18", keeps},
 		"the old one's end names it, and the config is changed": {"a", nil, &Cluster{}, 2, "pg:17", keeps},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -110,7 +110,10 @@ func TestABuildIsStrandedOnlyByMachinesOfItsOwn(t *testing.T) {
 	birth := cluster.Identity{Cluster: "b", FromCluster: "a", Founder: "x", Membership: membership("x", "y", "z")}
 	build := func(founded bool, own int, away ...cluster.MemberID) []string {
 		k := housekeeping.Knowledge{Members: 3, Clusters: []cluster.ClusterID{"a", "b"}}
-		k.Recovery.Founded = founded
+		place := cluster.PlaceState{Reachable: true, Identity: birth}
+		if founded {
+			place.Founded.Cluster = birth.Cluster
+		}
 		unanswered := map[cluster.MemberID]bool{}
 		for i, id := range []cluster.MemberID{"x", "y", "z"} {
 			k.Slots[i].Disk, k.Slots[i].Member = "disk-"+string(id), id
@@ -123,7 +126,7 @@ func TestABuildIsStrandedOnlyByMachinesOfItsOwn(t *testing.T) {
 				k.Slots[i].Standing = &cluster.StatusAnswer{Status: cluster.Status{Member: id, Cluster: "b"}, Membership: birth.Membership}
 			}
 		}
-		return stranded(k, housekeeping.Look(k), birth, unanswered)
+		return stranded(k, housekeeping.Look(k), place, unanswered)
 	}
 	for name, tc := range map[string]struct {
 		lost []string

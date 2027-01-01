@@ -18,37 +18,29 @@ func giveUp(why string) Decision { return do(GiveUp{why}) }
 func refuse(why string) Decision { return do(Refuse{why}) }
 
 func claim(k Knowledge) Decision {
-	if d, stop := declaredAnswers(k); stop {
-		return d
-	}
 	from, ok := cluster.Source{}, true
 	if k.Intent.Kind != DayOne {
-		if from, ok = Choose(k.Sources, k.Intent.Until); !ok {
+		if from, ok = Choose(sources(k), k.Intent.Until); !ok {
 			return wait("no place or surviving disk to found from")
 		}
-	}
-	if folder := cluster.Folder(k.Intent.Store, from.Cluster); k.Intent.Kind == Recovering && !slices.Contains(k.Intent.RestoreFrom, folder) {
-		return wait(fmt.Sprintf("a recovery reads the folder of the cluster it recovers as a source: archive.restoreFrom must name %s", folder))
 	}
 	peers := heard(k)
 	disks := []cluster.ClusterID{k.Log.Cluster}
 	for _, p := range peers {
 		disks = append(disks, p.Cluster)
 	}
-	if err := Check(Plan{From: from, Until: k.Intent.Until, Disks: disks}); err != nil {
+	rebuild := k.Place.Rebuild
+	if err := Check(Plan{From: from, Until: k.Intent.Until, Disks: disks, Before: rebuild.Left.Before}); err != nil {
 		return refuse(err.Error())
 	}
-	empty, need := emptyDisks(k), k.Members
-	if k.Intent.Kind == Recovering && from.Member != "" {
-		need--
-	}
+	empty, need := emptyDisks(k), Empties(k.Members, from, rebuild.Answer.Waits)
 	if len(empty) < need {
 		return wait(fmt.Sprintf("%d of %d empty disks heard ready to found", len(empty), need))
 	}
 	ids := empty[:need:need]
 	var founder cluster.MemberID
 	switch {
-	case need < k.Members:
+	case from.Member != "":
 		founder, ids = from.Member, append(ids, from.Member)
 	case need > 0:
 		founder = ids[0]
@@ -60,23 +52,17 @@ func claim(k Knowledge) Decision {
 	if err != nil {
 		return wait(err.Error())
 	}
-	id := cluster.Identity{
-		Name: k.Intent.Name, Founder: k.Self, Membership: membership, From: origin(from), Until: k.Intent.Until,
+	return do(Claim{cluster.Identity{
+		Cluster: rebuild.Cluster, Name: k.Intent.Name, Founder: k.Self, Membership: membership, From: origin(from), Until: k.Intent.Until,
 		FromCluster: from.Cluster, FromTerm: from.History.Term, Endpoint: k.Intent.Endpoint,
-	}
-	if k.Intent.Kind == Recovering {
-		id.TakesOver, id.Declared = from.Cluster, declaredIDs(k.Intent.Declared)
-	}
-	return do(Claim{id})
+		TakesOver: rebuild.After, Declared: rebuild.Left.Lost,
+	}})
 }
 
 func found(k Knowledge) Decision {
 	marker := k.Place.Identity
 	if err := checkPlace(k); err != nil {
 		return refuse(err.Error())
-	}
-	if d, stop := declaredAnswers(k); stop {
-		return d
 	}
 	if !marker.Membership.Contains(k.Self) {
 		return refuse("the place's marker does not name its founder as a member")
@@ -110,7 +96,7 @@ func found(k Knowledge) Decision {
 	newest, start := holds.Newest, cluster.History{Term: k.Log.Term.Term, End: k.Log.TermAt}
 	switch {
 	case !newest.Empty() && newest.Start < start.End && !holds.Shipped.Behind(start) && !holds.GapCrossed():
-		d := do(Publish{Founded: cluster.Founded{Cluster: marker.Cluster, Term: start.Term, At: start.End, Copy: newest.Name}, Stops: stops(k)})
+		d := do(Publish{Founded: cluster.Founded{Cluster: marker.Cluster, Term: start.Term, At: start.End, Copy: newest.Name}})
 		d.Confirmed = confirmed(k)
 		return d
 	case !newest.Empty() && (newest.Start >= start.End || holds.GapCrossed()):
@@ -176,13 +162,6 @@ func waitForCopy(k Knowledge, why string) Decision {
 	d := do(append(startPrivately(k, true), Wait{why})...)
 	d.Confirmed = confirmed(k)
 	return d
-}
-
-func stops(k Knowledge) cluster.ClusterID {
-	if k.Intent.Kind != Recovering {
-		return ""
-	}
-	return k.Place.Identity.TakesOver
 }
 
 func termStart(k Knowledge) cluster.TermStart {
@@ -259,39 +238,16 @@ func claimedSource(k Knowledge) (cluster.Source, bool) {
 	return cluster.Source{Place: from}, false
 }
 
-func survivor(k Knowledge) bool {
-	if k.Intent.Kind != Recovering || k.Log.Empty() {
-		return false
-	}
-	best, ok := Choose(k.Sources, k.Intent.Until)
-	return ok && best.Member == k.Self
-}
-
-func declaredAnswers(k Knowledge) (Decision, bool) {
-	if k.Intent.Kind != Recovering {
-		return Decision{}, false
-	}
-	gone := declaredIDs(k.Intent.Declared)
-	if len(gone) == 0 {
-		return wait("no member is declared gone"), true
-	}
-	for _, p := range heard(k) {
-		if slices.Contains(gone, p.Member) && p.Serves() {
-			return refuse(fmt.Sprintf("%s is declared gone but still serves", p.Member)), true
-		}
-	}
-	return Decision{}, false
-}
-
 func emptyDisk(k Knowledge) bool { return k.Log.Empty() && !k.Postgres.Running }
 
 func emptyDisks(k Knowledge) []cluster.MemberID {
 	var empty []cluster.MemberID
-	if emptyDisk(k) {
+	lost := k.Place.Rebuild.Left.Lost
+	if emptyDisk(k) && !slices.Contains(lost, k.Self) {
 		empty = append(empty, k.Self)
 	}
 	for _, p := range heard(k) {
-		if p.Cluster == "" && !p.Marked && !p.Unreadable {
+		if p.Cluster == "" && !p.Marked && !p.Unreadable && !slices.Contains(lost, p.Member) {
 			empty = append(empty, p.Member)
 		}
 	}
@@ -327,14 +283,6 @@ func qualifies(s cluster.Source, until cluster.Moment) bool {
 	return !s.Copy.Empty() && s.Copy.Taken <= until
 }
 
-func declaredIDs(ds []Declaration) []cluster.MemberID {
-	ids := make([]cluster.MemberID, 0, len(ds))
-	for _, d := range ds {
-		ids = append(ids, d.Member)
-	}
-	return ids
-}
-
 func filter[T any](xs []T, keep func(T) bool) []T {
 	var kept []T
 	for _, x := range xs {
@@ -354,19 +302,4 @@ func names(ids []cluster.MemberID) string {
 		return strings.Join(s, "")
 	}
 	return strings.Join(s[:len(s)-1], ", ") + " and " + s[len(s)-1]
-}
-
-func describe(s cluster.Source) string {
-	if s.Member != "" {
-		return fmt.Sprintf("the surviving disk of %s", s.Member)
-	}
-	return fmt.Sprintf("the archive in %s", s.Place)
-}
-
-func majorityServes(k Knowledge) bool {
-	members := k.Log.Membership()
-	serving := filter(heard(k), func(p cluster.Status) bool {
-		return p.Serves() && p.Cluster == k.Log.Cluster && members.Contains(p.Member)
-	})
-	return members.Contains(k.Self) && len(serving)+1 >= members.Majority()
 }

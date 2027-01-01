@@ -91,10 +91,11 @@ type Restore struct {
 	Until string   `json:"until,omitempty"`
 }
 
-// Recover declares the members lost for good and who says so.
+// Recover answers the question in the status: Question is its code, Lost the machines it names, and By who answers.
 type Recover struct {
-	Lost []string `json:"lost,omitempty"`
-	By   string   `json:"by,omitempty"`
+	Question string   `json:"question,omitempty"`
+	Lost     []string `json:"lost,omitempty"`
+	By       string   `json:"by,omitempty"`
 }
 
 // Replica makes the database read replicas of the home region's Endpoint; WriteName is the home write name as this region reaches it.

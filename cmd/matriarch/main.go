@@ -400,12 +400,9 @@ func newPlace(read func() rendered.Config, creds aws.CredentialsProvider, sealed
 	return place.New(place.Config{
 		Places: func() place.Places {
 			now := read()
-			places := place.Places{Store: now.Archive.Store, RestoreFrom: now.Archive.RestoreFrom, Mark: rendered.FoundingMark(now)}
-			if !now.Change.Built && !now.Replicas() {
-				places.Name = now.EndpointName()
-			}
-			if len(now.Recover.Lost) > 0 && len(now.Archive.RestoreFrom) > 0 {
-				_, places.Recovers, _ = cluster.FolderOf(now.Archive.RestoreFrom[0])
+			places := place.Places{Store: now.Archive.Store, RestoreFrom: now.Archive.RestoreFrom, Mark: rendered.FoundingMark(now), Name: now.Name, Built: now.Change.Built}
+			if !now.Replicas() {
+				places.Endpoint = now.EndpointName()
 			}
 			return places
 		},
@@ -535,12 +532,6 @@ func ownCredentials() aws.CredentialsProvider {
 func intent(cfg rendered.Config) founding.Intent {
 	endpoint := cfg.EndpointName()
 	switch {
-	case len(cfg.Recover.Lost) > 0:
-		declared := make([]founding.Declaration, len(cfg.Recover.Lost))
-		for i, lost := range cfg.Recover.Lost {
-			declared[i] = founding.Declaration{Member: cluster.MemberID(lost), By: cfg.Recover.By}
-		}
-		return founding.Intent{Kind: founding.Recovering, Name: cfg.Name, Declared: declared, Store: cfg.Archive.Store, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}
 	case cfg.New && cfg.Change.TakesOver != "" && len(cfg.Archive.RestoreFrom) > 0:
 		_, takesOver, _ := cluster.FolderOf(cfg.Change.TakesOver)
 		return founding.Intent{Kind: founding.Moving, Name: cfg.Name, TakesOver: takesOver, RestoreFrom: cfg.Archive.RestoreFrom, Endpoint: endpoint}

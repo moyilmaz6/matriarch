@@ -56,7 +56,7 @@ type Place interface {
 	State(ctx context.Context) (cluster.PlaceState, error)
 	Sources(ctx context.Context, until cluster.Moment) ([]cluster.Source, error)
 	Claim(ctx context.Context, id cluster.Identity) error
-	Found(ctx context.Context, f cluster.Founded, stops cluster.ClusterID) error
+	Found(ctx context.Context, f cluster.Founded) error
 	agent.StopPlace
 }
 
@@ -122,6 +122,8 @@ type Member struct {
 	stopping     *agent.Stopping
 	open         bool
 	unread       bool
+	led          bool
+	lonely       cluster.Position
 
 	followed followed
 }
