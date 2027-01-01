@@ -73,6 +73,8 @@ type Slot struct {
 	Due         bool
 	Issuing     string
 	Lost, Going bool
+	// Placed is a disk that is bound to a machine.
+	Placed bool
 }
 
 type Pod struct {
@@ -133,7 +135,6 @@ type Secret uint8
 
 const (
 	Missing Secret = iota
-	Stale
 	Behind
 	Made
 )
@@ -266,7 +267,7 @@ func Decide(k Knowledge) Change {
 		return PointEndpoint{}
 	}
 	v := Look(k)
-	if k.Endpoint == EndpointHere && k.Shared.Authority && (k.Shared.App == Missing || k.Shared.App == Behind || k.Shared.App == Stale && v.disks == 0) {
+	if k.Endpoint == EndpointHere && k.Shared.Authority && (k.Shared.App == Missing || k.Shared.App == Behind) {
 		if change, ok := app(k); ok {
 			return change
 		}
@@ -410,7 +411,7 @@ func pods(slots []Slot, replica bool, probe Probe) (Change, bool) {
 		if s.Disk != "" && !s.Pod.Exists && s.Issuing != "" {
 			return Wait{Why: fmt.Sprintf("the certificate of %s is not issued yet: %s", SlotWord(i, replica), s.Issuing)}, true
 		}
-		if s.Disk != "" && !s.Pod.Exists {
+		if s.Disk != "" && !s.Pod.Exists && (s.Placed || !slices.ContainsFunc(slots, Slot.returns)) {
 			return CreatePod{Slot: i, Disk: s.Disk, Replica: replica}, true
 		}
 	}
@@ -468,8 +469,14 @@ func goneFollower(k Knowledge) (Follower, bool) {
 	return lowest, lowest.Slot != ""
 }
 
+// returns is a disk that has its machine, and a pod that is not on it yet. A new disk placed before it may take the only place it has.
+func (s Slot) returns() bool {
+	return s.Disk != "" && s.Placed && !s.Leaving && (!s.Pod.Exists || s.Pod.Deleting || s.Pod.Domain == "" && s.Pod.Unplaced == "")
+}
+
+// replaceable is an old pod that holds no copy of this database as it runs, so a new one costs nothing.
 func (s Slot) replaceable() bool {
-	return s.old() && !s.Pod.Deleting && (!s.Pod.Started || s.Member == "" && s.Standing == nil)
+	return s.old() && !s.Pod.Deleting && (!s.Pod.Started || s.Member == "" && s.Standing == nil || s.Standing != nil && s.Standing.Status.NeedsReplacing)
 }
 
 func roll(k Knowledge, v View) (Change, bool) {
