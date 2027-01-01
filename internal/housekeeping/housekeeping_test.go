@@ -136,32 +136,28 @@ func TestNeverMoreDisksThanOneAboveDesired(t *testing.T) {
 	}
 }
 
-func TestStaleSecretsOnlyBeforeADisk(t *testing.T) {
+func TestTheApplicationSecretIsMadeAgainWhateverItIsBehind(t *testing.T) {
 	abc := members("a", "b", "c")
-	build := func(disks bool, app housekeeping.Secret) housekeeping.Knowledge {
+	for secret, want := range map[housekeeping.Secret]bool{housekeeping.Missing: true, housekeeping.Behind: true, housekeeping.Made: false} {
 		k := whole(3)
-		k.Shared.App = app
-		if disks {
-			seat(&k, 0, answer("a", abc, cluster.Primary))
+		k.Shared.App = secret
+		seat(&k, 0, answer("a", abc, cluster.Primary))
+		if _, made := housekeeping.Decide(k).(housekeeping.MakeApp); made != want {
+			t.Errorf("secret %v: made again %v, want %v", secret, made, want)
 		}
-		return k
 	}
-	for name, tc := range map[string]struct {
-		k    housekeeping.Knowledge
-		want housekeeping.Change
-	}{
-		"stale application, no disk":  {build(false, housekeeping.Stale), housekeeping.MakeApp{}},
-		"missing application, a disk": {build(true, housekeeping.Missing), housekeeping.MakeApp{}},
-		"behind application, a disk":  {build(true, housekeeping.Behind), housekeeping.MakeApp{}},
-		"stale application, a disk":   {build(true, housekeeping.Stale), nil},
-	} {
-		got := housekeeping.Decide(tc.k)
-		if tc.want != nil && got != tc.want {
-			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
-		}
-		if _, made := got.(housekeeping.MakeApp); made && tc.want == nil {
-			t.Errorf("%s: got %+v, want the Secret not made again", name, got)
-		}
+}
+
+func TestANewDiskWaitsForTheCopiesThatHaveTheirMachine(t *testing.T) {
+	k := whole(3)
+	for i := range 3 {
+		seat(&k, i, nil)
+		k.Slots[i].Placed = i < 2
+		k.Slots[i].Pod = housekeeping.Pod{}
+	}
+	got, ok := housekeeping.Decide(k).(housekeeping.CreatePod)
+	if !ok || got.Slot != 0 {
+		t.Fatalf("got %+v, want the pod of slot 0", got)
 	}
 }
 
@@ -599,6 +595,10 @@ func TestAPodThatNeverStartedIsReplacedWithNoYes(t *testing.T) {
 	if got, want := housekeeping.Decide(k), stop("b", 1, "new"); got != want {
 		t.Fatalf("not reported by the primary: got %+v, want %+v", got, want)
 	}
+	k.Slots[1].Standing.Status.NeedsReplacing, k.Slots[2].Pod.Ready = true, false
+	if got, want := housekeeping.Decide(k), (housekeeping.DeletePod{Slot: 1}); got != want {
+		t.Fatalf("no copy of this database, and another one is not ready: got %+v, want %+v", got, want)
+	}
 	k.Slots[1].Pod.Ready = true
 	for name, hold := range map[string]func(*housekeeping.Pod){
 		"missing":   func(p *housekeeping.Pod) { *p = housekeeping.Pod{} },
@@ -632,7 +632,7 @@ func TestTheEndpointIsPointedOnlyByTheClusterThatServes(t *testing.T) {
 		{"here, the application behind", housekeeping.EndpointHere, false, true, housekeeping.Behind, housekeeping.MakeApp{}},
 		{"here, the Secret made", housekeeping.EndpointHere, false, true, h, nil},
 		{"elsewhere, the Secret missing", e, false, false, m, nil},
-		{"elsewhere, a new founding", e, false, false, housekeeping.Stale, nil},
+		{"elsewhere, a new founding", e, false, false, housekeeping.Behind, nil},
 		{"elsewhere, serving", e, false, true, h, housekeeping.PointEndpoint{}},
 		{"elsewhere, serving after following", e, true, true, h, housekeeping.PointEndpoint{}},
 		{"elsewhere, following", e, true, false, m, nil},

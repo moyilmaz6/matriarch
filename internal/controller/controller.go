@@ -603,7 +603,7 @@ func seatClaim(s *housekeeping.Slot, claim kube.Claim) {
 		return
 	}
 	s.Disk, s.Member = claim.Meta.Name, cluster.MemberID(claim.Meta.Annotations[AnnotationMember])
-	s.Lost = claim.Status.Phase == "Lost"
+	s.Lost, s.Placed = claim.Status.Phase == "Lost", claim.Status.Phase == "Bound"
 	s.Leaving = claim.Meta.Labels[LabelLeaving] == Leaving
 	if made, err := time.Parse(time.RFC3339, claim.Meta.CreationTimestamp); err == nil {
 		s.DiskMade = cluster.Moment(made.UnixMicro())
@@ -915,7 +915,7 @@ func stranded(k housekeeping.Knowledge, v housekeeping.View, place cluster.Place
 	birth := place.Identity
 	if birth.Empty() {
 		for i, s := range k.Slots {
-			if slices.Contains(k.SilentUnknown, i) || unanswered[s.Member] {
+			if slices.Contains(k.Recovery.Late, i) && (s.Pod.Started || s.Pod.Unplaced != "") || unanswered[s.Member] {
 				lost = append(lost, housekeeping.SlotWord(i, false))
 			}
 		}
@@ -1210,7 +1210,7 @@ func judge(found bool, secret kube.Secret, mark string) housekeeping.Secret {
 	case !found:
 		return housekeeping.Missing
 	case mark != "" && secret.Meta.Annotations[AnnotationFounding] != mark:
-		return housekeeping.Stale
+		return housekeeping.Behind
 	}
 	return housekeeping.Made
 }
