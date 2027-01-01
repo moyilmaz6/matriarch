@@ -97,17 +97,6 @@ type objects struct {
 	last         rendered.Config
 }
 
-type marks struct {
-	claimed  bool
-	folder   cluster.ClusterID
-	identity cluster.Identity
-}
-
-func (m marks) one() (bool, bool) {
-	size := m.identity.Membership.Size()
-	return size == 1, size > 0
-}
-
 // line is which cluster serves, which one its end already names, and every birth the store holds by its cluster's number. Of the chain, last counts the databases up to the newest one that may take writes. Beside is what may take writes too and is no part of the chain.
 type line struct {
 	serving, named int
@@ -429,7 +418,8 @@ func number(name, clusterName string) (int, bool) {
 
 func (c *Controller) stand(u config.Config, clusters map[int]objects, records chain.Records) (line, error) {
 	w := c.handed(u)
-	at := line{serving: 1, records: records, births: numbered(w, records.Births, clusters), beside: map[int]cluster.ClusterID{}}
+	nameBirths(w, records.Births, clusters)
+	at := line{serving: 1, records: records, births: numbered(w, records.Births), beside: map[int]cluster.ClusterID{}}
 	current, err := records.Current(w.EndpointName())
 	first := records.Of[c.running(w.Name)].Birth
 	switch {
@@ -452,7 +442,7 @@ func (c *Controller) stand(u config.Config, clusters map[int]objects, records ch
 	}
 	numbers := make([]int, len(current))
 	for i, b := range current {
-		numbers[i] = at.number(w.Name, b)
+		numbers[i] = numberOf(w.Name, b)
 	}
 	for i, n := range numbers {
 		at.births[n] = current[i]
@@ -471,7 +461,7 @@ func (c *Controller) stand(u config.Config, clusters map[int]objects, records ch
 		case of.Err != nil:
 			return at, fmt.Errorf("read whether folder %s may take writes: %w", b.Cluster, of.Err)
 		case records.Opened(b.Cluster):
-			at.beside[at.number(w.Name, b)] = b.Cluster
+			at.beside[numberOf(w.Name, b)] = b.Cluster
 		}
 	}
 	return at, nil
@@ -501,14 +491,9 @@ func (at line) abandoned(clusters map[int]objects) []cluster.ClusterID {
 	return gone
 }
 
-func (at line) number(name string, birth cluster.Identity) int {
+func numberOf(name string, birth cluster.Identity) int {
 	if n, ok := number(name, birth.Name); ok {
 		return n
-	}
-	for n, b := range at.births {
-		if b.Cluster == birth.Cluster {
-			return n
-		}
 	}
 	return 1
 }
@@ -517,7 +502,7 @@ func (at line) current(name string) int {
 	if len(at.chain) == 0 {
 		return at.serving
 	}
-	return at.number(name, at.chain[len(at.chain)-1])
+	return numberOf(name, at.chain[len(at.chain)-1])
 }
 
 // before is the current database and every one that led to it.
@@ -531,19 +516,11 @@ func (at line) before() (current cluster.ClusterID, before []cluster.ClusterID) 
 	return current, before
 }
 
-// numbered finds a birth that does not say its cluster's name by the mark that name gives it.
-func numbered(u config.Config, births map[string]cluster.Identity, clusters map[int]objects) map[int]cluster.Identity {
-	all, highest := map[int]cluster.Identity{}, 1
-	for n := range clusters {
-		highest = max(highest, n)
-	}
+// numbered is every birth by its cluster's number. One that cannot be read is empty.
+func numbered(u config.Config, births map[string]cluster.Identity) map[int]cluster.Identity {
+	all := map[int]cluster.Identity{}
 	for _, b := range births {
-		if n, ok := number(u.Name, b.Name); ok && n > 1 && b.Endpoint == u.EndpointName() {
-			all[n], highest = b, max(highest, n)
-		}
-	}
-	for n := 2; n <= highest+len(births); n++ {
-		if b, ok := births[foundingMark(u, n)]; ok {
+		if n, ok := number(u.Name, b.Name); ok && n > 1 && (b.Empty() || b.Endpoint == u.EndpointName()) {
 			all[n] = b
 		}
 	}
@@ -557,7 +534,7 @@ func (c *Controller) handed(u config.Config) config.Config {
 	return c.cfg
 }
 
-func render(u config.Config, n int, o objects, m marks, from string) rendered.Config {
+func render(u config.Config, n int, o objects, birth cluster.Identity) rendered.Config {
 	r := rendered.Config{Config: u}
 	r.Name, r.Endpoint = config.ClusterName(u.Name, n), u.EndpointName()
 	r.Members = MembersService(r.Name)
@@ -572,13 +549,14 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 		r.Postgres.Image = o.image
 	case last.Postgres.Image != "":
 		r.Postgres.Image = last.Postgres.Image
-	case m.identity.Image != "":
-		r.Postgres.Image = m.identity.Image
+	case birth.Image != "":
+		r.Postgres.Image = birth.Image
 	}
-	if m.identity.TakesOver != "" && m.identity.TakesOver != m.identity.FromCluster {
+	if kind(birth) == "back" {
 		r.Change.CountImage = last.Change.CountImage
 	}
-	one, says := m.one()
+	size := birth.Membership.Size()
+	one, says := size == 1, size > 0
 	if !says {
 		one, says = o.one, o.ran
 	}
@@ -599,22 +577,15 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 	if n > 1 {
 		r.New, r.Change.Built = true, true
 		r.Archive.RestoreFrom, r.Archive.RestoreUntil = nil, config.Time{}
-		if from != "" {
-			r.Archive.RestoreFrom = []string{from}
+		if birth.FromCluster != "" {
+			r.Archive.RestoreFrom = []string{cluster.Folder(u.Archive.Store, birth.FromCluster)}
 		}
 	}
 	return r
 }
 
 func foundingMark(u config.Config, n int) string {
-	return rendered.FoundingMark(render(u, n, objects{}, marks{}, ""))
-}
-
-func source(store string, m marks) string {
-	if m.identity.FromCluster == "" {
-		return ""
-	}
-	return cluster.Folder(store, m.identity.FromCluster)
+	return rendered.FoundingMark(render(u, n, objects{}, cluster.Identity{}))
 }
 
 func mode(instances int) string {
@@ -626,46 +597,44 @@ func mode(instances int) string {
 
 func (c *Controller) run(name string) *Cluster { return c.runs[name] }
 
-func (at line) marks(n int) marks {
-	birth := at.births[n]
-	return marks{claimed: !birth.Empty(), folder: birth.Cluster, identity: birth}
-}
-
 func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[int]objects, at line) (steps, error) {
 	st := steps{runs: map[int]rendered.Config{}, parts: map[int]part{}, remove: map[int]removal{}}
 	s := at.serving
 	have, ok := clusters[s]
-	ms := at.marks(s)
+	current := at.births[s]
 	if !ok || u.Replicas() {
 		p := part{serving: true}
 		if !u.Replicas() {
-			p.major = ms.identity.Major
+			p.major = current.Major
 		}
-		st.runs[s], st.parts[s] = render(u, s, have, ms, source(u.Archive.Store, ms)), p
+		st.runs[s], st.parts[s] = render(u, s, have, current), p
 		return st, nil
 	}
 	if u.Name != c.cfg.Name || u.EndpointName() != c.cfg.EndpointName() || u.Kubernetes.Namespace != c.cfg.Kubernetes.Namespace {
 		why := fmt.Sprintf("The config names %s serving %s in %s, not %s serving %s in %s that the controller started with; every cluster of it runs as it was.", u.Name, u.EndpointName(), u.Kubernetes.Namespace, c.cfg.Name, c.cfg.EndpointName(), c.cfg.Kubernetes.Namespace)
 		for n, o := range clusters {
-			m := at.marks(n)
-			st.runs[n], st.parts[n] = render(c.cfg, n, o, m, source(c.cfg.Archive.Store, m)), part{serving: n == s, major: m.identity.Major, held: why}
+			st.runs[n], st.parts[n] = render(c.cfg, n, o, at.births[n]), part{serving: n == s, major: at.births[n].Major, held: why}
 		}
 		return st, nil
 	}
 	if at.rebuilds() {
 		last := at.chain[at.last-1]
-		ms.identity.Membership, ms.identity.Major, ms.identity.Image = last.Membership, last.Major, last.Image
-		st.runs[s], st.parts[s] = render(u, s, have, ms, source(u.Archive.Store, ms)), part{serving: true, major: last.Major}
+		current.Membership, current.Major, current.Image = last.Membership, last.Major, last.Image
+		st.runs[s], st.parts[s] = render(u, s, have, current), part{serving: true, major: last.Major}
 		return st, nil
 	}
-	rs := render(u, s, have, ms, source(u.Archive.Store, ms))
-	serving := part{serving: true, major: ms.identity.Major}
+	rs := render(u, s, have, current)
+	serving := part{serving: true, major: current.Major}
+	follows := cluster.Identity{FromCluster: current.Cluster, Follows: true}
+	moves := cluster.Identity{FromCluster: current.Cluster, TakesOver: current.Cluster}
+	back := cluster.Identity{FromCluster: current.FromCluster, TakesOver: current.Cluster}
 	var held []string
-	kind, build := "", ""
+	var wanted cluster.Identity
+	build := ""
 	ub := u
-	moves := (u.Instances == 1) != (rs.Instances == 1)
+	resizes := (u.Instances == 1) != (rs.Instances == 1)
 	um, uKnown := c.probes.major(u.Postgres.Image)
-	pm, pKnown := ms.identity.Major, ms.identity.Major > 0
+	pm, pKnown := current.Major, current.Major > 0
 	if !pKnown {
 		pm, pKnown = c.probes.major(rs.Postgres.Image)
 	}
@@ -680,51 +649,49 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 		case um == pm:
 			rs.Postgres.Image, serving.next = u.Postgres.Image, nil
 		case um < pm:
-			kind, build = "back", fmt.Sprintf("postgres.image %s is Postgres %d, older than the %d the cluster runs", u.Postgres.Image, um, pm)
-		case rs.Instances == 1 && moves:
-			kind, build = "moves", fmt.Sprintf("instances is %d and postgres.image %s is Postgres %d, and the cluster runs %d on Postgres %d; a change of the mode and the major runs as two, the upgrade on the side with 3 or 5, so a new cluster in mode %s moves from it on Postgres %d first, and the upgrade follows", u.Instances, u.Postgres.Image, um, rs.Instances, pm, mode(u.Instances), pm)
+			wanted, build = back, fmt.Sprintf("postgres.image %s is Postgres %d, older than the %d the cluster runs", u.Postgres.Image, um, pm)
+		case rs.Instances == 1 && resizes:
+			wanted, build = moves, fmt.Sprintf("instances is %d and postgres.image %s is Postgres %d, and the cluster runs %d on Postgres %d; a change of the mode and the major runs as two, the upgrade on the side with 3 or 5, so a new cluster in mode %s moves from it on Postgres %d first, and the upgrade follows", u.Instances, u.Postgres.Image, um, rs.Instances, pm, mode(u.Instances), pm)
 			ub.Postgres.Image = rs.Postgres.Image
 		case rs.Instances == 1:
-			kind, build = "moves", fmt.Sprintf("postgres.image %s is Postgres %d, and the cluster runs %d", u.Postgres.Image, um, pm)
-		case moves:
-			kind, build = "follows", fmt.Sprintf("instances is %d and postgres.image %s is Postgres %d, and the cluster runs %d on Postgres %d; a change of the mode and the major runs as two, the upgrade on the side with 3 or 5, so a new cluster in mode %s on Postgres %d follows it first, and the move to mode %s follows", u.Instances, u.Postgres.Image, um, rs.Instances, pm, mode(rs.Instances), um, mode(u.Instances))
+			wanted, build = moves, fmt.Sprintf("postgres.image %s is Postgres %d, and the cluster runs %d", u.Postgres.Image, um, pm)
+		case resizes:
+			wanted, build = follows, fmt.Sprintf("instances is %d and postgres.image %s is Postgres %d, and the cluster runs %d on Postgres %d; a change of the mode and the major runs as two, the upgrade on the side with 3 or 5, so a new cluster in mode %s on Postgres %d follows it first, and the move to mode %s follows", u.Instances, u.Postgres.Image, um, rs.Instances, pm, mode(rs.Instances), um, mode(u.Instances))
 			ub.Instances = rs.Instances
 		default:
-			kind, build = "follows", fmt.Sprintf("postgres.image %s is Postgres %d, and the cluster runs %d", u.Postgres.Image, um, pm)
+			wanted, build = follows, fmt.Sprintf("postgres.image %s is Postgres %d, and the cluster runs %d", u.Postgres.Image, um, pm)
 		}
 	}
-	if moves && kind == "" {
-		kind, build = "moves", fmt.Sprintf("instances is %d, and the cluster runs %d; a cluster never changes its mode, so a new one in mode %s moves from it", u.Instances, rs.Instances, mode(u.Instances))
+	if resizes && build == "" {
+		wanted, build = moves, fmt.Sprintf("instances is %d, and the cluster runs %d; a cluster never changes its mode, so a new one in mode %s moves from it", u.Instances, rs.Instances, mode(u.Instances))
 	}
 	primary := c.heardOf(rs.Name)
-	lowers := kind == "" && len(held) == 0 && rs.Instances != 1 && rs.Postgres.Image == u.Postgres.Image
+	lowers := build == "" && len(held) == 0 && rs.Instances != 1 && rs.Postgres.Image == u.Postgres.Image
 	if lowers && primary != nil && slices.ContainsFunc(resolved(u, um, primary.Matched), func(s status.Setting) bool { return s.Note != "" }) {
-		kind, build = "follows", "a setting every standby matches is lowered below what the primary runs"
+		wanted, build = follows, "a setting every standby matches is lowered below what the primary runs"
 	}
 	unsafe := c.unsafe(rs.Name)
 	if unsafe != "" && build != "" {
 		held = append(held, build+"; no new cluster is built: "+unsafe)
 	}
-	undecided := unsafe != "" || rs.Postgres.Image != u.Postgres.Image && (!uKnown || !pKnown) || lowers && primary == nil
-	var back cluster.ClusterID
-	if kind == "back" {
-		back = ms.identity.FromCluster
-		from, stopped := at.records.Of[back].Birth, !at.records.Of[back].End.Empty()
+	undecided := current.Empty() || unsafe != "" || rs.Postgres.Image != u.Postgres.Image && (!uKnown || !pKnown) || lowers && primary == nil
+	if kind(wanted) == "back" {
+		from, stopped := at.records.Of[current.FromCluster].Birth, !at.records.Of[current.FromCluster].End.Empty()
 		var holds cluster.Holds
 		anyAbove := slices.ContainsFunc(slices.Collect(maps.Keys(clusters)), func(n int) bool { return n > s })
 		if stopped && !anyAbove {
 			var err error
-			if holds, err = c.store.Holds(ctx, back); err != nil {
-				return st, fmt.Errorf("read what folder %s holds: %w", back, err)
+			if holds, err = c.store.Holds(ctx, current.FromCluster); err != nil {
+				return st, fmt.Errorf("read what folder %s holds: %w", current.FromCluster, err)
 			}
 		}
 		switch {
 		case !stopped || !anyAbove && !folderKept(holds):
 			held = append(held, fmt.Sprintf("postgres.image %s is Postgres %d, older than the %d the cluster runs, and the folder the cluster was founded from is no longer kept, so there is no way back: put postgres.image back to %s.", u.Postgres.Image, um, pm, rs.Postgres.Image))
-			kind, build = "", ""
+			build = ""
 		case from.Major != um:
-			held = append(held, fmt.Sprintf("postgres.image %s is Postgres %d, older than the %d the cluster runs, and the folder %s the cluster was founded from holds Postgres %d, so there is no way back to %d: put postgres.image back to %s.", u.Postgres.Image, um, pm, back, from.Major, um, rs.Postgres.Image))
-			kind, build = "", ""
+			held = append(held, fmt.Sprintf("postgres.image %s is Postgres %d, older than the %d the cluster runs, and the folder %s the cluster was founded from holds Postgres %d, so there is no way back to %d: put postgres.image back to %s.", u.Postgres.Image, um, pm, current.FromCluster, from.Major, um, rs.Postgres.Image))
+			build = ""
 		}
 	}
 
@@ -760,8 +727,10 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	finished := has && (b == at.named || c.handedOver(rs.Name, bname))
 	switch {
 	case has:
-		mb := at.marks(b)
-		was := cmp.Or(builtAs(mb, clusters[b].last), kind)
+		built := buildOf(at.births[b], clusters[b].last)
+		if kind(built) == "" {
+			built = wanted
+		}
 		why := ""
 		switch lost := c.strandedOf(bname); {
 		case finished:
@@ -772,12 +741,12 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 		case undecided:
 		case build == "":
 			why = "the config no longer asks for a new cluster"
-		case was != kind:
+		case kind(built) != kind(wanted):
 			why = "the config asks for another change than the one it was built for"
 		case clusters[b].ran && clusters[b].image != ub.Postgres.Image:
 			why = fmt.Sprintf("it was built for postgres.image %s, and the config asks for %s", clusters[b].image, ub.Postgres.Image)
-		case ms.folder != "" && replaces(mb, clusters[b].last) != "" && replaces(mb, clusters[b].last) != ms.folder:
-			why = fmt.Sprintf("it was built to follow %s, and %s is current", replaces(mb, clusters[b].last), ms.folder)
+		case built.After() != current.Cluster:
+			why = fmt.Sprintf("it was built to follow %s, and %s is current", built.After(), current.Cluster)
 		case c.broken(rs.Name, bname) != "":
 			why = "it cannot be finished: " + c.broken(rs.Name, bname)
 		case len(lost) > 0:
@@ -790,106 +759,88 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 		if why != "" {
 			held = append(held, fmt.Sprintf("%s is kept until the primary of %s is heard serving, so it is not removed after a switch it may have taken", bname, rs.Name))
 		}
-		from := builtFrom(u.Archive.Store, mb, clusters[b].last, ms.folder)
-		if from == "" {
+		if kind(built) == "" {
 			break
 		}
-		rb, pb := c.building(ub, b, clusters[b], mb, was, from, rs, cmp.Or(mb.identity.TakesOver, ms.folder), pm)
+		rb, pb := c.building(ub, b, clusters[b], built, rs, pm)
 		st.runs[b], st.parts[b] = rb, pb
-		_, serving.keeps, _ = cluster.FolderOf(from)
+		serving.keeps = built.FromCluster
 		if refusal := c.refusalOf(rb.Name); refusal != "" && !finished {
 			held = append(held, fmt.Sprintf("The cluster %s, built on postgres.image %s, is refused: %s", rb.Name, rb.Postgres.Image, refusal))
 		}
 	case build != "" && !undecided:
-		n, from, why := c.found(ub, clusters, rs, ms, at, kind, back)
+		n, why := c.found(ub, clusters, rs, at, wanted)
 		switch {
 		case why != "":
 			held = append(held, why)
 		case n > 0:
-			rb, pb := c.building(ub, n, objects{}, marks{}, kind, cluster.Folder(u.Archive.Store, from), rs, ms.folder, pm)
+			rb, pb := c.building(ub, n, objects{}, wanted, rs, pm)
 			st.runs[n], st.parts[n] = rb, pb
-			serving.keeps = from
+			serving.keeps = wanted.FromCluster
 			c.say(ctx, rs.Name, report.Event{Reason: "BuildCluster", Message: fmt.Sprintf("Building the cluster %s from %s: %s.", rb.Name, rs.Name, build)})
 		}
 	}
 
-	serving.count = at.wayBack(ms, rs.Change.CountImage)
+	serving.count = at.wayBack(current, rs.Change.CountImage)
 	serving.held = strings.Join(held, " ")
 	st.runs[s], st.parts[s] = rs, serving
 	return st, nil
 }
 
-func builtAs(m marks, last rendered.Config) string {
-	from, folders := last.Archive.RestoreFrom, last.Change
-	switch {
-	case m.identity.Follows:
-		return "follows"
-	case m.claimed && m.identity.TakesOver == m.identity.FromCluster:
-		return "moves"
-	case m.claimed:
-		return "back"
-	case folders.TakesOver != "" && slices.Contains(from, folders.TakesOver):
-		return "moves"
-	case folders.TakesOver != "":
-		return "back"
-	case folders.Follows != "":
-		return "follows"
+// buildOf is what a build was begun as: its birth, or what its config says until it has one.
+func buildOf(birth cluster.Identity, last rendered.Config) cluster.Identity {
+	if !birth.Empty() {
+		return birth
 	}
-	return ""
+	if len(last.Archive.RestoreFrom) > 0 {
+		_, birth.FromCluster, _ = cluster.FolderOf(last.Archive.RestoreFrom[0])
+	}
+	_, birth.TakesOver, _ = cluster.FolderOf(last.Change.TakesOver)
+	birth.Follows = birth.TakesOver == "" && last.Change.Follows != ""
+	return birth
 }
 
-// replaces is the database a build was begun to come after.
-func replaces(m marks, last rendered.Config) cluster.ClusterID {
-	if m.claimed {
-		return cmp.Or(m.identity.TakesOver, m.identity.FromCluster)
+// kind is how a build comes after the current database: it follows its log, moves from it, or goes back to the one before it.
+func kind(b cluster.Identity) string {
+	switch b.TakesOver {
+	case "":
+		if b.Follows {
+			return "follows"
+		}
+		return ""
+	case b.FromCluster:
+		return "moves"
 	}
-	folder := last.Change.TakesOver
-	if folder == "" && len(last.Archive.RestoreFrom) > 0 {
-		folder = last.Archive.RestoreFrom[0]
-	}
-	_, id, _ := cluster.FolderOf(folder)
-	return id
-}
-
-func builtFrom(store string, m marks, last rendered.Config, serving cluster.ClusterID) string {
-	switch from := source(store, m); {
-	case from != "":
-		return from
-	case len(last.Archive.RestoreFrom) > 0:
-		return last.Archive.RestoreFrom[0]
-	case serving != "":
-		return cluster.Folder(store, serving)
-	}
-	return ""
+	return "back"
 }
 
 func folderKept(h cluster.Holds) bool { return !h.Newest.Empty() }
 
-func (c *Controller) building(u config.Config, n int, o objects, m marks, kind, from string, serving rendered.Config, takes cluster.ClusterID, major int) (rendered.Config, part) {
-	r := render(u, n, o, m, from)
+func (c *Controller) building(u config.Config, n int, o objects, b cluster.Identity, serving rendered.Config, major int) (rendered.Config, part) {
+	r := render(u, n, o, b)
 	r.Change.FollowsMembers = serving.Members
-	p := part{major: m.identity.Major}
-	switch kind {
+	p := part{major: b.Major}
+	switch kind(b) {
 	case "follows":
 		r.Change.Follows = serving.Name
 	case "moves":
-		r.Change.TakesOver = cluster.Folder(u.Archive.Store, takes)
+		r.Change.TakesOver = cluster.Folder(u.Archive.Store, b.TakesOver)
 	case "back":
-		r.Change.TakesOver, r.Change.CountImage = cluster.Folder(u.Archive.Store, takes), serving.Postgres.Image
+		r.Change.TakesOver, r.Change.CountImage = cluster.Folder(u.Archive.Store, b.TakesOver), serving.Postgres.Image
 	}
-	own, known := m.identity.Major, m.claimed
+	own, known := b.Major, !b.Empty()
 	if !known {
 		own, known = c.probes.major(r.Postgres.Image)
 	}
-	if known && major > 0 && own != major && kind != "back" {
+	if known && major > 0 && own != major && kind(b) != "back" {
 		p.old = serving.Postgres.Image
 	}
 	return r, p
 }
 
-func (at line) wayBack(ms marks, image string) *counting {
-	newer := ms.identity.TakesOver
-	if of := at.records.Of[newer]; newer != ms.identity.FromCluster && !of.End.Empty() {
+func (at line) wayBack(current cluster.Identity, image string) *counting {
+	newer := current.TakesOver
+	if of := at.records.Of[newer]; newer != current.FromCluster && !of.End.Empty() {
 		return &counting{folder: newer, from: of.Founded.At, image: image}
 	}
 	return nil
@@ -922,14 +873,7 @@ func (c *Controller) running(name string) cluster.ClusterID {
 	return ""
 }
 
-func (c *Controller) found(u config.Config, clusters map[int]objects, serving rendered.Config, ms marks, at line, kind string, back cluster.ClusterID) (int, cluster.ClusterID, string) {
-	from := back
-	if kind != "back" {
-		from = ms.folder
-	}
-	if from == "" || ms.folder == "" {
-		return 0, "", ""
-	}
+func (c *Controller) found(u config.Config, clusters map[int]objects, serving rendered.Config, at line, wanted cluster.Identity) (int, string) {
 	n := 2
 	for have := range clusters {
 		n = max(n, have+1)
@@ -937,14 +881,14 @@ func (c *Controller) found(u config.Config, clusters map[int]objects, serving re
 	for born := range at.births {
 		n = max(n, born+1)
 	}
-	rb, _ := c.building(u, n, objects{}, marks{}, kind, cluster.Folder(u.Archive.Store, from), serving, ms.folder, 0)
+	rb, _ := c.building(u, n, objects{}, wanted, serving, 0)
 	if len(rb.Name) > cluster.MaxFollowerName {
-		return 0, "", fmt.Sprintf("The next cluster's name %s is longer than the %d characters a following's slot holds; a shorter name in the config fits.", rb.Name, cluster.MaxFollowerName)
+		return 0, fmt.Sprintf("The next cluster's name %s is longer than the %d characters a following's slot holds; a shorter name in the config fits.", rb.Name, cluster.MaxFollowerName)
 	}
 	if err := rb.Validate(); err != nil {
-		return 0, "", fmt.Sprintf("The next cluster %s cannot be founded: %v.", rb.Name, err)
+		return 0, fmt.Sprintf("The next cluster %s cannot be founded: %v.", rb.Name, err)
 	}
-	return n, from, ""
+	return n, ""
 }
 
 func (c *Controller) heardOf(name string) *cluster.StatusAnswer {

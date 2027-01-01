@@ -442,14 +442,6 @@ func refusals(k housekeeping.Knowledge, day judged) []string {
 	return says
 }
 
-func names(ids []cluster.MemberID) string {
-	parts := make([]string, len(ids))
-	for i, id := range ids {
-		parts[i] = string(id)
-	}
-	return strings.Join(parts, ", ")
-}
-
 func (r *reporting) numbers(k housekeeping.Knowledge, primary *cluster.StatusAnswer, day judged, now time.Time) report.Numbers {
 	var n report.Numbers
 	if k.Whole {

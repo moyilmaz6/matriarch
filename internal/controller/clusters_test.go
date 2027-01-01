@@ -105,7 +105,7 @@ func TestPodsOfV026GoOnWithTheConfigThisVersionRenders(t *testing.T) {
 	}
 	u := r.Config
 	u.New, u.Recover, u.Archive.RestoreFrom, u.Timing.RecoverAfter = true, config.Recover{}, nil, config.Duration{Duration: time.Minute}
-	ours, err := json.Marshal(render(u, 1, objects{last: r}, marks{}, ""))
+	ours, err := json.Marshal(render(u, 1, objects{last: r}, cluster.Identity{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,25 +118,21 @@ func TestPodsOfV026GoOnWithTheConfigThisVersionRenders(t *testing.T) {
 func TestABirthIsFoundUnderItsNumberWithOrWithoutItsName(t *testing.T) {
 	u := config.Default()
 	u.Name, u.Archive.Store = "orders", "s"
-	got := numbered(u, map[string]cluster.Identity{
+	births := map[string]cluster.Identity{
 		"first":             {Cluster: "a", Endpoint: "orders"},
+		"recovered":         {Cluster: "r", Endpoint: "orders", TakesOver: "a", Declared: []cluster.MemberID{"m"}},
 		foundingMark(u, 2):  {Cluster: "b", Endpoint: "orders", Follows: true},
 		foundingMark(u, 4):  {Cluster: "d", Endpoint: "orders", Name: "orders-4"},
 		"another database":  {Cluster: "x", Endpoint: "orders-5", Name: "orders-5"},
 		"another database2": {Cluster: "y", Endpoint: "stock", Name: "stock-3"},
-	}, nil)
+	}
+	nameBirths(u, births, nil)
+	got := numbered(u, births)
 	if len(got) != 2 || got[2].Cluster != "b" || got[4].Cluster != "d" {
 		t.Fatalf("numbered %v", got)
 	}
-	at := line{births: got}
-	for want, birth := range map[int]cluster.Identity{
-		1: {Cluster: "r", Endpoint: "orders", TakesOver: "a", Declared: []cluster.MemberID{"m"}},
-		2: {Cluster: "b"},
-		4: {Cluster: "d", Name: "orders-4"},
-	} {
-		if n := at.number("orders", birth); n != want {
-			t.Errorf("%s is number %d, want %d", birth.Cluster, n, want)
-		}
+	if n := numberOf("orders", births["recovered"]); n != 1 {
+		t.Errorf("a recovery of v0.2.6 is number %d, want 1", n)
 	}
 }
 

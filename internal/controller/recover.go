@@ -103,7 +103,7 @@ func (c *Controller) recovery(ctx context.Context, u config.Config, given foundi
 	if from < 0 {
 		return idle(""), nil
 	}
-	home := at.number(name, at.chain[from])
+	home := numberOf(name, at.chain[from])
 	if place.Rebuild.Empty() && home != n {
 		day.Away = true
 		if r := c.run(config.ClusterName(name, home)); r != nil && r.looked != nil {
