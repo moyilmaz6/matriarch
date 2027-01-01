@@ -189,13 +189,24 @@ Not sure you saved the key? While the cluster runs, this writes it to a file:
 kubectl get secret orders-key -n shop -o jsonpath='{.data.key}' | base64 -d > orders.key
 ```
 
+## Update Matriarch
+
+```
+helm show crds oci://ghcr.io/moyilmaz6/charts/matriarch | kubectl apply --server-side --force-conflicts -f -
+helm upgrade matriarch oci://ghcr.io/moyilmaz6/charts/matriarch -n matriarch
+```
+
+Don't skip the first line. Helm leaves the resource definition as it was, and an old one refuses the line that answers a question: `unknown field "spec.recover.question"`. The pods of each database are then replaced, one at a time.
+
 ## An upgrade went wrong
 
-**Matriarch:** first remove the `recover` lines from the file and apply, if it has any: an older version reads them as a new answer.
+**Matriarch:** if the file has a `recover` line with a `question`, remove that line and apply first. An older version reads it as a new answer. Leave `recover` and `restore` lines without a `question` as they are.
 
 ```
 helm rollback matriarch -n matriarch
 ```
+
+**Don't go back to v0.2.6 or older after a rebuild**, that is after someone answered a question and the database was rebuilt. The older version looks for the database from before the rebuild, so every pod it restarts stays out. If you went back already, [update again](#update-matriarch), and the pods return.
 
 **Postgres, a newer minor version:** put the old `image` back and apply.
 
