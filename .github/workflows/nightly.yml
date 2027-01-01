@@ -4,12 +4,17 @@ on:
   schedule:
     - cron: '17 8 * * *'
   workflow_dispatch:
+    inputs:
+      chaos:
+        description: 'Run only chaos, one job for each of these arguments of gate/chaos.py, separated by ;'
 
 jobs:
   check:
+    if: ${{ !inputs.chaos }}
     uses: ./.github/workflows/check.yml
 
   kubernetes:
+    if: ${{ !inputs.chaos }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -37,3 +42,37 @@ jobs:
           install: false
       - run: docker pull -q postgres:19.0 && docker pull -q postgres:18 && docker pull -q versity/versitygw:v1.10.0
       - run: python3 gate/kubernetes.py dayone ${{ matrix.scenarios }}
+
+  chaos-jobs:
+    runs-on: ubuntu-latest
+    outputs:
+      arguments: ${{ steps.list.outputs.arguments }}
+    steps:
+      - id: list
+        env:
+          ASKED: ${{ inputs.chaos }}
+        run: |
+          seeds=$(for i in 1 2 3 4; do printf ';--seed %s%s --minutes 30' "$GITHUB_RUN_NUMBER" "$i"; done)
+          echo "${ASKED:=upgrade mid-upgrade;storage-alone mid-rebuild;older-file stale-answer versions;last-copy silent$seeds}"
+          jq -nrc --arg asked "$ASKED" '"arguments=" + ($asked | split(";") | tojson)' >> "$GITHUB_OUTPUT"
+
+  chaos:
+    needs: chaos-jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        arguments: ${{ fromJSON(needs.chaos-jobs.outputs.arguments) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+      - run: for image in postgres:19.0 postgres:18 versity/versitygw:v1.10.0 ghcr.io/moyilmaz6/matriarch:0.2.6; do docker pull -q "$image"; done
+      - run: python3 -B gate/chaos.py $ARGUMENTS
+        env:
+          ARGUMENTS: ${{ matrix.arguments }}

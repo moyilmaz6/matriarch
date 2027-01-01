@@ -362,7 +362,7 @@ def create_cluster():
     k3d("cluster", "create", CLUSTER, "--image", K3S_IMAGE, "--servers", "1", "--agents", "3", "--no-lb",
         "--kubeconfig-update-default=false", "--kubeconfig-switch-context=false", "--wait", "--timeout", "120s",
         "--runtime-label", f"{common.OWNER}={common.owner()}@all",
-        *disabled, "--k3s-arg", f"--node-taint={TAINT}@server:0", "--k3s-arg", "--kubelet-arg=sync-frequency=5s@agent:*", *zones)
+        *disabled, "--k3s-arg", f"--node-taint={TAINT}@server:0", "--k3s-arg", "--kubelet-arg=sync-frequency=5s@agent:*", "--k3s-arg", "--kubelet-arg=image-gc-high-threshold=100@agent:*", *zones)
     with open(kubeconfig, "w") as f:
         f.write(k3d("kubeconfig", "get", CLUSTER).stdout)
     os.chmod(kubeconfig, 0o600)
@@ -2246,8 +2246,28 @@ def clean_up(keep):
     shutil.rmtree(work, ignore_errors=True)
 
 
+def prepare(programs):
+    global BIN
+    os.chdir(g.REPO)
+    remove_leftovers()
+    BIN = programs
+    built = {}
+    thread = threading.Thread(target=lambda: built.update(error=_try(build_and_save, work)))
+    thread.start()
+    create_cluster()
+    thread.join()
+    if built.get("error"):
+        raise built["error"]
+    import_images(os.path.join(work, "images.tar"))
+    start_s3()
+    start_cert_manager()
+    set_password(NS)
+    make_issuer(NS)
+    start_operator()
+
+
 def main():
-    global work, kubeconfig, run_b, BIN, run_rotate, run_upgrade, run_cancel
+    global work, kubeconfig, run_b, run_rotate, run_upgrade, run_cancel
     args = sys.argv[1:]
     keep = "--keep" in args
     chosen = [a for a in args if a != "--keep"] or RUN_A
@@ -2269,22 +2289,7 @@ def main():
     failed = False
     timings = []
     try:
-        os.chdir(g.REPO)
-        remove_leftovers()
-        BIN = "" if run_upgrade else g.find_bin()
-        built = {}
-        thread = threading.Thread(target=lambda: built.update(error=_try(build_and_save, work)))
-        thread.start()
-        create_cluster()
-        thread.join()
-        if built.get("error"):
-            raise built["error"]
-        import_images(os.path.join(work, "images.tar"))
-        start_s3()
-        start_cert_manager()
-        set_password(NS)
-        make_issuer(NS)
-        start_operator()
+        prepare("" if run_upgrade else g.find_bin())
         watch = Stopwatch()
         up = day_one()
         timings.append(("dayone", str(watch)))
