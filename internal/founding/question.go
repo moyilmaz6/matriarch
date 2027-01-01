@@ -1,13 +1,11 @@
 package founding
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/moyilmaz6/matriarch/internal/cluster"
@@ -65,11 +63,11 @@ type Question struct {
 	Rebuilds  bool
 	Early     bool
 	Waits     []cluster.MemberID
-	where     []string
-	repairs   []cluster.MemberID
-	lastKnown bool
-	restores  bool
-	half      cluster.Half
+	Where     []string
+	Repairs   []cluster.MemberID
+	LastKnown bool
+	Restores  bool
+	Half      cluster.Half
 }
 
 // Ask is the question a database has to put to a person. Without one, why says what it waits for before it can ask.
@@ -104,13 +102,13 @@ func Ask(d Day) (q Question, asks bool, why string) {
 	default:
 		members = d.Members.Members()
 		if !slices.ContainsFunc(members, func(id cluster.MemberID) bool { return answers(d.Disks, id) || slices.Contains(d.Serving, id) }) {
-			members, q.lastKnown = known(birth, d.Disks), true
+			members, q.LastKnown = known(birth, d.Disks), true
 		}
 		serving := filter(members, func(id cluster.MemberID) bool { return slices.Contains(d.Serving, id) })
 		blocked = len(serving) <= len(members)/2
 		q.Rebuilds = blocked
 		if !blocked && len(d.Unrepaired) > 0 {
-			blocked, q.repairs = true, d.Unrepaired
+			blocked, q.Repairs = true, d.Unrepaired
 		}
 	}
 	q.Rebuilds = q.Rebuilds || !Done(d.Place)
@@ -118,10 +116,10 @@ func Ask(d Day) (q Question, asks bool, why string) {
 		return q, false, ""
 	}
 	given := slices.Concat(d.Left.Lost, r.Left.Lost)
-	late, repairs := true, len(q.repairs) > 0
+	late, repairs := true, len(q.Repairs) > 0
 	missing := func(id cluster.MemberID, where string, isLate bool) {
 		if !slices.Contains(given, id) && !slices.Contains(q.Missing, id) {
-			q.Missing, q.where, late = append(q.Missing, id), append(q.where, where), late && isLate
+			q.Missing, q.Where, late = append(q.Missing, id), append(q.Where, where), late && isLate
 		}
 	}
 	for _, disk := range disks {
@@ -147,14 +145,14 @@ func Ask(d Day) (q Question, asks bool, why string) {
 	if !birth.Born() {
 		q.Database = r.Cluster
 	}
-	q.restores = one && !q.Rebuilds
+	q.Restores = one && !q.Rebuilds
 	q.Source, q.Reached = furthest(d, home, one)
 	if repairs {
 		q.Reached.End = 0
 	}
 	switch q.Early = !late; {
 	case q.Early:
-		return q, false, fmt.Sprintf("Waiting for an answer of %s; whether it is gone is asked once it has been silent past the replacement time.", names(q.Missing))
+		return q, false, fmt.Sprintf("Waiting for an answer of %s; whether it is gone is asked once it has been silent past the replacement time.", Names(q.Missing))
 	case q.Source.Cluster == "":
 		return q, false, "No disk that answers and no copy in the storage holds the database."
 	}
@@ -162,7 +160,7 @@ func Ask(d Day) (q Question, asks bool, why string) {
 		q.Waits = waits(d.Left, home, q.Source.Member)
 	}
 	if h := d.Left.Half; q.Source.Reached().Behind(h.History) {
-		q.half = h
+		q.Half = h
 	}
 	return q, true, ""
 }
@@ -223,99 +221,9 @@ func furthest(d Day, home []Disk, one bool) (cluster.Source, cluster.History) {
 	return best, reached
 }
 
-// Given is the answer in the file.
-type Given struct {
-	Question string
-	Lost     []string
-	By       string
-}
-
-func (g Given) Empty() bool { return g.Question == "" && len(g.Lost) == 0 }
-
-// Hear says in one sentence why an answer in the file does nothing. It says nothing about one that fits.
-func (q Question) Hear(asks bool, g Given) string {
-	var missing []string
-	for _, id := range q.Missing {
-		missing = append(missing, string(id))
-	}
-	switch {
-	case g.Empty():
-		return ""
-	case g.Question == "":
-		return "The lines under recover do nothing: they carry no question's code."
-	case !asks:
-		return fmt.Sprintf("The lines under recover do nothing: no question %s is open, and they can be removed.", g.Question)
-	case g.Question != q.Code():
-		return fmt.Sprintf("The lines under recover do nothing: they answer question %s, and the open one is %s.", g.Question, q.Code())
-	case !slices.Equal(slices.Sorted(slices.Values(g.Lost)), slices.Sorted(slices.Values(missing))):
-		return fmt.Sprintf("The lines under recover do nothing: recover.lost names %s, and the question names %s.", cmp.Or(strings.Join(g.Lost, ", "), "nobody"), strings.Join(missing, ", "))
-	}
-	return ""
-}
-
 func on(node string) string {
 	if node == "" {
 		return ""
 	}
 	return " on " + node
-}
-
-// Lines is what a person puts in the file to answer.
-func (q Question) Lines() string {
-	quoted := make([]string, len(q.Missing))
-	for i, id := range q.Missing {
-		quoted[i] = strconv.Quote(string(id))
-	}
-	return fmt.Sprintf(`recover: {question: %q, lost: [%s], by: "your name"}`, q.Code(), strings.Join(quoted, ", "))
-}
-
-func (q Question) String() string {
-	var b strings.Builder
-	if len(q.repairs) > 0 {
-		fmt.Fprintf(&b, "The database serves, but it cannot repair the disk of %s while another machine is missing.", names(q.repairs))
-	} else {
-		b.WriteString("The database cannot go on by itself.")
-	}
-	if q.lastKnown {
-		b.WriteString(" None of its machines answers, so the ones named are the last known.")
-	}
-	said := make([]string, len(q.Missing))
-	for i, id := range q.Missing {
-		said[i] = fmt.Sprintf("%s (%s)", id, q.where[i])
-	}
-	fmt.Fprintf(&b, " Missing: %s.", strings.Join(said, ", "))
-	b.WriteString(" If one of them can come back, bring it back instead: its disk may hold newer writes.")
-	b.WriteString(" If they are gone for good, first switch those machines off")
-	if !q.restores {
-		b.WriteString(": one that still runs can go on confirming writes, and those are lost")
-	}
-	b.WriteString(".")
-	fmt.Fprintf(&b, " Then put this line in the file, with your name: %s", q.Lines())
-	fmt.Fprintf(&b, " Then %s.", q.Does())
-	if q.Rebuilds || q.restores {
-		b.WriteString(" Writes after the cut are lost.")
-	}
-	if q.half.Cluster != "" {
-		fmt.Fprintf(&b, " The half-built database %s holds writes up to position %s that nothing else in reach has, and a rebuild cannot use them, because it runs another Postgres version.", q.half.Cluster, q.half.History.End)
-	}
-	return b.String()
-}
-
-// Does is what the answer does, without its full stop.
-func (q Question) Does() string {
-	cut := fmt.Sprintf("%s, cut at term %d, position %s", describe(q.Source), q.Source.Reached().Term, q.Source.Reached().End)
-	switch {
-	case q.restores:
-		return "the same database is restored from " + cut
-	case !q.Rebuilds:
-		return "the database goes on without " + names(q.Missing)
-	}
-	return "the database is rebuilt from " + cut
-}
-
-func describe(s cluster.Source) string {
-	if s.Member != "" {
-		return fmt.Sprintf("the disk of %s", s.Member)
-	}
-	return fmt.Sprintf("the storage at %s", s.Place)
 }

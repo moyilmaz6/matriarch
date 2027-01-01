@@ -14,6 +14,7 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/housekeeping"
+	"github.com/moyilmaz6/matriarch/internal/report"
 )
 
 // looked is what a cluster saw in its last round.
@@ -59,10 +60,11 @@ func counts(question string, at time.Time, does string) string {
 	return fmt.Sprintf("Question %s is answered. At %s %s. To cancel before then, remove the lines under recover.", question, at.UTC().Format(time.RFC3339), does)
 }
 
-func (c *Controller) recovery(ctx context.Context, u config.Config, given founding.Given, at line, now time.Time) (recovery, error) {
+func (c *Controller) recovery(ctx context.Context, u config.Config, at line, now time.Time) (recovery, error) {
+	given := u.Recover
 	idle := func(why string) recovery {
 		c.pause = pause{}
-		return recovery{note: strings.TrimSpace(why + " " + founding.Question{}.Hear(false, given))}
+		return recovery{note: strings.TrimSpace(why + " " + report.Hear(founding.Question{}, false, given))}
 	}
 	if given.Question != c.pause.question {
 		c.pause = pause{}
@@ -118,32 +120,32 @@ func (c *Controller) recovery(ctx context.Context, u config.Config, given foundi
 	if !asks && at.rebuilds() {
 		a := place.Rebuild.Answer
 		if given.Question == a.Question {
-			given = founding.Given{}
+			given = config.Recover{}
 		}
 		return idle(strings.TrimSpace(fmt.Sprintf("The database is rebuilt as %s answered to question %s, and that cannot be cancelled any more. %s", a.By, a.Question, why))), nil
 	}
 	if !asks {
 		return idle(why), nil
 	}
-	hear := q.Hear(true, given)
+	hear := report.Hear(q, true, given)
 	if given.Empty() || hear != "" {
-		c.pause = pause{question: given.Question, said: strings.TrimSpace(q.String() + " " + hear)}
+		c.pause = pause{question: given.Question, said: strings.TrimSpace(report.Question(q) + " " + hear)}
 		return recovery{asks: c.pause.said}, nil
 	}
 	takes, passed := c.passed(u, q.Code(), now)
 	switch {
 	case !passed:
-		c.pause.said = counts(q.Code(), takes, q.Does())
+		c.pause.said = counts(q.Code(), takes, report.Does(q))
 		return recovery{asks: c.pause.said}, nil
 	case !q.Rebuilds:
-		return recovery{asks: fmt.Sprintf("Question %s is answered: %s.", q.Code(), q.Does()), lost: q.Missing}, nil
+		return recovery{asks: fmt.Sprintf("Question %s is answered: %s.", q.Code(), report.Does(q)), lost: q.Missing}, nil
 	}
 	err = c.store.Stop(ctx, cluster.Stopped{
 		Cluster: current.Cluster, History: q.Source.Reached(), HandedTo: after(current.Cluster),
 		Answer: cluster.LossAnswer{Question: q.Code(), Lost: q.Missing, By: given.By, Name: config.ClusterName(name, home), Waits: q.Waits},
 	})
 	if err != nil && !errors.Is(err, cluster.ErrTaken) {
-		return recovery{asks: fmt.Sprintf("%s The answer cannot be kept yet: %v.", q, err)}, nil
+		return recovery{asks: fmt.Sprintf("%s The answer cannot be kept yet: %v.", report.Question(q), err)}, nil
 	}
 	c.pause = pause{}
 	return recovery{ended: true}, nil

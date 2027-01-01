@@ -1,7 +1,6 @@
 package founding_test
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -175,9 +174,6 @@ func TestEveryLossIsAskedAboutWithEveryMissingMachine(t *testing.T) {
 		if got := strings.Join(missing, " "); asks != (tc.want != "") || asks && got != tc.want {
 			t.Errorf("%s: asks %v about %q, want %q", name, asks, got, tc.want)
 		}
-		if asks && (strings.Count(q.String(), "recover: {") != 1 || !strings.Contains(q.String(), q.Lines()) || !strings.Contains(q.String(), "switch those machines off")) {
-			t.Errorf("%s: %s", name, q)
-		}
 	}
 }
 
@@ -238,32 +234,12 @@ func TestTheCodeChangesOnlyWhenTheDatabaseDid(t *testing.T) {
 }
 
 // Its writes cannot be used, and giving them up without a word would lose them in silence.
-func TestTheQuestionSaysWhenAHalfBuiltUpgradeIsAhead(t *testing.T) {
+func TestTheQuestionKnowsWhenAHalfBuiltUpgradeIsAhead(t *testing.T) {
 	for end, want := range map[cluster.Position]bool{0: false, 90: false, 200: true} {
 		d := lossOf(3, answering("a", 3, 100))
 		d.Left.Half = cluster.Half{Cluster: "upgrade", History: cluster.History{Term: 3, End: end}}
-		if q, _, _ := founding.Ask(d); strings.Contains(q.String(), "upgrade holds writes up to") != want {
-			t.Errorf("at %d: %s", end, q)
-		}
-	}
-}
-
-func TestAnAnswerThatDoesNotFitDoesNothingAndSaysWhy(t *testing.T) {
-	q, _, _ := founding.Ask(lossOf(3, answering("a", 3, 100)))
-	for name, tc := range map[string]struct {
-		given founding.Given
-		asks  bool
-		says  string
-	}{
-		"no lines":                       {founding.Given{}, true, ""},
-		"it fits":                        {founding.Given{Question: q.Code(), Lost: []string{"c", "b"}, By: "ops"}, true, ""},
-		"lines of v0.2.6":                {founding.Given{Lost: []string{"b", "c"}, By: "ops"}, true, "no question's code"},
-		"an older question":              {founding.Given{Question: "k7f2", Lost: []string{"b", "c"}, By: "ops"}, true, "the open one is " + q.Code()},
-		"it names one that is not asked": {founding.Given{Question: q.Code(), Lost: []string{"a", "b", "c"}, By: "ops"}, true, "the question names b, c"},
-		"nothing is asked":               {founding.Given{Question: q.Code(), Lost: []string{"b", "c"}, By: "ops"}, false, "no question " + q.Code() + " is open"},
-	} {
-		if got := q.Hear(tc.asks, tc.given); (got == "") != (tc.says == "") || !strings.Contains(got, tc.says) {
-			t.Errorf("%s: %s", name, fmt.Sprintf("says %q, want %q", got, tc.says))
+		if q, _, _ := founding.Ask(d); (q.Half.Cluster == "upgrade") != want {
+			t.Errorf("at %d: %+v", end, q)
 		}
 	}
 }

@@ -293,7 +293,7 @@ func filter[T any](xs []T, keep func(T) bool) []T {
 	return kept
 }
 
-func names(ids []cluster.MemberID) string {
+func Names(ids []cluster.MemberID) string {
 	s := make([]string, len(ids))
 	for i, id := range ids {
 		s[i] = string(id)

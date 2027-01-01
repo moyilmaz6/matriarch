@@ -19,7 +19,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/authority"
 	"github.com/moyilmaz6/matriarch/internal/chain"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
-	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/kube"
 	"github.com/moyilmaz6/matriarch/internal/rendered"
 	"github.com/moyilmaz6/matriarch/internal/report"
@@ -256,8 +255,7 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 		return fmt.Errorf("read the desired state: %w", err)
 	}
 	c.refuse(ctx, "", nil)
-	given := founding.Given{Question: u.Recover.Question, Lost: u.Recover.Lost, By: u.Recover.By}
-	r, err := c.recovery(readCtx, u, given, at, time.Now())
+	r, err := c.recovery(readCtx, u, at, time.Now())
 	if err != nil {
 		c.mu.Lock()
 		c.storeUnread = true
@@ -301,7 +299,7 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 		run.part.config = fingerprint
 		run.part.settles = n == s && !at.rebuilds() && settles(u, st, s)
 		if n == current {
-			run.part.lost, run.part.by = r.lost, given.By
+			run.part.lost, run.part.by = r.lost, u.Recover.By
 			run.part.current, run.part.before = at.before()
 		}
 		if n == s {

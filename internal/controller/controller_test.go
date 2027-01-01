@@ -13,7 +13,6 @@ import (
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/internal/chain"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
-	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/housekeeping"
 	"github.com/moyilmaz6/matriarch/internal/kube"
 	"github.com/moyilmaz6/matriarch/internal/rendered"
@@ -294,7 +293,7 @@ func TestOnlyADatabaseThatLostItsMajorityAsksToBeRecovered(t *testing.T) {
 		}
 		now := time.Now()
 		c, _, at := lostWith(seenBy(t, "orders", 3, "c1", now.Add(-tc.since), now, append(slots, tc.rest...)...))
-		r, err := c.recovery(t.Context(), c.cfg, founding.Given{}, at, now)
+		r, err := c.recovery(t.Context(), c.cfg, at, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -370,13 +369,18 @@ func TestAnAnswerCountsOnlyAfterItsPauseAndForTheCurrentDatabase(t *testing.T) {
 		}
 		return c, store, at
 	}
-	answerTo := func(c *Controller, at line) founding.Given {
+	answered := func(r config.Recover) config.Config {
+		u := u
+		u.Recover = r
+		return u
+	}
+	answerTo := func(c *Controller, at line) config.Recover {
 		t.Helper()
-		r, err := c.recovery(t.Context(), u, founding.Given{}, at, now)
+		r, err := c.recovery(t.Context(), u, at, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		given := founding.Given{By: "ops"}
+		given := config.Recover{By: "ops"}
 		_, rest, _ := strings.Cut(r.asks, `{question: "`)
 		given.Question, rest, _ = strings.Cut(rest, `", lost: ["`)
 		rest, _, _ = strings.Cut(rest, `"]`)
@@ -418,19 +422,19 @@ func TestAnAnswerCountsOnlyAfterItsPauseAndForTheCurrentDatabase(t *testing.T) {
 			if r.restarted {
 				c.pause = pause{}
 			}
-			lines := founding.Given{}
+			lines := config.Recover{}
 			if r.lines {
 				lines = given
 			}
 			if tc.misses {
 				whole := c.runs
 				c.runs = map[string]*Cluster{"orders": heard(false)}
-				if got, err := c.recovery(t.Context(), u, lines, at, now.Add(time.Duration(r.after)*time.Second)); err != nil || got.ended || got.asks+got.note == "" || strings.Contains(got.note, "nothing") {
+				if got, err := c.recovery(t.Context(), answered(lines), at, now.Add(time.Duration(r.after)*time.Second)); err != nil || got.ended || got.asks+got.note == "" || strings.Contains(got.note, "nothing") {
 					t.Errorf("%s, after %d s: %+v %v, want nothing to change", name, r.after, got, err)
 				}
 				c.runs = whole
 			}
-			got, err := c.recovery(t.Context(), u, lines, at, now.Add(time.Duration(r.after)*time.Second))
+			got, err := c.recovery(t.Context(), answered(lines), at, now.Add(time.Duration(r.after)*time.Second))
 			if err != nil || got.ended != r.ended || got.ended != (len(store.ends) > 0) {
 				t.Errorf("%s, after %d s: %+v %v, want an end %v", name, r.after, got, err, r.ended)
 			}
@@ -450,7 +454,7 @@ func TestAnAnswerCountsOnlyAfterItsPauseAndForTheCurrentDatabase(t *testing.T) {
 	c, store, at := start(false)
 	given := answerTo(c, at)
 	store.err = cluster.ErrUnreachable
-	if _, err := c.recovery(t.Context(), u, given, at, now.Add(time.Hour)); err == nil || len(store.ends) > 0 {
+	if _, err := c.recovery(t.Context(), answered(given), at, now.Add(time.Hour)); err == nil || len(store.ends) > 0 {
 		t.Errorf("the storage cannot be read: %v, ends %+v", err, store.ends)
 	}
 }
