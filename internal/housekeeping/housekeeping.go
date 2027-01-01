@@ -325,10 +325,12 @@ func Decide(k Knowledge) Change {
 		for i, s := range k.Slots {
 			if a := s.Standing; a != nil && !s.Pod.Deleting && a.Status.Cluster == v.Cluster && v.Membership.Removed(a.Status.Member) {
 				id := a.Status.Member
-				if !v.contained(a.Status) {
-					return SetAside{Slot: i, Why: fmt.Sprintf("the disk of %s, which was removed and holds log that this database does not", id)}
+				if v.contained(a.Status) {
+					return Take{Act: cluster.Act{ID: "erase-" + string(id), Kind: cluster.EraseDisk, Member: id}, Slot: i, Disk: s.Disk}
 				}
-				return Take{Act: cluster.Act{ID: "erase-" + string(id), Kind: cluster.EraseDisk, Member: id}, Slot: i, Disk: s.Disk}
+				if a.Status.NeedsReplacing {
+					return SetAside{Slot: i, Why: fmt.Sprintf("the disk of %s, which was removed and cannot follow this database any more", id)}
+				}
 			}
 		}
 	}
