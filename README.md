@@ -12,7 +12,7 @@ It only uses what you give it. Your S3 bucket, your encryption key, your passwor
 
 - A Kubernetes cluster with a storage class, ideally with nodes in three zones.
 - [cert-manager](https://cert-manager.io) installed.
-- An S3 bucket (AWS, or anything S3 compatible that supports conditional writes) and credentials for it.
+- An S3 bucket (AWS, or anything S3 compatible) and credentials for it.
 
 ## Set up a database
 
@@ -68,7 +68,7 @@ orders   3           healthy   true      2m
 | Change size, settings or instances | Edit the YAML and apply it again |
 | Upgrade Postgres | Set a newer `image` and apply |
 | Check on it | `kubectl get postgres -n shop` and `kubectl describe postgres orders -n shop` |
-| Choose how long you can cancel after saying machines are gone | Set `timing.recoverAfter`. It is `1m` unless you change it, and with `0s` the answer counts right away. |
+| Choose how long you can cancel after declaring instances lost | Set `timing.recoverAfter`. It is `1m` unless you change it, and `0s` starts the rebuild right away. |
 | Remove it | `kubectl delete postgres orders -n shop`. Disks and backups are kept. |
 
 The [resource definition](charts/matriarch/crds/postgres.yaml) lists every spec field.

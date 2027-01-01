@@ -43,7 +43,7 @@ It prints the time.
 | `refuses postgres.settings` | The same |
 | `exits at every start` | [A setting stopped Postgres](#a-setting-stopped-postgres) |
 | `% full` or `will be full` | [A disk is full](#a-disk-is-full) |
-| `If they are gone for good` | [Most disks are lost](#most-disks-are-lost) |
+| `Which of them are gone for good?` | [Most disks are lost](#most-disks-are-lost) |
 | `the store` | [S3 doesn't answer](#s3-doesnt-answer) |
 | `cannot be placed` | Add a machine with room, in the zone that lost one |
 
@@ -126,22 +126,20 @@ If you only corrected a typo in the same key, also delete the pods, one at a tim
 
 ## Most disks are lost
 
-The question names every machine that doesn't answer. If one of them can still come back, bring it back instead, and the database recovers by itself.
+Writes stop until you say which disks are gone. If a machine can still come back, bring it back instead, and the database recovers by itself.
 
-If they're gone for good:
-
-1. Switch those machines off. One that still runs can go on confirming writes, and those are lost.
-2. The question holds one line to add to `orders.yaml`, under `spec`. Copy it, put your name in `by`, and apply:
+If they're gone for good, the question ends with the lines to add to `orders.yaml`, under `spec`. Copy them, put your name in `by`, and apply:
 
 ```yaml
-  recover: {question: "k7f2", lost: ["...", "..."], by: "your name"}
+  recover: {lost: ["...", "..."], by: "your name"}
+  restore: {from: ["https://.../orders/..."]}
 ```
 
-The status then says when the answer counts, one minute later unless you changed `timing.recoverAfter`. To cancel before that, remove the line and apply. Once the rebuild has started it can't be cancelled.
+The status then says when the rebuild starts, one minute later unless you changed `timing.recoverAfter`.
 
-The code belongs to this one question. Afterwards the line does nothing, and you can remove it. If more machines are lost during the rebuild, there's a new question with a new code. Answer that one the same way.
+Declared by mistake? Put `recover` and `restore` back as they were, in one edit, before that time. Once the rebuild has started it can't be cancelled.
 
-Nothing is asked and no answer counts while the storage can't be read. Fix that first.
+Otherwise leave those lines in the file afterwards.
 
 ## Someone deleted the database
 
@@ -180,7 +178,7 @@ You can go back as far as `backup.keep`, a week unless you changed it. If the da
 You need `orders.yaml`, the S3 keys and `orders.key`. Without `orders.key` nobody can read the backups.
 
 1. Follow the [README](README.md) on the new cluster, but use your saved `orders.key` instead of making one.
-2. Apply `orders.yaml`. It says `needs you`, because the machines in the backups are gone.
+2. Apply `orders.yaml`. It says `needs you`, because the backups belong to disks that are gone.
 3. Do what [Most disks are lost](#most-disks-are-lost) says.
 
 Not sure you saved the key? While the cluster runs, this writes it to a file:
@@ -189,24 +187,13 @@ Not sure you saved the key? While the cluster runs, this writes it to a file:
 kubectl get secret orders-key -n shop -o jsonpath='{.data.key}' | base64 -d > orders.key
 ```
 
-## Update Matriarch
-
-```
-helm show crds oci://ghcr.io/moyilmaz6/charts/matriarch | kubectl apply --server-side --force-conflicts -f -
-helm upgrade matriarch oci://ghcr.io/moyilmaz6/charts/matriarch -n matriarch
-```
-
-Don't skip the first line. Helm leaves the resource definition as it was, and an old one refuses the line that answers a question: `unknown field "spec.recover.question"`. The pods of each database are then replaced, one at a time.
-
 ## An upgrade went wrong
 
-**Matriarch:** if the file has a `recover` line with a `question`, remove that line and apply first. An older version reads it as a new answer. Leave `recover` and `restore` lines without a `question` as they are.
+**Matriarch:**
 
 ```
 helm rollback matriarch -n matriarch
 ```
-
-**Don't go back to v0.2.6 or older after a rebuild**, that is after someone answered a question and the database was rebuilt. The older version looks for the database from before the rebuild, so every pod it restarts stays out. If you went back already, [update again](#update-matriarch), and the pods return.
 
 **Postgres, a newer minor version:** put the old `image` back and apply.
 
