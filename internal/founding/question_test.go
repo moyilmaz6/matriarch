@@ -57,6 +57,7 @@ func TestARebuildTakesTheFurthestHistoryInReach(t *testing.T) {
 	}{
 		"endfirst: no end, no rebuild":                      {noEnd, ""},
 		"wait: an undeclared machine does not answer":       {rebuilding("a", oldLog(7, 100), waiting, empty("d"), empty("e")), ""},
+		"wait: a machine lost its disk after the answer":    {rebuilding("a", oldLog(7, 100), waiting, empty("b"), empty("d"), empty("e")), ""},
 		"chooseafter: a machine did not read the end yet":   {rebuilding("a", oldLog(7, 100), waiting, runs, empty("d"), empty("e")), ""},
 		"every machine read it, this one is furthest":       {rebuilding("a", oldLog(7, 300), waiting, answered("b", 7, 200), empty("d"), empty("e")), "a"},
 		"every machine read it, another is furthest":        {rebuilding("a", oldLog(7, 100), waiting, answered("b", 7, 200), empty("d"), empty("e")), ""},
@@ -135,6 +136,8 @@ func TestEveryLossIsAskedAboutWithEveryMissingMachine(t *testing.T) {
 	unborn := lossOf(3, silent("a", true), answering("b", 3, 100))
 	unborn.Place = cluster.PlaceState{Reachable: true, Rebuild: lost("c")}
 	unborn.Place.Rebuild.Answer.Waits = []cluster.MemberID{"a", "b"}
+	emptied := unborn
+	emptied.Disks = []founding.Disk{{Member: "a", Status: &cluster.Status{Member: "a"}}, {Member: "b", Status: new(answered("b", 3, 100))}}
 	unrepaired := lossOf(3, answering("a", 3, 100), answering("b", 3, 100))
 	unrepaired.Unrepaired = []cluster.MemberID{"b"}
 	retired := unrepaired
@@ -158,6 +161,7 @@ func TestEveryLossIsAskedAboutWithEveryMissingMachine(t *testing.T) {
 		"5 copies, two are left":                                        {lossOf(5, answering("a", 3, 100), answering("b", 3, 100), silent("c", true)), "c d e"},
 		"listhalf: handed over, and the next lost two before it opened": {handed, "a b l"},
 		"reach: a rebuild that lost a machine it waits for":             {unborn, "a"},
+		"reach: a machine that a rebuild waits for lost its disk":       {emptied, "a"},
 		"it serves and cannot repair a disk":                            {unrepaired, "c"},
 		"it serves and the missing one is given up already":             {retired, ""},
 		"no copy and no disk is left":                                   {noStorage, ""},

@@ -82,10 +82,14 @@ func Ask(d Day) (q Question, asks bool, why string) {
 	one := d.Left.Last.Membership.Size() == 1
 	var members []cluster.MemberID
 	blocked := false
+	there := func(id cluster.MemberID) bool { return answers(disks, id) }
 	switch {
 	case !r.Empty() && !birth.Born():
 		members = r.Answer.Waits
-		blocked = slices.ContainsFunc(members, func(id cluster.MemberID) bool { return !answers(disks, id) })
+		there = func(id cluster.MemberID) bool {
+			return slices.ContainsFunc(disks, func(d Disk) bool { return d.Status != nil && d.Status.Member == id && holds(r.Left, *d.Status) })
+		}
+		blocked = slices.ContainsFunc(members, func(id cluster.MemberID) bool { return !there(id) })
 	case !Done(d.Place) && len(d.Left.Before) < 2:
 		return q, false, ""
 	case !Done(d.Place):
@@ -132,7 +136,7 @@ func Ask(d Day) (q Question, asks bool, why string) {
 		}
 	}
 	for _, id := range members {
-		if !answers(disks, id) && !slices.Contains(d.Serving, id) {
+		if !there(id) && !slices.Contains(d.Serving, id) {
 			missing(id, "its disk is gone", true)
 		}
 	}

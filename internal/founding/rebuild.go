@@ -25,8 +25,8 @@ func rebuild(k Knowledge) Decision {
 		return wait(fmt.Sprintf("%s rebuilds the database; waiting for its first copy", marker.Founder))
 	}
 	for _, id := range r.Answer.Waits {
-		if _, heard := heardMember(k, id); !heard && id != k.Self {
-			return wait(fmt.Sprintf("the rebuild waits for %s, which answered when its question was asked and does not now", id))
+		if !slices.ContainsFunc(disks(k), func(d cluster.Status) bool { return d.Member == id && holds(r.Left, d) }) {
+			return wait(fmt.Sprintf("the rebuild waits for %s, whose disk held the database when its question was asked and does not answer with it now", id))
 		}
 	}
 	for _, p := range heard(k) {
@@ -51,13 +51,21 @@ func sources(k Knowledge) []cluster.Source {
 	if k.Members == 1 {
 		return all
 	}
-	disks := append([]cluster.Status{{Member: k.Self, Cluster: k.Log.Cluster, History: k.Log.History(), Lineage: k.Log.Lineage}}, heard(k)...)
-	for _, d := range disks {
+	for _, d := range disks(k) {
 		if s, ok := DiskSource(left, d); ok && !slices.Contains(left.Lost, d.Member) {
 			all = append(all, s)
 		}
 	}
 	return all
+}
+
+func disks(k Knowledge) []cluster.Status {
+	return append([]cluster.Status{{Member: k.Self, Cluster: k.Log.Cluster, History: k.Log.History(), Lineage: k.Log.Lineage}}, heard(k)...)
+}
+
+func holds(left cluster.Left, d cluster.Status) bool {
+	_, ok := DiskSource(left, d)
+	return ok
 }
 
 // DiskSource is a machine's disk as something to rebuild from.
