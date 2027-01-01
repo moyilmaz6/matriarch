@@ -391,6 +391,8 @@ func TestARebuildFreesOnlySlotsItDoesNotRead(t *testing.T) {
 		case housekeeping.SetAside:
 			k.Slots[c.Slot] = housekeeping.Slot{}
 			aside = append(aside, c.Slot)
+		case housekeeping.SetLeaving:
+			k.Slots[c.Slot].Leaving = true
 		case housekeeping.CreateDisk:
 			k.Slots[c.Slot].Disk = disk(c.Slot)
 		case housekeeping.CreatePod:
