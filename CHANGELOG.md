@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.0 (2027-01-01)
+
+### Features
+
+- a declared rebuild waits for a countdown and can be cancelled (#63) (a50f817)
+
 ## v0.2.6 (2026-12-31)
 
 ### Fixes
