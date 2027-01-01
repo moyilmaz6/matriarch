@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
@@ -92,6 +94,24 @@ func TestAnOldDatabaseIsRemovedOnlyOnceItEndedAndTheNewestServes(t *testing.T) {
 		if _, removed := st.remove[1]; removed != tc.removes || (st.parts[2].held != "") != tc.tells {
 			t.Errorf("%s: removed %v, says %q; want it removed: %v", name, removed, st.parts[2].held, tc.removes)
 		}
+	}
+}
+
+// During an update the pods of v0.2.6 read what this version renders. They refuse a field they do not know, and the lines of an old recovery tell them which database they are.
+func TestPodsOfV026GoOnWithTheConfigThisVersionRenders(t *testing.T) {
+	const v026 = `{"name":"db","endpoint":"db","new":false,"instances":3,"recover":{"lost":["b","c"],"by":"ops"},"postgres":{"image":"postgres:19.0","storage":"10Gi","storageClass":"","cpu":"1","memory":"2Gi","settings":null,"extensions":null},"archive":{"store":"http://s3.test/bucket","restoreFrom":["http://s3.test/bucket/0123456789abcdef0123456789abcdef"],"restoreUntil":"0001-01-01T00:00:00Z","copyEvery":"24h0m0s","keep":"168h0m0s","hold":"3Gi","credentials":"","key":"k","authority":""},"reads":{"maxLag":"10s"},"replica":{"instances":0,"endpoint":"","writeName":""},"timing":{"primaryLost":"4s","replaceAfter":"30m0s","rebuildEvery":"168h0m0s"},"app":{"passwordSecret":"p"},"certificates":{"issuer":{"name":"i","kind":"Issuer"}},"kubernetes":{"namespace":"","image":"","spreadOver":"topology.kubernetes.io/zone","serviceAccountName":""},"members":"db-members","change":{"built":false,"follows":"","followsMembers":"","takesOver":"","countImage":"","stop":false}}`
+	r, err := rendered.Parse([]byte(v026))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := r.Config
+	u.New, u.Recover, u.Archive.RestoreFrom, u.Timing.RecoverAfter = true, config.Recover{}, nil, config.Duration{Duration: time.Minute}
+	ours, err := json.Marshal(render(u, 1, objects{last: r}, marks{}, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(ours) != v026 {
+		t.Fatalf("this version renders\n%s\nand v0.2.6 rendered\n%s", ours, v026)
 	}
 }
 

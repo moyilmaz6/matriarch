@@ -420,7 +420,7 @@ func (c *Cluster) observe(ctx context.Context, desired rendered.Config) (houseke
 		return k, day, errors.New("the config and the one the controller started with differ in whether they make a replica install")
 	}
 	k.Members, k.Replicas = desired.Instances, desired.Replica.Instances
-	k.Follows = desired.Change.Follows != ""
+	k.Follows = desired.Change.FollowsMembers != ""
 	k.Declared, k.Recovery.Before = c.part.lost, c.part.before
 	c.seen = seen{cfg: desired, cutOff: map[string]bool{}, strays: map[string]kube.Claim{}}
 	member, replica := Selector(c.cfg.Name, ComponentMember), Selector(c.cfg.Name, ComponentReplica)

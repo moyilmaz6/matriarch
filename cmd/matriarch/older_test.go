@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -189,5 +191,21 @@ func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 				t.Fatalf("an empty disk of %s does %+v with database %q, want it filled from %q", pods.Name, d.Steps, state.Identity.Cluster, id(tc.want))
 			}
 		})
+	}
+}
+
+// Taken for a restore, or for no founding at all, they keep the database from being rebuilt when its machines are lost.
+func TestTheLinesOfAnOldRecoveryAreNothingToThisVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	old := `{"name":"orders","new":false,"recover":{"lost":["y","z"],"by":"ops"},"archive":{"store":"http://s3.test/bucket","restoreFrom":["http://s3.test/bucket/` + strings.Repeat("a", 32) + `"],"key":"k"},"app":{"passwordSecret":"p"},"certificates":{"issuer":{"name":"i"}},"members":"orders-members","change":{"stop":false}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := intent(cfg); got.Kind != founding.DayOne || got.Name != "orders" {
+		t.Fatalf("the agent sets out to %+v", got)
 	}
 }

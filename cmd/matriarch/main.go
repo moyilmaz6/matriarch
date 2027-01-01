@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -557,10 +558,11 @@ func members(cfg rendered.Config, tlsConfig *tls.Config, log *slog.Logger) (*pee
 }
 
 func serving(change rendered.Change, tlsConfig *tls.Config, log *slog.Logger) (agent.Peers, error) {
-	if change.Follows == "" {
+	name := cmp.Or(change.Follows, strings.TrimSuffix(change.FollowsMembers, controller.MembersService("")))
+	if name == "" {
 		return nil, nil
 	}
-	return peers.New(peers.Config{Name: change.Follows, Members: change.FollowsMembers, TLS: tlsConfig}, log.With("follows", change.Follows))
+	return peers.New(peers.Config{Name: name, Members: change.FollowsMembers, TLS: tlsConfig}, log.With("follows", name))
 }
 
 type desiredFile struct{ path string }
@@ -883,7 +885,12 @@ func load(path string) (rendered.Config, error) {
 	if err != nil {
 		return rendered.Config{}, err
 	}
-	return rendered.Parse(data)
+	cfg, err := rendered.Parse(data)
+	if !cfg.Recover.Empty() {
+		// The lines of an old recovery are for the pods of v0.2.6 alone.
+		cfg.New, cfg.Recover, cfg.Archive.RestoreFrom, cfg.Archive.RestoreUntil = true, config.Recover{}, nil, config.Time{}
+	}
+	return cfg, err
 }
 
 func together(ctx context.Context, runs ...func(context.Context) error) error {

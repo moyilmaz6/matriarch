@@ -608,6 +608,11 @@ func render(u config.Config, n int, o objects, m marks, from string) rendered.Co
 			}
 		}
 	}
+	if n == 1 && !last.Recover.Empty() {
+		// The pods of v0.2.6 find their database by the lines of its recovery.
+		r.New, r.Recover = last.New, last.Recover
+		r.Archive.RestoreFrom, r.Archive.RestoreUntil = last.Archive.RestoreFrom, last.Archive.RestoreUntil
+	}
 	if n > 1 {
 		r.New, r.Change.Built = true, true
 		r.Archive.RestoreFrom, r.Archive.RestoreUntil = nil, config.Time{}
@@ -911,9 +916,11 @@ func folderKept(h cluster.Holds) bool { return !h.Newest.Empty() }
 
 func (c *Controller) building(u config.Config, n int, o objects, m marks, kind, from string, serving rendered.Config, takes cluster.ClusterID, major int) (rendered.Config, part) {
 	r := render(u, n, o, m, from)
-	r.Change.Follows, r.Change.FollowsMembers = serving.Name, serving.Members
+	r.Change.FollowsMembers = serving.Members
 	p := part{major: m.identity.Major}
 	switch kind {
+	case "follows":
+		r.Change.Follows = serving.Name
 	case "moves":
 		r.Change.TakesOver = cluster.Folder(u.Archive.Store, takes)
 	case "back":

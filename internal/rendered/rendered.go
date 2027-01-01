@@ -24,6 +24,8 @@ type Change struct {
 	FollowsMembers string `json:"followsMembers"`
 	TakesOver      string `json:"takesOver"`
 	CountImage     string `json:"countImage"`
+	// Stop is what v0.2.6 writes. Nothing reads it any more.
+	Stop bool `json:"stop"`
 }
 
 func Parse(data []byte) (Config, error) {
