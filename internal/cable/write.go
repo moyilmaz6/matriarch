@@ -223,9 +223,7 @@ func (c *Cable) copyEnded(w *writer) bool {
 	case errors.As(err, &bad):
 		w.badPage = w.copying.term
 	default:
-		if w.run.term == w.copying.term {
-			w.run.failed = time.Now()
-		}
+		w.run.failed = time.Now()
 		if said := err.Error(); said != w.unfinished {
 			c.log.Warn("the copy did not finish", "err", failed(err))
 			w.unfinished = said
