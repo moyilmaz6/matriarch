@@ -479,8 +479,10 @@ def store_claims(suffix=""):
 
 
 def folder(suffix=""):
-    claimed = {c.get("Cluster", "") for c in store_claims(suffix)}
-    live = [c for c in claimed if c and store_doc(suffix, f"{c}/identity.json") and store_doc(suffix, f"{c}/stopped.json") is None]
+    births = {c["Cluster"]: c for c in store_claims(suffix)}
+    ends = {c: store_doc(suffix, f"{c}/stopped.json") for c in births}
+    named = {end.get("HandedTo") for end in ends.values() if end}
+    live = [c for c, b in births.items() if not ends[c] and (c in named or not b.get("TakesOver") and not b.get("Follows"))]
     return live[0] if len(live) == 1 else ""
 
 
