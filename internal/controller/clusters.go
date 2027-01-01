@@ -838,7 +838,7 @@ func (c *Controller) building(u config.Config, n int, o objects, b cluster.Ident
 
 func (at line) wayBack(current cluster.Identity, image string) *counting {
 	newer := current.TakesOver
-	if of := at.records.Of[newer]; newer != current.FromCluster && !of.End.Empty() {
+	if of := at.records.Of[newer]; kind(current) == "back" && !current.Rebuilds() && !of.End.Empty() {
 		return &counting{folder: newer, from: of.Founded.At, image: image}
 	}
 	return nil
