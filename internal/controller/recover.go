@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/moyilmaz6/matriarch/config"
+	"github.com/moyilmaz6/matriarch/internal/chain"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/housekeeping"
@@ -80,7 +81,8 @@ func (c *Controller) recovery(ctx context.Context, u config.Config, given foundi
 	case run.looked.whole && run.looked.view.Cluster == current.Cluster && len(run.looked.view.Primary.Status.CannotRewind) == 0:
 		return idle(""), nil
 	}
-	place, left, stored, err := c.store.Reach(ctx, at.chain)
+	place, left := at.records.State(at.chain), at.records.Left(at.chain)
+	stored, err := c.store.Stored(ctx, left)
 	if err != nil {
 		return recovery{}, err
 	}
@@ -165,10 +167,10 @@ func restores(u config.Config, name string, last rendered.Config, at line) (conf
 	inert := func(from []string, until config.Time) bool {
 		return until.IsZero() && slices.ContainsFunc(from, func(folder string) bool {
 			_, id, _ := cluster.FolderOf(folder)
-			return slices.ContainsFunc(at.chain, func(b cluster.Identity) bool { return b.Cluster == id })
+			return chain.Includes(at.chain, id)
 		})
 	}
-	_, claimed := at.marks[foundingMark(u, 1)]
+	_, claimed := at.records.Births[foundingMark(u, 1)]
 	switch {
 	case !claimed && inert(u.Archive.RestoreFrom, u.Archive.RestoreUntil):
 		return plain, nil

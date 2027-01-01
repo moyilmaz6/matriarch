@@ -20,6 +20,7 @@ import (
 
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/endpoint"
+	"github.com/moyilmaz6/matriarch/internal/chain"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/housekeeping"
@@ -79,14 +80,9 @@ type Place interface {
 	KeepLoss(ctx context.Context, body []byte) (wrote bool, err error)
 	Reseal(ctx context.Context) error
 	Folders(ctx context.Context) (live, stopped map[cluster.ClusterID]cluster.Moment, err error)
-	Folder(ctx context.Context) (cluster.ClusterID, error)
 	Holds(ctx context.Context, id cluster.ClusterID) (cluster.Holds, error)
-	Identity(ctx context.Context, id cluster.ClusterID) (cluster.Identity, error)
-	Founded(ctx context.Context, id cluster.ClusterID) (cluster.Founded, error)
-	Opened(ctx context.Context, id cluster.ClusterID) (bool, error)
-	Births(ctx context.Context) (map[string]cluster.Identity, error)
-	Chain(ctx context.Context, name string) ([]cluster.Identity, error)
-	Reach(ctx context.Context, line []cluster.Identity) (cluster.PlaceState, cluster.Left, []cluster.Source, error)
+	Read(ctx context.Context) (chain.Records, error)
+	Stored(ctx context.Context, left cluster.Left) ([]cluster.Source, error)
 	Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error)
 	Stop(ctx context.Context, end cluster.Stopped) error
 	Choose(ctx context.Context, a *cluster.Ambiguous, which cluster.ClusterID, answer cluster.LossAnswer) error
@@ -1096,8 +1092,8 @@ func (c *Cluster) deleteFromStore(ctx context.Context, own cluster.ClusterID, pa
 	if err == nil {
 		err = foldersErr
 	}
-	for id, since := range part.abandoned {
-		if _, is := live[id]; is {
+	for _, id := range part.abandoned {
+		if since, is := live[id]; is {
 			delete(live, id)
 			stopped[id] = since
 		}

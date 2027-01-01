@@ -45,7 +45,7 @@ var allowed = map[string][]string{
 	"internal/single":       {"internal/agent", "internal/cluster", "internal/founding", "internal/safety"},
 	"internal/standin":      {"internal/cluster"},
 	"internal/controller": {
-		"internal/cluster", "config", "internal/founding", "internal/report",
+		"internal/chain", "internal/cluster", "config", "internal/founding", "internal/report",
 		"internal/housekeeping", "internal/kube", "internal/authority", "internal/settings",
 		"internal/rendered", "endpoint", "status", "api/v1alpha1",
 	},

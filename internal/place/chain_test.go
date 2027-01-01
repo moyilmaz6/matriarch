@@ -335,9 +335,9 @@ func TestABirthThatCannotBeReadStopsOnlyWhatDependsOnIt(t *testing.T) {
 	if ids := idsOf(got); err != nil || !slices.Equal(ids, []cluster.ClusterID{"a"}) {
 		t.Fatalf("the chain is %v, %v, want a", ids, err)
 	}
-	births, err := l.under("").Births(t.Context())
-	if birth, has := births["damaged"]; err != nil || !has || !birth.Empty() {
-		t.Fatalf("births %v, %v, want an empty one where the damaged one is", births, err)
+	r, err := l.under("").Read(t.Context())
+	if birth, has := r.Births["damaged"]; err != nil || !has || !birth.Empty() {
+		t.Fatalf("births %v, %v, want an empty one where the damaged one is", r.Births, err)
 	}
 }
 
@@ -381,6 +381,7 @@ func TestADatabaseMayTakeWritesOnlyOnceTheStoreSaysSo(t *testing.T) {
 			server := s3test.NewServer()
 			defer server.Close()
 			l := ledger{t: t, store: server.URL + "/bucket"}
+			l.claim(cluster.Identity{Cluster: "a"})
 			tc.write(l)
 			got, err := l.under("").Opened(t.Context(), "b")
 			l.must(err)

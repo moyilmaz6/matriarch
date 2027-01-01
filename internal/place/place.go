@@ -3,6 +3,7 @@ package place
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -115,116 +116,98 @@ func failed(err error) error {
 
 func claimKey(mark string) string { return foundingsDir + mark + ".json" }
 
-// own is the cluster's own database; line holds every one before it and ends in it, where finding it took the ends.
-type own struct {
-	id, claimed cluster.ClusterID
-	line        []cluster.Identity
-}
-
-func (p *Place) own(ctx context.Context) (*seal.Store, own, error) {
-	places := p.cfg.Places()
-	c, err := p.client(places.Store)
+// Read is everything the records of the store say, each read once.
+func (p *Place) Read(ctx context.Context) (chain.Records, error) {
+	c, err := p.client(p.cfg.Places().Store)
 	if err != nil {
-		return nil, own{}, err
+		return chain.Records{}, err
 	}
-	var running cluster.ClusterID
-	if p.cfg.Running != nil {
-		running = p.cfg.Running()
+	r := chain.Records{Of: map[cluster.ClusterID]chain.Record{}}
+	if r.Births, r.Shut, err = p.claims(ctx, c); err != nil {
+		return r, err
 	}
-	claim, err := readJSON[cluster.Identity](ctx, c, claimKey(places.Mark))
-	switch {
-	case running != "" && (errors.Is(err, seal.ErrNotOurKey) || errors.Is(err, seal.ErrTampered)):
-		return c, own{id: running}, nil
-	case err != nil:
-		return c, own{}, err
+	if r.Names, err = p.names(ctx, c); err != nil {
+		return r, err
 	}
-	o := own{id: claim.Cluster, claimed: claim.Cluster}
-	if running != "" && claim.FromCluster != running {
-		o.id = running
-	}
-	if o.id != "" {
-		end, err := readJSON[cluster.Stopped](ctx, c.In(string(o.id)), stoppedKey)
-		if err != nil || end.Empty() {
-			return c, o, err
+	var mu sync.Mutex
+	var reads sync.WaitGroup
+	var read func(id cluster.ClusterID)
+	read = func(id cluster.ClusterID) {
+		mu.Lock()
+		defer mu.Unlock()
+		if _, has := r.Of[id]; has || id == "" {
+			return
 		}
+		r.Of[id] = chain.Record{}
+		reads.Go(func() {
+			of := record(ctx, c, id)
+			mu.Lock()
+			r.Of[id] = of
+			mu.Unlock()
+			read(of.End.HandedTo)
+		})
 	}
-	if places.Endpoint == "" {
-		return c, o, nil
+	read(p.running())
+	for _, b := range r.Births {
+		read(b.Cluster)
 	}
-	lines, shut, err := p.lines(ctx, c, places.Endpoint)
-	if err != nil {
-		return c, own{}, err
-	}
-	var found, over [][]cluster.Identity
-	for _, l := range lines {
-		if l.err != nil && !errors.Is(l.err, cluster.ErrNoCurrent) {
-			return c, own{}, l.err
-		}
-		switch at := places.last(l.walked, o.claimed); {
-		case at == 0:
-		case errors.Is(l.err, chain.ErrOver):
-			over = append(over, l.walked[:at])
-		default:
-			found = append(found, l.walked[:at])
-		}
-	}
-	if i := slices.IndexFunc(slices.Concat(found, over), func(line []cluster.Identity) bool { return holds(line, o.id) }); i >= 0 {
-		o.line = slices.Concat(found, over)[i]
-	} else if o.id == "" && len(found) > 0 {
-		if o.line, err = p.pick(ctx, c, places.Endpoint, found); err != nil {
-			return c, own{}, err
-		}
-	}
-	if len(o.line) > 0 {
-		o.id = o.line[len(o.line)-1].Cluster
-	}
-	if o.id == "" {
-		return c, o, shut
-	}
-	return c, o, nil
+	reads.Wait()
+	return r, nil
 }
 
-func holds(line []cluster.Identity, id cluster.ClusterID) bool {
-	return slices.ContainsFunc(line, func(b cluster.Identity) bool { return b.Cluster == id })
+func record(ctx context.Context, c *seal.Store, id cluster.ClusterID) chain.Record {
+	folder := c.In(string(id))
+	var of chain.Record
+	var opened cluster.Opened
+	var next cluster.Stopped
+	var errs [5]error
+	of.Birth, errs[0] = readJSON[cluster.Identity](ctx, folder, identityKey)
+	of.Founded, errs[1] = readJSON[cluster.Founded](ctx, folder, foundedKey)
+	opened, errs[2] = readJSON[cluster.Opened](ctx, folder, openedKey)
+	of.End, errs[3] = readJSON[cluster.Stopped](ctx, folder, stoppedKey)
+	next, errs[4] = readJSON[cluster.Stopped](ctx, folder, nextKey)
+	if errors.Is(errs[3], seal.ErrNotOurKey) || errors.Is(errs[3], seal.ErrTampered) {
+		of.End.Cluster = id
+	}
+	of.Opened, of.Next, of.Err = opened.Cluster != "", next.HandedTo, failed(errors.Join(errs[:]...))
+	return of
 }
 
-// pick is the one line of a name, or the one a person said it is.
-func (p *Place) pick(ctx context.Context, c *seal.Store, name string, lines [][]cluster.Identity) ([]cluster.Identity, error) {
-	if len(lines) == 1 {
-		return lines[0], nil
+func (p *Place) running() cluster.ClusterID {
+	if p.cfg.Running == nil {
+		return ""
 	}
-	a := &cluster.Ambiguous{Name: name}
-	for _, line := range lines {
-		a.Could = append(a.Could, line[len(line)-1].Cluster)
-	}
-	slices.Sort(a.Could)
-	id, err := p.chosen(ctx, c, a)
-	if err != nil {
-		return nil, err
-	}
-	for _, line := range lines {
-		if holds(line, id) {
-			return line, nil
-		}
-	}
-	return nil, a
+	return p.cfg.Running()
 }
 
-// last counts the databases of a walk up to the last one that runs under the cluster's own name.
-func (p Places) last(walked []cluster.Identity, claimed cluster.ClusterID) int {
-	last := 0
-	for i, b := range walked {
-		first, unnamed := i == 0 && !p.Built, b.Name == "" && b.Rebuilds() && last == i && i > 0
-		if first || unnamed || b.Name == p.Name || b.Cluster == claimed {
-			last = i + 1
-		}
+// own is the line that ends in the cluster's own database, and the database its claim names.
+func (p *Place) own(r chain.Records) (line []cluster.Identity, claimed cluster.ClusterID, err error) {
+	places, running := p.cfg.Places(), p.running()
+	claim, made := r.Births[places.Mark]
+	if made && claim.Empty() && running == "" {
+		return nil, "", r.Shut
 	}
-	return last
+	if claim.FromCluster == running {
+		running = ""
+	}
+	line, err = r.Own(chain.Named{Endpoint: places.Endpoint, Name: places.Name, Built: places.Built, Claimed: claim.Cluster, Has: running})
+	return line, claim.Cluster, err
+}
+
+func last(line []cluster.Identity) cluster.ClusterID {
+	if len(line) == 0 {
+		return ""
+	}
+	return line[len(line)-1].Cluster
 }
 
 func (p *Place) Folder(ctx context.Context) (cluster.ClusterID, error) {
-	_, o, err := p.own(ctx)
-	return o.id, failed(err)
+	r, err := p.Read(ctx)
+	if err != nil {
+		return "", err
+	}
+	line, _, err := p.own(r)
+	return last(line), failed(err)
 }
 
 func (p *Place) Identity(ctx context.Context, id cluster.ClusterID) (cluster.Identity, error) {
@@ -273,8 +256,14 @@ func (p *Place) proveWrittenOnce(ctx context.Context) error {
 
 func (p *Place) State(ctx context.Context) (cluster.PlaceState, error) {
 	unsafe := p.proveWrittenOnce(ctx)
-	c, o, err := p.own(ctx)
-	if err != nil || o.id == "" {
+	r, err := p.Read(ctx)
+	var line []cluster.Identity
+	var claimed cluster.ClusterID
+	if err == nil {
+		line, claimed, err = p.own(r)
+	}
+	id := last(line)
+	if err != nil || id == "" {
 		switch {
 		case errors.Is(unsafe, errRewrites):
 			return cluster.PlaceState{Refused: unsafe.Error()}, nil
@@ -282,22 +271,20 @@ func (p *Place) State(ctx context.Context) (cluster.PlaceState, error) {
 			return cluster.PlaceState{}, unsafe
 		}
 	}
-	switch {
+	switch err = cmp.Or(err, r.Of[id].Err); {
 	case errors.Is(err, seal.ErrNotOurKey):
-		return refused(err), nil
+		return cluster.PlaceState{Refused: fmt.Sprintf("the store was not founded with this key: %v", err)}, nil
 	case err != nil:
 		return cluster.PlaceState{}, failed(err)
-	case o.id == "":
+	case id == "":
 		return cluster.PlaceState{Reachable: true}, nil
 	}
-	state, err := p.read(ctx, c, o.id)
-	if err == nil && state.Refused == "" {
-		state.Claimed = o.claimed
-		state.Rebuild, err = p.rebuild(ctx, c, o, state.Identity, state.Founded)
+	state := r.State(line)
+	state.Claimed = claimed
+	if state.Holds, err = p.Holds(ctx, id); err != nil {
+		return cluster.PlaceState{}, err
 	}
 	switch {
-	case err != nil:
-		return cluster.PlaceState{}, err
 	case !errors.Is(unsafe, errRewrites):
 	case state.Founded.Empty():
 		return cluster.PlaceState{Refused: unsafe.Error()}, nil
@@ -307,71 +294,8 @@ func (p *Place) State(ctx context.Context) (cluster.PlaceState, error) {
 	return state, nil
 }
 
-// rebuild is the rebuild that the cluster's own database still is, if an answer named it.
-func (p *Place) rebuild(ctx context.Context, c *seal.Store, o own, birth cluster.Identity, founded cluster.Founded) (cluster.Rebuild, error) {
-	if !founded.Empty() || birth.Born() && !birth.Rebuilds() {
-		return cluster.Rebuild{}, nil
-	}
-	if len(o.line) == 0 {
-		lines, _, err := p.lines(ctx, c, p.cfg.Places().Endpoint)
-		if err != nil {
-			return cluster.Rebuild{}, err
-		}
-		for _, l := range lines {
-			if i := slices.IndexFunc(l.walked, func(b cluster.Identity) bool { return b.Cluster == o.id }); i >= 0 {
-				o.line = l.walked[:i+1]
-			}
-		}
-	}
-	if len(o.line) < 2 {
-		return cluster.Rebuild{}, nil
-	}
-	before := o.line[:len(o.line)-1]
-	after := before[len(before)-1].Cluster
-	end, err := readJSON[cluster.Stopped](ctx, c.In(string(after)), stoppedKey)
-	if err != nil || end.Answer.Empty() {
-		return cluster.Rebuild{}, failed(err)
-	}
-	left, err := p.left(ctx, before)
-	left.Lost = append(left.Lost, end.Answer.Lost...)
-	return cluster.Rebuild{Cluster: o.id, After: after, Answer: end.Answer, Left: left}, err
-}
-
-func (p *Place) left(ctx context.Context, before []cluster.Identity) (cluster.Left, error) {
-	left, err := chain.Left(before, func(id cluster.ClusterID) (bool, error) { return p.Opened(ctx, id) })
-	if err != nil {
-		return left, err
-	}
-	i := slices.IndexFunc(before, func(b cluster.Identity) bool { return b.Cluster == left.Last.Cluster })
-	if i >= 0 && i+1 < len(before) && before[i+1].Follows {
-		end, err := p.Stopped(ctx, left.Last.Cluster)
-		left.Half = cluster.Half{Cluster: end.HandedTo, History: end.History}
-		return left, err
-	}
-	return left, nil
-}
-
-// Reach is the last database of a line, what a rebuild of it would start from, and what the store holds of that.
-func (p *Place) Reach(ctx context.Context, line []cluster.Identity) (state cluster.PlaceState, left cluster.Left, sources []cluster.Source, err error) {
-	c, err := p.client(p.cfg.Places().Store)
-	if err != nil {
-		return state, left, nil, err
-	}
-	id := line[len(line)-1].Cluster
-	if state, err = p.markers(ctx, c, id); err != nil {
-		return state, left, nil, err
-	}
-	if state.Rebuild, err = p.rebuild(ctx, c, own{id: id, line: line}, state.Identity, state.Founded); err != nil {
-		return state, left, nil, err
-	}
-	if left, err = p.left(ctx, line); err != nil {
-		return state, left, nil, err
-	}
-	sources, err = p.sourcesOf(ctx, left)
-	return state, left, sources, err
-}
-
-func (p *Place) sourcesOf(ctx context.Context, left cluster.Left) ([]cluster.Source, error) {
+// Stored is what the store holds of everything a rebuild can start from.
+func (p *Place) Stored(ctx context.Context, left cluster.Left) ([]cluster.Source, error) {
 	var sources []cluster.Source
 	for _, from := range left.From {
 		s, lineage, err := p.source(ctx, cluster.Folder(p.cfg.Places().Store, from.Cluster), 0)
@@ -384,62 +308,22 @@ func (p *Place) sourcesOf(ctx context.Context, left cluster.Left) ([]cluster.Sou
 	return sources, nil
 }
 
-func (p *Place) read(ctx context.Context, c *seal.Store, id cluster.ClusterID) (cluster.PlaceState, error) {
-	state, err := p.markers(ctx, c, id)
-	if err != nil || state.Refused != "" {
-		return state, err
-	}
-	if state.Holds, err = p.listing.Holds(ctx, cluster.Folder(p.cfg.Places().Store, id), 0); err != nil {
-		return cluster.PlaceState{}, failed(err)
-	}
-	return state, nil
-}
-
-func (p *Place) markers(ctx context.Context, c *seal.Store, id cluster.ClusterID) (cluster.PlaceState, error) {
-	folder := c.In(string(id))
-	state := cluster.PlaceState{Reachable: true}
-	var err error
-	state.Identity, err = readJSON[cluster.Identity](ctx, folder, identityKey)
-	if errors.Is(err, seal.ErrNotOurKey) {
-		return refused(err), nil
-	}
-	if err != nil {
-		return cluster.PlaceState{}, failed(err)
-	}
-	if state.Founded, err = readJSON[cluster.Founded](ctx, folder, foundedKey); err != nil {
-		return cluster.PlaceState{}, failed(err)
-	}
-	if state.Stopped, err = readJSON[cluster.Stopped](ctx, folder, stoppedKey); err != nil {
-		return cluster.PlaceState{}, failed(err)
-	}
-	return state, nil
-}
-
-func refused(err error) cluster.PlaceState {
-	return cluster.PlaceState{Refused: fmt.Sprintf("the store was not founded with this key: %v", err)}
-}
-
 func (p *Place) Sources(ctx context.Context, until cluster.Moment) ([]cluster.Source, error) {
 	places := p.cfg.Places()
-	c, o, err := p.own(ctx)
+	r, err := p.Read(ctx)
 	if err != nil {
+		return nil, err
+	}
+	line, _, err := p.own(r)
+	if err = cmp.Or(err, r.Of[last(line)].Err); err != nil {
 		return nil, failed(fmt.Errorf("the cluster's own folder in %s: %w", places.Store, err))
 	}
-	if o.id != "" {
-		state, err := p.markers(ctx, c, o.id)
-		if err != nil {
-			return nil, err
-		}
-		switch rebuild, err := p.rebuild(ctx, c, o, state.Identity, state.Founded); {
-		case err != nil:
-			return nil, err
-		case !rebuild.Empty():
-			return p.sourcesOf(ctx, rebuild.Left)
-		}
-	}
 	var own string
-	if o.id != "" {
-		own = cluster.Folder(places.Store, o.id)
+	if len(line) > 0 {
+		if rebuild := r.State(line).Rebuild; !rebuild.Empty() {
+			return p.Stored(ctx, rebuild.Left)
+		}
+		own = cluster.Folder(places.Store, last(line))
 	}
 	var all []string
 	for _, place := range append([]string{own}, places.RestoreFrom...) {
@@ -514,11 +398,11 @@ func (p *Place) Claim(ctx context.Context, id cluster.Identity) error {
 		if err != nil {
 			return failed(err)
 		}
-		ended, err := p.ended(ctx, c, held.Cluster)
-		if err != nil {
+		r, err := p.Read(ctx)
+		if err = cmp.Or(err, r.Of[held.Cluster].Err); err != nil {
 			return err
 		}
-		if !ended {
+		if !r.Over(held.Cluster) {
 			if err := writeOnce(ctx, c.In(string(held.Cluster)), identityKey, held); err != nil && !errors.Is(err, s3.ErrExists) {
 				return failed(err)
 			}
@@ -535,31 +419,26 @@ func (p *Place) Claim(ctx context.Context, id cluster.Identity) error {
 	return failed(err)
 }
 
-func (p *Place) ended(ctx context.Context, c *seal.Store, id cluster.ClusterID) (bool, error) {
-	stopped, err := readJSON[cluster.Stopped](ctx, c.In(string(id)), stoppedKey)
-	if err != nil || !stopped.Empty() {
-		return err == nil, failed(err)
-	}
-	_, ids, _, err := p.claims(ctx, c)
-	return slices.ContainsFunc(ids, func(i cluster.Identity) bool { return i.FromCluster == id || i.TakesOver == id }), err
-}
-
 func (p *Place) Found(ctx context.Context, f cluster.Founded) error {
-	c, o, err := p.own(ctx)
-	if err != nil {
-		return failed(err)
-	}
-	if o.id != f.Cluster {
-		return fmt.Errorf("found: the founding claim names cluster %q, not %q: %w", o.id, f.Cluster, ErrOtherCluster)
-	}
-	birth, err := p.Identity(ctx, f.Cluster)
+	r, err := p.Read(ctx)
 	if err != nil {
 		return err
 	}
-	if !birth.Follows {
+	line, _, err := p.own(r)
+	if err != nil {
+		return failed(err)
+	}
+	if last(line) != f.Cluster {
+		return fmt.Errorf("found: the founding claim names cluster %q, not %q: %w", last(line), f.Cluster, ErrOtherCluster)
+	}
+	if !r.Of[f.Cluster].Birth.Follows {
 		if err := p.Open(ctx, cluster.Opened{Cluster: f.Cluster}); err != nil {
 			return err
 		}
+	}
+	c, err := p.client(p.cfg.Places().Store)
+	if err != nil {
+		return err
 	}
 	err = writeOnce(ctx, c.In(string(f.Cluster)), foundedKey, f)
 	if errors.Is(err, s3.ErrExists) {
@@ -569,15 +448,8 @@ func (p *Place) Found(ctx context.Context, f cluster.Founded) error {
 }
 
 func (p *Place) Opened(ctx context.Context, id cluster.ClusterID) (bool, error) {
-	c, err := p.client(p.cfg.Places().Store)
-	if err != nil {
-		return false, err
-	}
-	opened, err := readJSON[cluster.Opened](ctx, c.In(string(id)), openedKey)
-	if err != nil || opened.Cluster != "" {
-		return err == nil, failed(err)
-	}
-	return p.openedBefore(ctx, c, id)
+	r, err := p.Read(ctx)
+	return r.Opened(id), cmp.Or(err, r.Of[id].Err)
 }
 
 // Open writes that a database may take writes. It refuses while the one before it has no end, or one that names another.
@@ -634,14 +506,18 @@ func (p *Place) Stop(ctx context.Context, s cluster.Stopped) error {
 }
 
 func (p *Place) KeepLoss(ctx context.Context, body []byte) (wrote bool, err error) {
-	c, o, err := p.own(ctx)
+	id, err := p.Folder(ctx)
 	if err != nil {
-		return false, failed(err)
+		return false, err
 	}
-	if o.id == "" {
+	if id == "" {
 		return false, errors.New("keep the loss report: the cluster has no folder yet")
 	}
-	switch err := putOnce(ctx, c.In(string(o.id)), lossKey, body); {
+	c, err := p.client(p.cfg.Places().Store)
+	if err != nil {
+		return false, err
+	}
+	switch err := putOnce(ctx, c.In(string(id)), lossKey, body); {
 	case errors.Is(err, s3.ErrExists):
 		return false, nil
 	case err != nil:
@@ -650,12 +526,12 @@ func (p *Place) KeepLoss(ctx context.Context, body []byte) (wrote bool, err erro
 	return true, nil
 }
 
-func (p *Place) claims(ctx context.Context, c *seal.Store) (marks map[string]cluster.Identity, ids []cluster.Identity, shut, err error) {
+func (p *Place) claims(ctx context.Context, c *seal.Store) (births map[string]cluster.Identity, shut, err error) {
 	objects, err := c.List(ctx, foundingsDir)
 	if err != nil {
-		return nil, nil, nil, failed(fmt.Errorf("list %s: %w", foundingsDir, err))
+		return nil, nil, failed(fmt.Errorf("list %s: %w", foundingsDir, err))
 	}
-	marks = map[string]cluster.Identity{}
+	births = map[string]cluster.Identity{}
 	for _, o := range objects {
 		if !strings.HasSuffix(o.Key, ".json") {
 			continue
@@ -666,14 +542,11 @@ func (p *Place) claims(ctx context.Context, c *seal.Store) (marks map[string]clu
 			p.warnOnce(o.Key, "a founding claim does not open and is left out", "key", o.Key, "err", err)
 			shut, id = errors.Join(shut, err), cluster.Identity{}
 		case err != nil:
-			return nil, nil, nil, failed(err)
+			return nil, nil, failed(err)
 		}
-		marks[strings.TrimSuffix(strings.TrimPrefix(o.Key, foundingsDir), ".json")] = id
-		if !id.Empty() && !slices.ContainsFunc(ids, func(x cluster.Identity) bool { return x.Cluster == id.Cluster }) {
-			ids = append(ids, id)
-		}
+		births[strings.TrimSuffix(strings.TrimPrefix(o.Key, foundingsDir), ".json")] = id
 	}
-	return marks, ids, shut, nil
+	return births, shut, nil
 }
 
 // Folders is when each database without an end was born, and when each of the others ended.
@@ -682,12 +555,15 @@ func (p *Place) Folders(ctx context.Context) (live, stopped map[cluster.ClusterI
 	if err != nil {
 		return nil, nil, err
 	}
-	_, ids, _, err := p.claims(ctx, c)
+	births, _, err := p.claims(ctx, c)
 	if err != nil {
 		return nil, nil, err
 	}
 	live, stopped = map[cluster.ClusterID]cluster.Moment{}, map[cluster.ClusterID]cluster.Moment{}
-	for _, id := range ids {
+	for _, id := range births {
+		if id.Empty() {
+			continue
+		}
 		folder := c.In(string(id.Cluster))
 		stop, err := listed(ctx, folder, stoppedKey)
 		if err != nil {
@@ -721,83 +597,13 @@ func listed(ctx context.Context, folder *seal.Store, key string) (s3.Object, err
 	return s3.Object{}, nil
 }
 
-// Births is every birth the store holds, by the mark it was claimed under. One that the key does not open is empty.
-func (p *Place) Births(ctx context.Context) (map[string]cluster.Identity, error) {
-	c, err := p.client(p.cfg.Places().Store)
-	if err != nil {
-		return nil, err
-	}
-	births, _, _, err := p.claims(ctx, c)
-	return births, err
-}
-
+// Chain is every database of a name, and the last one is the current one.
 func (p *Place) Chain(ctx context.Context, name string) ([]cluster.Identity, error) {
-	c, err := p.client(p.cfg.Places().Store)
+	r, err := p.Read(ctx)
 	if err != nil {
 		return nil, err
 	}
-	lines, shut, err := p.lines(ctx, c, name)
-	if err != nil {
-		return nil, err
-	}
-	var current [][]cluster.Identity
-	var over error
-	for _, l := range lines {
-		switch {
-		case errors.Is(l.err, chain.ErrOver):
-			over = l.err
-		case l.err != nil:
-			return nil, errors.Join(l.err, shut)
-		default:
-			current = append(current, l.walked)
-		}
-	}
-	if len(current) == 0 {
-		return nil, errors.Join(over, shut)
-	}
-	return p.pick(ctx, c, name, current)
-}
-
-type line struct {
-	walked []cluster.Identity
-	err    error
-}
-
-// lines are the databases of a name, one line from each of its first births. shut says what the store holds and the key does not open.
-func (p *Place) lines(ctx context.Context, c *seal.Store, name string) (lines []line, shut, err error) {
-	_, births, shut, err := p.claims(ctx, c)
-	if err != nil {
-		return nil, nil, err
-	}
-	firsts, err := p.firsts(ctx, c, name, births)
-	for _, first := range firsts {
-		walked, err := chain.Walk(first, births, p.endOf(ctx, c, births))
-		lines = append(lines, line{walked, err})
-	}
-	return lines, shut, err
-}
-
-// firsts are the births of a name that came after no other database and got their first copy.
-func (p *Place) firsts(ctx context.Context, c *seal.Store, name string, births []cluster.Identity) ([]cluster.Identity, error) {
-	var firsts []cluster.Identity
-	for _, b := range births {
-		if b.Endpoint != name || b.TakesOver != "" || b.Follows {
-			continue
-		}
-		founded, err := p.founded(ctx, c, b.Cluster)
-		if err != nil {
-			return nil, err
-		}
-		if founded {
-			firsts = append(firsts, b)
-		}
-	}
-	return firsts, nil
-}
-
-func (p *Place) founded(ctx context.Context, c *seal.Store, id cluster.ClusterID) (bool, error) {
-	f, err := readJSON[cluster.Founded](ctx, c.In(string(id)), foundedKey)
-	return !f.Empty(), failed(err)
+	return r.Current(name)
 }
 
 func (p *Place) Reseal(ctx context.Context) error {
@@ -809,32 +615,20 @@ func (p *Place) Reseal(ctx context.Context) error {
 	if err != nil || len(keys.IDs()) < 2 {
 		return err
 	}
-	marks, ids, _, err := p.claims(ctx, c)
+	r, err := p.Read(ctx)
 	if err != nil {
 		return err
 	}
 	var markers []string
-	for mark := range marks {
+	for mark := range r.Births {
 		markers = append(markers, claimKey(mark))
 	}
-	names, err := c.List(ctx, namesDir)
-	if err != nil {
-		return failed(fmt.Errorf("list %s: %w", namesDir, err))
+	for name := range r.Names {
+		markers = append(markers, nameKey(name))
 	}
-	for _, o := range names {
-		markers = append(markers, o.Key)
-	}
-	for i := 0; i < len(ids); i++ {
-		id := ids[i].Cluster
+	for id := range r.Of {
 		for _, key := range []string{identityKey, foundedKey, openedKey, lossKey, stoppedKey, nextKey} {
 			markers = append(markers, string(id)+"/"+key)
-		}
-		end, err := p.Stopped(ctx, id)
-		if err != nil {
-			return err
-		}
-		if end.HandedTo != "" && !holds(ids, end.HandedTo) {
-			ids = append(ids, cluster.Identity{Cluster: end.HandedTo})
 		}
 	}
 	for _, key := range markers {

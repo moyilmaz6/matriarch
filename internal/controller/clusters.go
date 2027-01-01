@@ -17,6 +17,7 @@ import (
 	"github.com/moyilmaz6/matriarch/api/v1alpha1"
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/internal/authority"
+	"github.com/moyilmaz6/matriarch/internal/chain"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/kube"
@@ -77,7 +78,7 @@ type part struct {
 	count        *counting
 	config       string
 	settles      bool
-	abandoned    map[cluster.ClusterID]cluster.Moment
+	abandoned    []cluster.ClusterID
 }
 
 type counting struct {
@@ -100,7 +101,6 @@ type marks struct {
 	claimed  bool
 	folder   cluster.ClusterID
 	identity cluster.Identity
-	stopped  bool
 }
 
 func (m marks) one() (bool, bool) {
@@ -114,8 +114,7 @@ type line struct {
 	chain          []cluster.Identity
 	last           int
 	births         map[int]cluster.Identity
-	marks          map[string]cluster.Identity
-	stopped        map[cluster.ClusterID]bool
+	records        chain.Records
 	beside         map[int]cluster.ClusterID
 }
 
@@ -247,19 +246,16 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 	}
 	readCtx, cancel := context.WithTimeout(ctx, rendered.TimersOf(c.now.Timing).PlaceWait)
 	defer cancel()
-	begun, folders, err := c.store.Folders(readCtx)
+	records, err := c.store.Read(readCtx)
 	c.mu.Lock()
 	c.storeUnread = err != nil
 	c.mu.Unlock()
 	if err != nil {
-		return fmt.Errorf("read the stopped folders: %w", err)
+		return fmt.Errorf("read the records in the store: %w", err)
 	}
-	at := line{serving: 1, stopped: map[cluster.ClusterID]bool{}}
-	for id := range folders {
-		at.stopped[id] = true
-	}
+	at := line{serving: 1, records: records}
 	if !u.Replicas() {
-		if err := c.stand(readCtx, u, clusters, &at); err != nil {
+		if at, err = c.stand(u, clusters, records); err != nil {
 			return c.ambiguous(readCtx, u, fingerprint, err)
 		}
 	}
@@ -280,14 +276,17 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 		return fmt.Errorf("read what is left of the database: %w", err)
 	}
 	if r.ended {
-		if err := c.stand(readCtx, u, clusters, &at); err != nil {
+		if records, err = c.store.Read(readCtx); err != nil {
+			return err
+		}
+		if at, err = c.stand(u, clusters, records); err != nil {
 			return err
 		}
 	}
 	u = runs
 	c.now = u
 	s := at.serving
-	abandoned := at.abandoned(clusters, begun)
+	abandoned := at.abandoned(clusters)
 	st, err := c.decide(readCtx, u, clusters, at)
 	if err != nil {
 		return err
@@ -428,69 +427,54 @@ func number(name, clusterName string) (int, bool) {
 	return n, ok && err == nil && n > 1 && config.ClusterName(name, n) == clusterName
 }
 
-func (c *Controller) stand(ctx context.Context, u config.Config, clusters map[int]objects, at *line) error {
+func (c *Controller) stand(u config.Config, clusters map[int]objects, records chain.Records) (line, error) {
 	w := c.handed(u)
-	births, err := c.store.Births(ctx)
-	if err != nil {
-		return fmt.Errorf("read the births in the store: %w", err)
-	}
-	at.marks, at.births = births, numbered(w, births, clusters)
-	chain, err := c.store.Chain(ctx, w.EndpointName())
+	at := line{serving: 1, records: records, births: numbered(w, records.Births, clusters), beside: map[int]cluster.ClusterID{}}
+	current, err := records.Current(w.EndpointName())
+	first := records.Of[c.running(w.Name)].Birth
 	switch {
 	case errors.Is(err, cluster.ErrNoCurrent) && len(clusters) == 1:
 		at.serving = slices.Collect(maps.Keys(clusters))[0]
-		return nil
 	case err != nil:
-		return err
-	case len(chain) == 0:
-		return nil
+		return at, err
+	case first.Empty():
+		first = records.Births[foundingMark(w, 1)]
 	}
-	at.chain = chain
-	for at.last = len(chain); at.last > 1; at.last-- {
-		id := chain[at.last-1].Cluster
-		opened, err := c.store.Opened(ctx, id)
-		if err != nil {
-			return fmt.Errorf("read whether folder %s may take writes: %w", id, err)
+	if len(current) == 0 {
+		if !first.Empty() {
+			at.births[1] = first
 		}
-		if opened {
-			break
-		}
+		return at, nil
 	}
-	numbers := make([]int, len(chain))
-	for i, b := range chain {
+	at.chain, at.last = current, len(current)
+	for at.last > 1 && !records.Opened(current[at.last-1].Cluster) {
+		at.last--
+	}
+	numbers := make([]int, len(current))
+	for i, b := range current {
 		numbers[i] = at.number(w.Name, b)
 	}
 	for i, n := range numbers {
-		if n > 1 {
-			at.births[n] = chain[i]
-		}
+		at.births[n] = current[i]
 	}
-	at.serving, at.named = numbers[at.last-1], 0
-	if named := numbers[len(chain)-1]; named != at.serving {
+	at.serving = numbers[at.last-1]
+	if named := numbers[len(current)-1]; named != at.serving {
 		at.named = named
 	}
 	if _, has := clusters[at.named]; !has && at.named > 0 {
 		clusters[at.named] = objects{n: at.named, name: config.ClusterName(w.Name, at.named)}
 	}
-	at.beside = map[int]cluster.ClusterID{}
-	for _, b := range births {
-		if b.Endpoint != w.EndpointName() || at.stopped[b.Cluster] || at.follows(b.Cluster) {
-			continue
-		}
-		opened, err := c.store.Opened(ctx, b.Cluster)
-		if err != nil {
-			return fmt.Errorf("read whether folder %s may take writes: %w", b.Cluster, err)
-		}
-		if opened {
+	for _, b := range records.Births {
+		of := records.Of[b.Cluster]
+		switch {
+		case b.Endpoint != w.EndpointName() || !of.End.Empty() || chain.Includes(current, b.Cluster):
+		case of.Err != nil:
+			return at, fmt.Errorf("read whether folder %s may take writes: %w", b.Cluster, of.Err)
+		case records.Opened(b.Cluster):
 			at.beside[at.number(w.Name, b)] = b.Cluster
 		}
 	}
-	return nil
-}
-
-// follows is whether a database is part of the chain.
-func (at line) follows(id cluster.ClusterID) bool {
-	return slices.ContainsFunc(at.chain, func(b cluster.Identity) bool { return b.Cluster == id })
+	return at, nil
 }
 
 // keeps says why a cluster stays although the config does not run it: something in it may hold writes that nothing came after.
@@ -506,13 +490,12 @@ func (at line) keeps(name string, n int) string {
 }
 
 // abandoned is every build that was given up: born, named by no end, and nothing of it left in Kubernetes. No end will ever name it.
-func (at line) abandoned(clusters map[int]objects, begun map[cluster.ClusterID]cluster.Moment) map[cluster.ClusterID]cluster.Moment {
-	gone := map[cluster.ClusterID]cluster.Moment{}
+func (at line) abandoned(clusters map[int]objects) []cluster.ClusterID {
+	var gone []cluster.ClusterID
 	for n, b := range at.births {
 		_, runs := clusters[n]
-		since, live := begun[b.Cluster]
-		if live && !runs && len(at.chain) > 0 && !at.follows(b.Cluster) && at.beside[n] != b.Cluster {
-			gone[b.Cluster] = since
+		if !runs && at.records.Of[b.Cluster].End.Empty() && len(at.chain) > 0 && !chain.Includes(at.chain, b.Cluster) && at.beside[n] != b.Cluster {
+			gone = append(gone, b.Cluster)
 		}
 	}
 	return gone
@@ -643,36 +626,16 @@ func mode(instances int) string {
 
 func (c *Controller) run(name string) *Cluster { return c.runs[name] }
 
-func (c *Controller) marks(ctx context.Context, u config.Config, n int, at line) (marks, error) {
-	var m marks
-	var err error
-	if n > 1 {
-		m.identity = at.births[n]
-		m.folder, m.claimed = m.identity.Cluster, !m.identity.Empty()
-	} else {
-		if m.folder = c.running(u.Name); m.folder == "" {
-			if m.folder, err = c.store.Folder(ctx); err != nil {
-				return marks{}, fmt.Errorf("read which database %s is: %w", u.Name, err)
-			}
-		}
-		if m.folder != "" {
-			if m.identity, err = c.store.Identity(ctx, m.folder); err != nil {
-				return marks{}, fmt.Errorf("read the identity of folder %s: %w", m.folder, err)
-			}
-		}
-	}
-	m.stopped = m.folder != "" && at.stopped[m.folder]
-	return m, nil
+func (at line) marks(n int) marks {
+	birth := at.births[n]
+	return marks{claimed: !birth.Empty(), folder: birth.Cluster, identity: birth}
 }
 
 func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[int]objects, at line) (steps, error) {
 	st := steps{runs: map[int]rendered.Config{}, parts: map[int]part{}, remove: map[int]removal{}}
-	s, stopped := at.serving, at.stopped
+	s := at.serving
 	have, ok := clusters[s]
-	ms, err := c.marks(ctx, u, s, at)
-	if err != nil {
-		return st, err
-	}
+	ms := at.marks(s)
 	if !ok || u.Replicas() {
 		p := part{serving: true}
 		if !u.Replicas() {
@@ -684,10 +647,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	if u.Name != c.cfg.Name || u.EndpointName() != c.cfg.EndpointName() || u.Kubernetes.Namespace != c.cfg.Kubernetes.Namespace {
 		why := fmt.Sprintf("The config names %s serving %s in %s, not %s serving %s in %s that the controller started with; every cluster of it runs as it was.", u.Name, u.EndpointName(), u.Kubernetes.Namespace, c.cfg.Name, c.cfg.EndpointName(), c.cfg.Kubernetes.Namespace)
 		for n, o := range clusters {
-			m, err := c.marks(ctx, c.cfg, n, at)
-			if err != nil {
-				return st, err
-			}
+			m := at.marks(n)
 			st.runs[n], st.parts[n] = render(c.cfg, n, o, m, source(c.cfg.Archive.Store, m)), part{serving: n == s, major: m.identity.Major, held: why}
 		}
 		return st, nil
@@ -749,21 +709,17 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	var back cluster.ClusterID
 	if kind == "back" {
 		back = ms.identity.FromCluster
-		var from cluster.Identity
-		if back != "" && stopped[back] {
-			if from, err = c.store.Identity(ctx, back); err != nil {
-				return st, fmt.Errorf("read the identity of folder %s: %w", back, err)
-			}
-		}
+		from, stopped := at.records.Of[back].Birth, !at.records.Of[back].End.Empty()
 		var holds cluster.Holds
 		anyAbove := slices.ContainsFunc(slices.Collect(maps.Keys(clusters)), func(n int) bool { return n > s })
-		if back != "" && stopped[back] && !anyAbove {
+		if stopped && !anyAbove {
+			var err error
 			if holds, err = c.store.Holds(ctx, back); err != nil {
 				return st, fmt.Errorf("read what folder %s holds: %w", back, err)
 			}
 		}
 		switch {
-		case back == "" || !stopped[back] || !anyAbove && !folderKept(holds):
+		case !stopped || !anyAbove && !folderKept(holds):
 			held = append(held, fmt.Sprintf("postgres.image %s is Postgres %d, older than the %d the cluster runs, and the folder the cluster was founded from is no longer kept, so there is no way back: put postgres.image back to %s.", u.Postgres.Image, um, pm, rs.Postgres.Image))
 			kind, build = "", ""
 		case from.Major != um:
@@ -804,10 +760,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	finished := has && (b == at.named || c.handedOver(rs.Name, bname))
 	switch {
 	case has:
-		mb, err := c.marks(ctx, u, b, at)
-		if err != nil {
-			return st, err
-		}
+		mb := at.marks(b)
 		was := cmp.Or(builtAs(mb, clusters[b].last), kind)
 		why := ""
 		switch lost := c.strandedOf(bname); {
@@ -860,9 +813,7 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 		}
 	}
 
-	if serving.count, err = c.wayBack(ctx, ms, stopped, rs.Change.CountImage); err != nil {
-		return st, err
-	}
+	serving.count = at.wayBack(ms, rs.Change.CountImage)
 	serving.held = strings.Join(held, " ")
 	st.runs[s], st.parts[s] = rs, serving
 	return st, nil
@@ -936,16 +887,12 @@ func (c *Controller) building(u config.Config, n int, o objects, m marks, kind, 
 	return r, p
 }
 
-func (c *Controller) wayBack(ctx context.Context, ms marks, stopped map[cluster.ClusterID]bool, image string) (*counting, error) {
+func (at line) wayBack(ms marks, image string) *counting {
 	newer := ms.identity.TakesOver
-	if newer == "" || newer == ms.identity.FromCluster || !stopped[newer] {
-		return nil, nil
+	if of := at.records.Of[newer]; newer != ms.identity.FromCluster && !of.End.Empty() {
+		return &counting{folder: newer, from: of.Founded.At, image: image}
 	}
-	founded, err := c.store.Founded(ctx, newer)
-	if err != nil {
-		return nil, fmt.Errorf("read the founded marker of folder %s: %w", newer, err)
-	}
-	return &counting{folder: newer, from: founded.At, image: image}, nil
+	return nil
 }
 
 func (c *Controller) handedOver(serving, built string) bool {

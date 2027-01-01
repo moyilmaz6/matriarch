@@ -1,13 +1,13 @@
 package controller
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/moyilmaz6/matriarch/config"
+	"github.com/moyilmaz6/matriarch/internal/chain"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/housekeeping"
 	"github.com/moyilmaz6/matriarch/internal/rendered"
@@ -44,14 +44,13 @@ func TestABuildIsReplacedWhenItCannotBeFinishedAndKeptOnceItMayServe(t *testing.
 			u := u
 			u.Postgres.Image = tc.image
 			old := &Cluster{heard: tc.old}
-			old.watch.running = tc.current
-			c := &Controller{cfg: u, now: u, runs: map[string]*Cluster{"orders": old, "orders-2": tc.build}, store: storedBirths{births: map[cluster.ClusterID]cluster.Identity{"a": {Cluster: "a", Major: 17}, "c": {Cluster: "c", Major: 17}}}}
+			c := &Controller{cfg: u, now: u, runs: map[string]*Cluster{"orders": old, "orders-2": tc.build}}
 			c.probes.majors = map[string]int{"pg:17": 17, "pg:18": 18}
 			clusters := map[int]objects{}
 			for n, image := range map[int]string{1: "pg:17", 2: "pg:18"} {
 				clusters[n] = objects{n: n, name: config.ClusterName("orders", n), pods: 3, ran: true, image: image, last: rendered.Config{Config: u}}
 			}
-			st, err := c.decide(t.Context(), u, clusters, line{serving: 1, named: tc.named, births: map[int]cluster.Identity{2: birth}})
+			st, err := c.decide(t.Context(), u, clusters, line{serving: 1, named: tc.named, births: map[int]cluster.Identity{1: {Cluster: tc.current, Major: 17}, 2: birth}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,7 +80,7 @@ func TestAnOldDatabaseIsRemovedOnlyOnceItEndedAndTheNewestServes(t *testing.T) {
 		"its birth cannot be read":      {line{births: map[int]cluster.Identity{1: {}, 2: b}}, true, false, true},
 	} {
 		tc.at.serving, tc.at.chain = 2, []cluster.Identity{a, b}
-		c := &Controller{cfg: u, now: u, runs: map[string]*Cluster{"orders-2": {heard: &cluster.StatusAnswer{Serves: tc.serves}}}, store: storedBirths{births: map[cluster.ClusterID]cluster.Identity{"a": a, "b": b}}}
+		c := &Controller{cfg: u, now: u, runs: map[string]*Cluster{"orders-2": {heard: &cluster.StatusAnswer{Serves: tc.serves}}}}
 		c.probes.majors = map[string]int{"pg:18": 18}
 		clusters := map[int]objects{}
 		for n := range 2 {
@@ -113,15 +112,6 @@ func TestPodsOfV026GoOnWithTheConfigThisVersionRenders(t *testing.T) {
 	if string(ours) != v026 {
 		t.Fatalf("this version renders\n%s\nand v0.2.6 rendered\n%s", ours, v026)
 	}
-}
-
-type storedBirths struct {
-	Place
-	births map[cluster.ClusterID]cluster.Identity
-}
-
-func (s storedBirths) Identity(_ context.Context, id cluster.ClusterID) (cluster.Identity, error) {
-	return s.births[id], nil
 }
 
 // A wrong number runs an old database's disks in place of the current one's.
@@ -201,16 +191,16 @@ func TestABuildIsStrandedOnlyByMachinesOfItsOwn(t *testing.T) {
 func TestOnlyABuildThatNothingRunsAndNoEndNamesIsAbandoned(t *testing.T) {
 	born := func(id cluster.ClusterID) cluster.Identity { return cluster.Identity{Cluster: id} }
 	at := line{
-		chain:  []cluster.Identity{born("first"), born("serves"), born("named")},
-		births: map[int]cluster.Identity{2: born("given up"), 3: born("serves"), 4: born("running"), 5: born("named"), 6: born("ended")},
+		chain:   []cluster.Identity{born("first"), born("serves"), born("named")},
+		births:  map[int]cluster.Identity{2: born("given up"), 3: born("serves"), 4: born("running"), 5: born("named"), 6: born("ended")},
+		records: chain.Records{Of: map[cluster.ClusterID]chain.Record{"ended": {End: cluster.Stopped{Cluster: "ended"}}}},
 	}
-	begun := map[cluster.ClusterID]cluster.Moment{"given up": 7, "serves": 1, "running": 1, "named": 1, "another database": 1}
 	clusters := map[int]objects{4: {n: 4}}
-	if got := at.abandoned(clusters, begun); len(got) != 1 || got["given up"] != 7 {
+	if got := at.abandoned(clusters); !slices.Equal(got, []cluster.ClusterID{"given up"}) {
 		t.Errorf("abandoned %v", got)
 	}
 	at.chain = nil
-	if got := at.abandoned(clusters, begun); len(got) != 0 {
+	if got := at.abandoned(clusters); len(got) != 0 {
 		t.Errorf("abandoned %v when nothing says which one is current", got)
 	}
 }

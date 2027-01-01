@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/moyilmaz6/matriarch/config"
+	"github.com/moyilmaz6/matriarch/internal/chain"
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 	"github.com/moyilmaz6/matriarch/internal/founding"
 	"github.com/moyilmaz6/matriarch/internal/housekeeping"
@@ -205,12 +206,10 @@ func TestLossIsWrittenOnceWithTheOldClustersUntil(t *testing.T) {
 
 type lostPlace struct {
 	Place
-	line    []cluster.Identity
-	pending cluster.Rebuild
-	held    []cluster.Source
-	ends    []cluster.Stopped
-	chosen  []cluster.ClusterID
-	err     error
+	held   []cluster.Source
+	ends   []cluster.Stopped
+	chosen []cluster.ClusterID
+	err    error
 }
 
 func (p *lostPlace) Holds(context.Context, cluster.ClusterID) (cluster.Holds, error) {
@@ -222,17 +221,8 @@ func (p *lostPlace) Choose(_ context.Context, _ *cluster.Ambiguous, which cluste
 	return nil
 }
 
-func (p *lostPlace) Reach(_ context.Context, line []cluster.Identity) (cluster.PlaceState, cluster.Left, []cluster.Source, error) {
-	last := line[len(line)-1]
-	state := cluster.PlaceState{Reachable: true, Identity: last, Founded: cluster.Founded{Cluster: last.Cluster}}
-	if last.Name == "orders-2" {
-		state.Founded = cluster.Founded{}
-	}
-	left := cluster.Left{Last: line[0], From: []cluster.Begun{{Cluster: line[0].Cluster}}}
-	for _, b := range line {
-		left.Before = append(left.Before, b.Cluster)
-	}
-	return state, left, p.held, p.err
+func (p *lostPlace) Stored(context.Context, cluster.Left) ([]cluster.Source, error) {
+	return p.held, p.err
 }
 
 func (p *lostPlace) Stop(_ context.Context, end cluster.Stopped) error {
@@ -260,7 +250,8 @@ func lostWith(cs ...*Cluster) (*Controller, *lostPlace, line) {
 	for _, run := range cs {
 		c.runs[run.cfg.Name] = run
 	}
-	return c, store, line{serving: 1, last: 1, chain: []cluster.Identity{{Cluster: "c1", Name: "orders", Founder: "a"}}}
+	first := cluster.Identity{Cluster: "c1", Name: "orders", Founder: "a"}
+	return c, store, line{serving: 1, last: 1, chain: []cluster.Identity{first}, records: chain.Records{Of: map[cluster.ClusterID]chain.Record{"c1": {Birth: first, Founded: cluster.Founded{Cluster: "c1"}, Opened: true}}}}
 }
 
 // A false question can make a person give up a working database, and a missing one leaves a lost database down.
@@ -375,6 +366,7 @@ func TestAnAnswerCountsOnlyAfterItsPauseAndForTheCurrentDatabase(t *testing.T) {
 		if upgrading {
 			half := cluster.Identity{Cluster: "c2", Name: "orders-2", Founder: "k", FromCluster: "c1", Follows: true, Membership: abc}
 			at.chain, at.named = append(at.chain, half), 2
+			at.records.Of["c2"] = chain.Record{Birth: half}
 		}
 		return c, store, at
 	}
