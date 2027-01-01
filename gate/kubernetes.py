@@ -468,6 +468,12 @@ def stored_at(suffix, prefix):
     return {re.search(r"<Key>(.*?)</Key>", o)[1][len(store_name(suffix)) + 1:]: re.search(r"<LastModified>(.*?)</LastModified>", o)[1] for o in objects}
 
 
+def store_folders(suffix):
+    with s3_forward() as port:
+        code, body = s3_request(port, "GET", f"{g.BUCKET}?delimiter=%2F&list-type=2&prefix={store_name(suffix)}/")
+    return set(re.findall(rf"<Prefix>{store_name(suffix)}/([^/<]+)/</Prefix>", body)) if code == 200 else set()
+
+
 def store_claims(suffix=""):
     return [c for name in stored_at(suffix, "foundings/") if (c := store_doc(suffix, name))]
 

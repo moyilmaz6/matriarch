@@ -3,7 +3,7 @@
 
 It breaks a database in an order of events and checks what Matriarch promises. An ORDER is one of KNOWN. --events runs exactly that list.
 --seed runs random orders until M minutes have passed. Without any of them it runs every known order, then random ones. A seed always gives the same lists.
-Machines are 0, 1 and 2; 0 is the one whose Postgres takes the writes, and again means the same as last time. EVENTS says what each event does. Needs docker, mise, kubectl and helm.
+Machines are 0, 1 and 2; 0 is the one whose Postgres takes the writes, again means the same as last time, and old means every machine of the database that a planned change replaces. EVENTS says what each event does. Needs docker, mise, kubectl and helm.
 """
 
 import argparse
@@ -34,18 +34,22 @@ LENGTH = 14
 ANSWER = ("recover", "restore")
 OBJECTS = "pods,configmaps,services,secrets"
 STUCK = "never stuck: healthy, or a true question that an answer resolves"
+EMPTY = "the order tests what it is for"
+WATCHING = {"start", "end", "built", "moved", "midway", "both", "born", "answer", "settle", "healthy", "serving", "tried", "replaced", "lost", "nothing", "alone"}
 OF_DATABASE = ("-l", f"matriarch.io/config={k.NAME}")
 
 KNOWN = {
     "upgrade": "upgrade,healthy,wipe:1+2,answer,healthy",
     "storage-alone": "wipe:0+1+2,answer,healthy",
-    "mid-upgrade": "upgrade,built,restart,wipe:1+2,answer,healthy",
+    "mid-upgrade": "upgrade,built,restart,wipe:1+2,midway,answer,healthy",
+    "storage-mid-upgrade": "upgrade,built,midway,no-storage,wipe:old,storage,answer,healthy",
     "mid-rebuild": "wipe:1+2,answer,born,restart,wipe:0+1,answer,healthy",
+    "two-rebuilds": "wipe:1+2,answer,born,freeze:0,declare,born,release,both,wipe:0,healthy,alone",
     "older-file": "wipe:1+2,answer,healthy,vanish,answer,healthy",
-    "stale-answer": "freeze:1+2,declare,release,serving,freeze:again,nothing,release,serving,freeze:again,nothing,healthy",
-    "last-copy": "no-storage,cut:1+2,tried,wipe:0,release,healthy",
+    "stale-answer": "freeze:1+2,declare,release,serving,freeze:again,lost,nothing,release,serving,freeze:again,lost,nothing,healthy",
+    "last-copy": "no-storage,cut:1+2,tried,wipe:0,lost,release,healthy",
     "silent": "freeze:1,replaced,release,healthy",
-    "versions": "released,healthy,upgrade,built,ours,healthy,released,healthy,wipe:1,ours,healthy",
+    "versions": "released,healthy,upgrade,built,midway,ours,healthy,released,healthy,wipe:1,ours,healthy",
 }
 
 WRITER = r'''
@@ -126,10 +130,11 @@ class Order:
         self.file = k.spec_of({"instances": 3, "postgres": {**k.POSTGRES, "image": k.OLD_IMAGE}, "archive": {"store": k.store_url(self.suffix), "credentials": k.CREDENTIALS, "key": k.KEY_SECRET},
                                "timing": {"primaryLost": "2s", "replaceAfter": f"{k.REPLACE_AFTER}s", "recoverAfter": "20s"}})
         self.writes, self.firsts, self.given_up, self.timed, self.pastes = [], {}, {}, [], []
-        self.pods, self.disks, self.ids, self.rule, self.births = {}, {}, {}, set(), set()
+        self.pods, self.disks, self.ids, self.rule = {}, {}, {}, set()
         self.gone, self.held, self.current, self.home = set(), {}, k.NAME, ""
-        self.lost_at = self.answered_at = self.storage_off = self.paused = None
-        self.changing, self.broken, self.failed = False, None, 0
+        self.lost_at = self.answered_at = self.returned = self.storage_off = self.paused = None
+        self.births, self.ends, self.claims, self.rebuilds, self.rebuilds_before = {}, {}, set(), set(), set()
+        self.before, self.broken, self.failed = None, None, 0
         self.whole, self.spared = None, set()
         self.over, self.blind = threading.Event(), (time.monotonic(), "")
 
@@ -164,10 +169,10 @@ class Order:
     def do(self, event):
         self.happened(event)
         name, _, machines = event.partition(":")
-        if machines and machines != "again":
+        if machines not in ("", "again", "old"):
             nodes = sorted(k.NODES, key=lambda node: (node != self.home, node))
             self.machines = {nodes[int(m)] for m in machines.split("+")}
-        EVENTS[name][1](self, *([[p for p in self.disks.values() if p.node in self.machines]] if machines else []))
+        EVENTS[name][1](self, *([[p for p in self.disks.values() if (p.cluster == self.before if machines == "old" else p.node in self.machines)]] if machines else []))
         if self.broken:
             raise self.broken
 
@@ -191,9 +196,10 @@ class Order:
 
     def watch(self):
         while not self.over.wait(1):
+            began = time.monotonic()
             try:
                 self.look()
-                self.blind = (time.monotonic(), "")
+                self.blind = (began, "")
             except Exception as e:
                 self.blind = (self.blind[0], repr(e))
 
@@ -224,9 +230,20 @@ class Order:
     def look_at_storage(self):
         if self.paused:
             return
-        self.births |= set(k.stored_at(self.suffix, "foundings/"))
-        if self.lost_at and not self.changing and self.births > self.births_before and (self.answered_at or 0) < self.lost_at:
-            self.broken = self.broken or Broken("no rebuild without an answer to the open question", f"most members were lost at {time.strftime('%H:%M:%S', time.localtime(self.lost_at))}, nobody answered since, and storage records a rebuild: {', '.join(self.births - self.births_before)}")
+        self.folders, known = k.store_folders(self.suffix) - {"foundings"}, set(self.births)
+        self.ends |= {i: end for i in self.folders if i not in self.ends and (end := k.store_doc(self.suffix, f"{i}/stopped.json"))}
+        for name in [f"{i}/identity.json" for i in self.folders if i not in known] + [n for n in k.stored_at(self.suffix, "foundings/") if n not in self.claims]:
+            if birth := k.store_doc(self.suffix, name):
+                self.births[birth["Cluster"]] = birth
+                self.claims.add(name)
+        named = {end["HandedTo"] for end in self.ends.values() if end.get("HandedTo")} - known - {i for i, birth in self.births.items() if birth.get("Follows")}
+        new = (named | {i for i, birth in self.births.items() if birth.get("Declared")}) - self.rebuilds
+        self.rebuilds |= new
+        if len(new) > bool(self.answered_at):
+            self.broken = self.broken or Broken("no rebuild without an answer to the open question", f"storage records the rebuild {' and '.join(sorted(new))}, and "
+                                                + ("one answer allows one" if self.answered_at else "no answer was given since the last rebuild or the last confirmed write"))
+        if new:
+            self.answered_at = None
 
     def confirmed(self, w):
         this = (w.system, w.line)
@@ -235,6 +252,8 @@ class Order:
         if later:
             self.broken = self.broken or Broken("never two databases taking writes", f"{w.ip} confirmed row {w.n} on history {this}, {w.start - self.firsts[later[0]]:.1f} s after history {later[0]} had confirmed its first")
         self.writes.append(w)
+        if self.returned and w.start > self.returned:
+            self.answered_at = self.returned = None
 
     def until(self, what, probe, bound=BOUND):
         end = time.monotonic() + bound
@@ -278,13 +297,14 @@ class Order:
 
     def paste(self, question, pasted):
         say(f"the question: {question}")
-        self.answered_at = time.time()
-        self.pastes.append((self.answered_at, "paste"))
-        self.give_up(question)
-        self.pasted = pasted
+        self.answered_at = at = time.time()
+        self.returned = None if self.lost_at else at
+        self.pastes.append(at)
+        self.rebuilds_before = set(self.rebuilds)
+        self.give_up(question, at)
         self.edit(pasted)
 
-    def give_up(self, question):
+    def give_up(self, question, at):
         cut = re.search(r"cut at term (\d+), position ([0-9A-F]+/[0-9A-F]+)", question)
         if not cut or not self.writes:
             return
@@ -296,31 +316,13 @@ class Order:
             return
         before = max((w.start for w in mine if (w.line, w.lsn) <= cut), default=0)
         kept = set().union(*(k.rows(p.name) or set() for p in self.pods.values() if p.cluster == self.current and p.name not in self.held and self.ids.get(p.uid) not in self.gone))
-        lost = {w.n: self.answered_at for w in mine if w.end > max(before, stored) and w.n not in kept}
+        lost = {w.n: at for w in mine if w.end > max(before, stored) and w.n not in kept}
         self.given_up = lost | self.given_up
         say(f"this answer gives up {len(lost)} confirmed rows: after the question's cut, on no disk that is left, and from the last {max((last.end - w.end for w in mine if w.n in lost), default=0):.1f} s of writes")
 
-    def told(self):
-        said = self.status()
-        words_of = f"{said.get('question', '')} {said.get('refusal', '')}"
-        for words, lines in {
-            "Take it out of recover.lost|cannot go with recover": lambda _: dict.fromkeys(ANSWER),
-            "Put recover and restore back as they were declared": lambda _: self.pasted,
-            r"Set postgres.image to an image of Postgres (\d+)": lambda found: {"image": {"18": k.OLD_IMAGE, "19": g.IMAGE}[found[1]]},
-            r"If (\w+) is gone for good, declare it in recover.lost": lambda found: {"recover": {"lost": [found[1]], "by": "gate"}} if found[1] in self.gone else {},
-            r"restoreFrom must name (\S+?)\.?(?:\s|$)": lambda found: {"restore": {"from": [found[1]]}},
-        }.items():
-            found = re.search(words, words_of)
-            if found and any(self.file.get(name) != value for name, value in lines(found).items()):
-                say(f"the status says: {found[0]}")
-                self.edit(lines(found))
-        if any(i and f"If {i} is gone for good" in words_of for i in self.away()):
-            self.release()
-        return self.open_question()
-
     def answering(self, what, done):
         for _ in range(5):
-            found = self.until(f"{what} or it asks something new", lambda: done() or self.told())
+            found = self.until(f"{what} or it asks something new", lambda: done() or self.open_question())
             if not isinstance(found, tuple):
                 return
             self.paste(*found)
@@ -329,20 +331,28 @@ class Order:
     def declare(self):
         self.paste(*self.until("it asks about the machines that are away", lambda: self.open_question(though_held=True)))
 
-    def answer(self):
+    def answer(self, asked=True):
         since = time.time()
-        found = self.until("writes are confirmed or it asks something new", lambda: self.writes[-1].start > since or self.told())
+        found = self.until("writes are confirmed or it asks something new", lambda: self.writes[-1].start > since or self.open_question())
         if found is not True:
             self.paste(*found)
+        elif asked:
+            raise Broken(EMPTY, "writes were confirmed again before any question was asked")
 
     def born(self):
-        self.answering("storage records the rebuild that was answered for", lambda: not self.lost_at or self.births > self.births_before)
+        self.answering("storage records the rebuild that was answered for", lambda: not self.lost_at or self.rebuilds > self.rebuilds_before)
+
+    def sure(self, what, holds):
+        since = time.monotonic()
+        self.until("the test looked once more", lambda: self.blind[0] > since, 60)
+        if not holds():
+            raise Broken(EMPTY, f"it is not so that {what}")
 
     def healthy(self):
         self.release()
         self.storage()
         self.answering("it is healthy", self.is_healthy)
-        self.changing, self.lost_at, self.answered_at, self.storage_off = False, None, None, None
+        self.before, self.lost_at, self.answered_at, self.storage_off = None, None, None, None
         self.check_rows()
         self.check_copies()
 
@@ -360,11 +370,11 @@ class Order:
         say(f"all {len(wanted)} confirmed rows are there, {len(self.given_up)} more were given up")
 
     def check_copies(self):
-        whole = (self.current, self.file["instances"], self.births)
+        whole = (self.current, self.file["instances"], set(self.births))
         thrown = self.spared - self.rule - self.gone if self.whole == whole else None
         if thrown:
             raise Broken("no copy is thrown away that nothing happened to", f"{', '.join(thrown)} was whole at the last healthy moment, no event touched its machine, and it is no member any more")
-        self.whole, self.spared = (*whole[:2], set(self.births)), set(self.rule)
+        self.whole, self.spared = whole, set(self.rule)
 
     def away(self):
         return {self.ids.get(uid) for uid, *_ in self.held.values()}
@@ -372,7 +382,7 @@ class Order:
     def lose(self):
         left = self.rule - self.gone - self.away()
         if not self.lost_at and len(self.rule) > 1 and len(left) <= len(self.rule) // 2:
-            self.births_before, self.lost_at = set(self.births), time.time()
+            self.rebuilds_before, self.lost_at = set(self.rebuilds), time.time()
 
     def wipe(self, pods):
         def there(p):
@@ -402,9 +412,10 @@ class Order:
                 how(node, box, False)
             del self.held[name]
         if self.lost_at and len(self.rule - self.gone) > len(self.rule) // 2:
-            self.lost_at = None
-            if self.answered_at and self.births == self.births_before:
-                self.given_up = {n: at for n, at in self.given_up.items() if at != self.answered_at}
+            answered_at, self.lost_at, self.returned = self.answered_at, None, time.time()
+            if answered_at and self.rebuilds == self.rebuilds_before:
+                self.given_up = {n: at for n, at in self.given_up.items() if at != answered_at}
+                self.pastes.remove(answered_at)
 
     def kill(self):
         for p in self.pods.values():
@@ -429,7 +440,7 @@ class Order:
         self.edit(dict.fromkeys(ANSWER))
 
     def change(self, **lines):
-        self.changing, self.before = True, self.current
+        self.before = self.current
         self.edit(lines)
 
     def serving(self):
@@ -447,6 +458,15 @@ class Order:
         end = time.monotonic() + UNTOUCHED
         self.until("nothing happens", lambda: time.monotonic() > end)
 
+    def cause(self, promise, why):
+        said, fault = self.status(), [event for _, event in self.timed if event.partition(":")[0] not in WATCHING][-1:] or ["the start"]
+        says = next((said[name] for name in ("question", "refusal", "why", "doing") if said.get(name)), why) if promise == STUCK else why
+        if promise == STUCK and (pasted := lines_to_paste(said.get("question") or "")) and all(self.file.get(name) == value for name, value in pasted.items()):
+            says = f"its answer is in the file, and it still asks: {says}"
+        elif promise == STUCK and self.rebuilds and self.lost_at and self.writes[-1].start < self.lost_at:
+            says = f"a rebuild began and never took a write: {says}"
+        return f"{promise}, after {fault[0]}: " + re.sub(r"\S*\d\S*", "…", str(says))[:200]
+
     def explain(self, promise, why):
         print(f"\nBROKEN  {promise}\n  {why}", flush=True)
         print(f"  replay: python3 -B gate/chaos.py --events {','.join(self.events)}   (seed {self.seed})")
@@ -455,21 +475,26 @@ class Order:
         print("  status: " + json.dumps({name: said.get(name) for name in ("answer", "settled", "doing", "why", "question", "refusal")}, ensure_ascii=False))
         print("  the file: " + json.dumps({name: self.file.get(name) for name in ("image", "instances", "settings", *ANSWER)}, ensure_ascii=False))
         print("  members whose disks are gone: " + ", ".join(sorted(self.gone)))
-        with contextlib.suppress(RuntimeError, subprocess.TimeoutExpired):
-            for claim in k.store_claims(self.suffix):
-                ended = k.store_doc(self.suffix, f"{claim['Cluster']}/stopped.json")
-                print(f"  in storage: {json.dumps(claim)[:500]} {'ended ' + json.dumps(ended)[:300] if ended else 'not ended'}")
+        for i in {**self.births, **self.ends}:
+            print(f"  in storage: {'rebuild ' if i in self.rebuilds else ''}{i} born {json.dumps(self.births.get(i))[:500]} ended {json.dumps(self.ends.get(i))[:300]}")
         for (system, line), first in self.firsts.items():
             on = [w for w in self.writes if (w.system, w.line) == (system, line)]
             print(f"  history {line} of {system}: {len(on)} rows from {time.strftime('%H:%M:%S', time.localtime(first))} to {time.strftime('%H:%M:%S', time.localtime(on[-1].end))}, at {', '.join(sorted({w.ip for w in on}))}")
         k.dump()
 
     def gaps(self):
-        mine, causes = [w for w in self.writes if w.n > 0], {"kill": "failover", "paste": "answer to writes", **dict.fromkeys(("upgrade", "lower", "one", "three"), "planned change")}
+        mine = [w for w in self.writes if w.n > 0]
         for a, b in zip(mine, mine[1:]):
-            at, event = [(at, e) for at, e in sorted(self.timed + self.pastes) if at < b.end and e not in ("built", "moved", "answer", "healthy", "born", "serving", "tried", "replaced")][-1]
-            if (a.system, a.line) != (b.system, b.line) and event in causes:
-                yield causes[event], b.end - (at if event == "paste" else a.end)
+            if (a.system, a.line) == (b.system, b.line):
+                continue
+            pasted = [at for at in self.pastes if a.end < at < b.end]
+            fault = [event for at, event in self.timed if at < b.end and event.partition(":")[0] not in WATCHING][-1:]
+            if pasted:
+                yield "answer to writes", b.end - pasted[-1]
+            elif a.system != b.system or fault in (["upgrade"], ["lower"], ["one"], ["three"]):
+                yield "planned change", b.end - a.end
+            elif fault == ["kill"]:
+                yield "failover", b.end - a.end
 
 
 EVENTS = {
@@ -483,17 +508,22 @@ EVENTS = {
     "cut": ("those machines lose their network", lambda o, pods: o.hold(pods, network)),
     "release": ("frozen and cut off machines return", Order.release),
     "kill": ("the pod that takes the writes is deleted", Order.kill),
-    "restart": ("the operator's pod is deleted", lambda o: k.kubectl("delete", "pod", k.operator_pod(), "--grace-period=1", "--wait=false", ns=k.OPERATOR_NS)),
+    "restart": ("the operator's pod is deleted", lambda o: k.kubectl("delete", "pod", k.operator_pod(), "--ignore-not-found", "--grace-period=1", "--wait=false", ns=k.OPERATOR_NS)),
     "released": (f"Matriarch becomes {RELEASED}", lambda o: k.set_operator_image(RELEASED)),
     "ours": ("Matriarch becomes this build", lambda o: k.set_operator_image(k.IMAGE)),
     "no-storage": ("storage stands still", Order.no_storage),
     "storage": ("storage returns", Order.storage),
     "objects": ("everything but the disks is deleted from Kubernetes", lambda o: o.delete(OBJECTS, *OF_DATABASE)),
     "vanish": ("everything is deleted from Kubernetes, disks too, and the file without an answer is applied", Order.vanish),
-    "answer": ("once a question is open, its lines are pasted, unless writes are confirmed again", Order.answer),
+    "answer": ("a question must open, and its lines are pasted", Order.answer),
+    "settle": ("once a question is open, its lines are pasted, unless writes are confirmed again", lambda o: o.answer(asked=False)),
     "declare": ("once a question is open, its lines are pasted, although the machines it names are only frozen or cut off", Order.declare),
     "built": ("wait until a new database has a pod, answering every question", lambda o: o.answering("a new database has a pod", lambda: any(p.cluster != o.current for p in o.pods.values()))),
     "moved": ("wait until a new database takes the writes, answering every question", lambda o: o.answering("a new database takes the writes", lambda: o.current != o.before)),
+    "midway": ("the planned change must still be under way", lambda o: o.sure("the old database has no end and takes the writes", lambda: o.current == o.before and not any(end.get("HandedTo") in {i for i, b in o.births.items() if b.get("Follows")} for end in o.ends.values()))),
+    "lost": ("most machines must be away or gone", lambda o: o.sure("most machines are away or gone", lambda: o.lost_at)),
+    "both": ("two rebuilds must be under way", lambda o: o.sure("two rebuilds began and no write was confirmed since", lambda: len(o.rebuilds) > 1 and o.writes[-1].start < o.lost_at)),
+    "alone": ("one database must be open", lambda o: o.until("storage holds one database without an end", lambda: len(o.folders - set(o.ends)) == 1, 60)),
     "born": ("wait until the rebuild is recorded in storage, answering every question", Order.born),
     "serving": ("wait until writes are confirmed", Order.serving),
     "tried": ("wait until a write to the database was tried, confirmed or not", Order.tried),
@@ -510,10 +540,10 @@ def draw(rng):
         calm = stored and not held and not hurt and not unsure
         free = sorted({0} - held if copies == 1 else {0, 1, 2} - held)
         pairs = [f"{a}+{b}" for a in free for b in free if a < b]
-        what = rng.choice(["kill", "restart", "objects"] + ["healthy"] * (1 if len(events) < LENGTH else 50) + ["upgrade"] * 2 * (major == 18) + ["lower"] * (copies > 1 and not lowered)
-                          + ["one"] * (copies > 1 and calm) + ["three"] * (copies != 3) + ["five"] * (copies == 3) + ["no-storage"] * stored + ["storage"] * 3 * (not stored) + ["release"] * 3 * bool(held)
+        what = rng.choice(["kill", "restart", "objects"] + ["healthy"] * (1 if len(events) < LENGTH else 50) + ["upgrade"] * 2 * (major == 18 and copies < 5) + ["lower"] * (copies == 3 and not lowered)
+                          + ["one"] * (copies > 1 and calm) + ["three"] * (copies != 3) + ["five"] * (copies == 3 and not unsure) + ["no-storage"] * stored + ["storage"] * 3 * (not stored) + ["release"] * 3 * bool(held)
                           + [f"wipe:{m}" for m in rng.sample(free, min(2, len(free))) + rng.sample(pairs, min(2, len(pairs)))] + [f"{how}:{rng.choice([*map(str, free), *pairs])}" for how in ("freeze", "cut") if not held]
-                          + ["stale", "silent"] * (calm and copies == 3) + ["vanish"] * stored + ["answer"] * 15 * (lost and stored))
+                          + ["stale", "silent"] * (calm and copies == 3) + ["vanish"] * stored + ["settle"] * 15 * (lost and stored))
         name, _, machines = what.partition(":")
         if what == "healthy":
             stored, held, hurt, unsure, single = True, set(), set(), False, copies == 1
@@ -533,7 +563,7 @@ def draw(rng):
             held = {0} if name == "silent" else set()
         elif name == "vanish":
             held, hurt = set(), {0, 1, 2}
-        elif name == "answer":
+        elif name == "settle":
             events += ["born"] * (rng.random() < 0.3)
             hurt, held, unsure = set(), set(), True
     return events
@@ -558,7 +588,7 @@ def main():
     k.work = tempfile.mkdtemp(prefix=f"mtr-gate-chaos-{g.RUN}-")
     k.kubeconfig = os.path.join(k.work, "kubeconfig")
     k.IMAGES += [k.OLD_IMAGE, RELEASED]
-    results, gaps = [], {}
+    results, gaps = [], []
     try:
         k.prepare("")
         end = time.monotonic() + asked.minutes * 60
@@ -572,22 +602,24 @@ def main():
                 result = "held"
             except Broken as broken:
                 order.explain(*broken.args)
-                result = f"BROKEN after {len(order.timed) - 1} events: {broken.args[0]}"
+                result = f"BROKEN after {len(order.timed) - 1} events: {order.cause(*broken.args)}"
             except Exception as e:
                 order.explain("none known: the test itself failed", repr(e))
                 result = f"THE TEST FAILED: {e!r}"[:300]
             results.append((name, str(watch), result, order))
             say(f"==== {name}: {result}, {watch}")
-            for what, seconds in order.gaps():
-                gaps.setdefault(what, []).append(seconds)
+            gaps += [(name, what, seconds) for what, seconds in order.gaps()]
     finally:
         k.clean_up(asked.keep)
     print(f"\nseed {seed}")
     for name, took, result, order in results:
         print(f"{name:<24} {result}, {took}\n{'':<24} --events {','.join(order.events)}")
     print(f"\n{'seconds without writes':<24}{'times':>7}{'median':>9}{'longest':>9}")
-    for what, seconds in gaps.items():
-        print(f"{what:<24}{len(seconds):>7}{statistics.median(seconds):>9.1f}{max(seconds):>9.1f}")
+    for what in sorted({what for _, what, _ in gaps}):
+        times = [seconds for _, w, seconds in gaps if w == what]
+        print(f"{what:<24}{len(times):>7}{statistics.median(times):>9.1f}{max(times):>9.1f}")
+    for order, what, seconds in gaps:
+        print(json.dumps({"order": order, "what": what, "seconds": round(seconds, 1)}))
     sys.exit(0 if results and all(result == "held" for _, _, result, _ in results) else 1)
 
 

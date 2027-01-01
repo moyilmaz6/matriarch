@@ -53,7 +53,7 @@ jobs:
           ASKED: ${{ inputs.chaos }}
         run: |
           seeds=$(for i in 1 2 3 4; do printf ';--seed %s%s --minutes 30' "$GITHUB_RUN_NUMBER" "$i"; done)
-          echo "${ASKED:=upgrade mid-upgrade;storage-alone mid-rebuild;older-file stale-answer versions;last-copy silent$seeds}"
+          echo "${ASKED:=upgrade mid-upgrade;storage-alone mid-rebuild;older-file stale-answer versions;last-copy silent;storage-mid-upgrade two-rebuilds$seeds}"
           jq -nrc --arg asked "$ASKED" '"arguments=" + ($asked | split(";") | tojson)' >> "$GITHUB_OUTPUT"
 
   chaos:
