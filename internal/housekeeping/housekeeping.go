@@ -51,7 +51,6 @@ type Follower struct {
 	Gone       bool
 }
 
-// Recovery is a rebuild that an answer named. It begins with Needs empty disks and still reads those of Waits. Before are the databases that came before this one, and Late the slots that are silent past the replacement time.
 type Recovery struct {
 	Goes, Born bool
 	Needs      int
@@ -73,8 +72,7 @@ type Slot struct {
 	Due         bool
 	Issuing     string
 	Lost, Going bool
-	// Placed is a disk that is bound to a machine.
-	Placed bool
+	Placed      bool
 }
 
 type Pod struct {
@@ -469,12 +467,10 @@ func goneFollower(k Knowledge) (Follower, bool) {
 	return lowest, lowest.Slot != ""
 }
 
-// returns is a disk that has its machine, and a pod that is not on it yet. A new disk placed before it may take the only place it has.
 func (s Slot) returns() bool {
 	return s.Disk != "" && s.Placed && !s.Leaving && (!s.Pod.Exists || s.Pod.Deleting || s.Pod.Domain == "" && s.Pod.Unplaced == "")
 }
 
-// replaceable is an old pod that holds no copy of this database as it runs, so a new one costs nothing.
 func (s Slot) replaceable() bool {
 	return s.old() && !s.Pod.Deleting && (!s.Pod.Started || s.Member == "" && s.Standing == nil || s.Standing != nil && s.Standing.Status.NeedsReplacing)
 }
@@ -605,7 +601,6 @@ func cutOff(k Knowledge, v View) (CutOff, bool) {
 	return CutOff{}, false
 }
 
-// rebuildDisks makes room for the empty disks a rebuild begins with. A disk it still reads keeps its slot.
 func rebuildDisks(k Knowledge) Change {
 	r, empty := k.Recovery, 0
 	needed := func(i int, s Slot) bool {

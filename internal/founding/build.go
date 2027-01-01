@@ -9,7 +9,6 @@ import (
 
 func builds(k Knowledge) bool { return k.Intent.Kind == Moving || k.Intent.Kind == Following }
 
-// Builds is whether a cluster is still being built beside the one it comes after.
 func Builds(intent Intent, place cluster.PlaceState) bool {
 	return (intent.Kind == Moving || intent.Kind == Following) && !Done(place) && place.Rebuild.Empty()
 }

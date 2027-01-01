@@ -176,7 +176,6 @@ func (a *Agent) Run(ctx context.Context, role Role) error {
 	}
 }
 
-// Hurry starts the next round almost at once and ships the log now, because the application waits for what comes next. It lasts no longer than a switch may take to begin and to end.
 func (a *Agent) Hurry() {
 	a.hurry = true
 	a.cable.Ship()

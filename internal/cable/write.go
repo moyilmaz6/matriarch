@@ -111,7 +111,6 @@ func (c *Cable) Write(ctx context.Context, confirmed func() cluster.Confirmed) e
 	}
 }
 
-// Ship ships what is confirmed now rather than at the next interval.
 func (c *Cable) Ship() {
 	select {
 	case c.now <- struct{}{}:

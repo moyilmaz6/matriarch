@@ -47,12 +47,10 @@ type Stopping struct {
 	saidAt  time.Time
 }
 
-// NewStopping takes how long a step in the store may take, and how long a cluster stays closed for a switch that does not come.
 func NewStopping(body *Agent, place StopPlace, log StopLog, wait, limit time.Duration) *Stopping {
 	return &Stopping{body: body, place: place, log: log, wait: wait, limit: limit}
 }
 
-// Closed is how the cluster is closed for a switch.
 func (s *Stopping) Closed() safety.Closed {
 	s.closed.Waited = s.closed.Act != "" && s.body.Clock().Now().Sub(s.since) >= s.limit
 	if s.closed.Cancelled && s.closed.Waited {
@@ -82,7 +80,6 @@ func (s *Stopping) Reopen(why string) {
 	s.body.log.Info("the switch is cancelled; the cluster serves again", "why", why)
 }
 
-// Say is what a hand-over last came to, told for as long as it is fresh.
 func (s *Stopping) Say(what string) { s.said, s.saidAt = what, s.body.Clock().Now() }
 
 func (s *Stopping) Said() string {
@@ -133,7 +130,6 @@ func (s *Stopping) Opened(id cluster.ClusterID) bool { return s.opened == id }
 
 var errNoCopy = errors.New("the store holds no full copy of this cluster yet")
 
-// Holds answers what the store held when it was last asked, and asks again while that is not enough.
 func (s *Stopping) Holds(ctx context.Context, id cluster.ClusterID, enough func(cluster.Holds) bool) bool {
 	if s.held != id {
 		s.held, s.holds = id, cluster.Holds{}
@@ -153,7 +149,6 @@ func (s *Stopping) Holds(ctx context.Context, id cluster.ClusterID, enough func(
 	return false
 }
 
-// Next is the birth of a cluster that asks to be handed over to, once it is read. One that has ended comes after nothing.
 func (s *Stopping) Next(ctx context.Context, id cluster.ClusterID) cluster.Identity {
 	if id == "" || s.next.Cluster == id {
 		return s.next
@@ -174,7 +169,6 @@ func (s *Stopping) Next(ctx context.Context, id cluster.ClusterID) cluster.Ident
 	return cluster.Identity{}
 }
 
-// Stored is how far the store holds the log of this history, asked again while it is short of end.
 func (s *Stopping) Stored(ctx context.Context, id cluster.ClusterID, end cluster.History) cluster.Position {
 	s.Holds(ctx, id, func(h cluster.Holds) bool { return h.Shipped.Term == end.Term && h.Shipped.End >= end.End })
 	if s.holds.Shipped.Term != end.Term {
@@ -183,7 +177,6 @@ func (s *Stopping) Stored(ctx context.Context, id cluster.ClusterID, end cluster
 	return s.holds.Shipped.End
 }
 
-// Open writes that the cluster may take writes, once the end of the one it follows names it and the store holds its log through start.
 func (s *Stopping) Open(ctx context.Context, id cluster.ClusterID, start cluster.History, before cluster.Stopped) {
 	s.run(ctx, func(ctx context.Context) (bool, error) {
 		birth, err := s.place.Identity(ctx, id)
@@ -218,9 +211,7 @@ func (s *Stopping) named(ctx context.Context, id, old cluster.ClusterID, before 
 	}
 	if end.Empty() {
 		if before.Empty() {
-			if before, err = s.olderEnd(ctx, old, id); err != nil {
-				return err
-			}
+			return fmt.Errorf("%s has no end yet", old)
 		}
 		if err := s.place.Stop(ctx, before); err != nil && !errors.Is(err, cluster.ErrTaken) {
 			return err
@@ -229,19 +220,12 @@ func (s *Stopping) named(ctx context.Context, id, old cluster.ClusterID, before 
 	return nil
 }
 
-// End writes the end a log that handed over says, or reads it from the log where its record does not say it.
 func (s *Stopping) End(ctx context.Context, log cluster.Log) {
-	if s.stopped == log.Cluster {
+	end := log.Ended()
+	if s.stopped == log.Cluster || end.Empty() {
 		return
 	}
-	end := log.Ended()
 	s.run(ctx, func(ctx context.Context) (bool, error) {
-		if end.Empty() {
-			var err error
-			if end, err = s.endInLog(ctx, log); err != nil {
-				return false, err
-			}
-		}
 		return true, s.place.Stop(ctx, end)
 	}, func(bool) {
 		s.readAt = time.Time{}
@@ -249,7 +233,6 @@ func (s *Stopping) End(ctx context.Context, log cluster.Log) {
 	}, "end")
 }
 
-// Take asks the cluster this one takes over to hand over to it, and writes its end once it says yes.
 func (s *Stopping) Take(ctx context.Context, from Peers, old cluster.ClusterID, to cluster.Follows) {
 	if from == nil || s.asking {
 		return
@@ -275,7 +258,6 @@ func (s *Stopping) Take(ctx context.Context, from Peers, old cluster.ClusterID, 
 	}()
 }
 
-// Waits is whether the cluster that is asked to hand over has closed for it.
 func (s *Stopping) Waits() bool { return s.waits }
 
 func SwitchTo(to cluster.Follows, slot string) cluster.Act {

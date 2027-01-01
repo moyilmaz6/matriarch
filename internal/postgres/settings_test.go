@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// A primary that keeps the higher value it was built with is replaced by another built the same way, without end.
 func TestANewPrimaryStartsOnWhatTheConfigAsksFor(t *testing.T) {
 	const memory = 1 << 30
 	yours := map[string]string{"max_connections": "60", "work_mem": "8MB"}

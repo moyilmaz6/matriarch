@@ -6,7 +6,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -401,7 +400,7 @@ func newPlace(read func() rendered.Config, creds aws.CredentialsProvider, sealed
 	return place.New(place.Config{
 		Places: func() place.Places {
 			now := read()
-			places := place.Places{Store: now.Archive.Store, RestoreFrom: now.Archive.RestoreFrom, Mark: rendered.FoundingMark(now), Name: now.Name, Built: now.Change.Built, Image: now.Postgres.Image}
+			places := place.Places{Store: now.Archive.Store, RestoreFrom: now.Archive.RestoreFrom, Mark: rendered.FoundingMark(now), Name: now.Name, Image: now.Postgres.Image}
 			if !now.Replicas() {
 				places.Endpoint = now.EndpointName()
 			}
@@ -558,11 +557,10 @@ func members(cfg rendered.Config, tlsConfig *tls.Config, log *slog.Logger) (*pee
 }
 
 func serving(change rendered.Change, tlsConfig *tls.Config, log *slog.Logger) (agent.Peers, error) {
-	name := cmp.Or(change.Follows, strings.TrimSuffix(change.FollowsMembers, controller.MembersService("")))
-	if name == "" {
+	if change.Follows == "" {
 		return nil, nil
 	}
-	return peers.New(peers.Config{Name: name, Members: change.FollowsMembers, TLS: tlsConfig}, log.With("follows", name))
+	return peers.New(peers.Config{Name: change.Follows, Members: change.FollowsMembers, TLS: tlsConfig}, log.With("follows", change.Follows))
 }
 
 type desiredFile struct{ path string }
@@ -885,12 +883,7 @@ func load(path string) (rendered.Config, error) {
 	if err != nil {
 		return rendered.Config{}, err
 	}
-	cfg, err := rendered.Parse(data)
-	if !cfg.Recover.Empty() {
-		// The lines of an old recovery are for the pods of v0.2.6 alone.
-		cfg.New, cfg.Recover, cfg.Archive.RestoreFrom, cfg.Archive.RestoreUntil = true, config.Recover{}, nil, config.Time{}
-	}
-	return cfg, err
+	return rendered.Parse(data)
 }
 
 func together(ctx context.Context, runs ...func(context.Context) error) error {

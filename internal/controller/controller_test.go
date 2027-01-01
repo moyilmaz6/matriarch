@@ -205,19 +205,13 @@ func TestLossIsWrittenOnceWithTheOldClustersUntil(t *testing.T) {
 
 type lostPlace struct {
 	Place
-	held   []cluster.Source
-	ends   []cluster.Stopped
-	chosen []cluster.ClusterID
-	err    error
+	held []cluster.Source
+	ends []cluster.Stopped
+	err  error
 }
 
 func (p *lostPlace) Holds(context.Context, cluster.ClusterID) (cluster.Holds, error) {
 	return cluster.Holds{}, p.err
-}
-
-func (p *lostPlace) Choose(_ context.Context, _ *cluster.Ambiguous, which cluster.ClusterID, _ cluster.LossAnswer) error {
-	p.chosen = append(p.chosen, which)
-	return nil
 }
 
 func (p *lostPlace) Stored(context.Context, cluster.Left) ([]cluster.Source, error) {
@@ -343,7 +337,6 @@ func TestNoKeyIsFreeWhileAnAgentMaySealWithIt(t *testing.T) {
 	}
 }
 
-// A rebuild cannot be undone, so nothing is written before a person had the whole time to take the answer back.
 func TestAnAnswerCountsOnlyAfterItsPauseAndForTheCurrentDatabase(t *testing.T) {
 	now := time.Now()
 	abc, err := cluster.NewMembership("a", "b", "c")
@@ -456,35 +449,5 @@ func TestAnAnswerCountsOnlyAfterItsPauseAndForTheCurrentDatabase(t *testing.T) {
 	store.err = cluster.ErrUnreachable
 	if _, err := c.recovery(t.Context(), answered(given), at, now.Add(time.Hour)); err == nil || len(store.ends) > 0 {
 		t.Errorf("the storage cannot be read: %v, ends %+v", err, store.ends)
-	}
-}
-
-// Taking the wrong one of two databases gives up everything the right one confirmed.
-func TestOnlyAPersonSaysWhichOfTwoDatabasesIsTheCurrentOne(t *testing.T) {
-	a := &cluster.Ambiguous{Name: "orders", After: "a", Could: []cluster.ClusterID{"b", "c"}}
-	u := config.Config{Name: "orders"}
-	u.Timing.RecoverAfter.Duration = time.Minute
-	c, store, _ := lostWith()
-	hear := func(question string) string {
-		t.Helper()
-		u.Recover = config.Recover{Question: question, By: "ops"}
-		if err := c.ambiguous(t.Context(), u, "", a); err != nil {
-			t.Fatal(err)
-		}
-		return c.choice
-	}
-	_, rest, _ := strings.Cut(hear(""), `for c, `)
-	_, rest, _ = strings.Cut(rest, `{question: "`)
-	code, _, _ := strings.Cut(rest, `"`)
-	slices.Reverse(a.Could)
-	if says := hear("k7f2"); !strings.Contains(says, code) || !strings.Contains(says, "none of these questions is k7f2") || len(store.chosen) > 0 {
-		t.Errorf("a code of neither: %s, chosen %v", says, store.chosen)
-	}
-	if says := hear(code); !strings.Contains(says, "database c is the current one") || len(store.chosen) > 0 {
-		t.Errorf("before the pause is over: %s, chosen %v", says, store.chosen)
-	}
-	c.pause.since = c.pause.since.Add(-time.Minute)
-	if hear(code); !slices.Equal(store.chosen, []cluster.ClusterID{"c"}) {
-		t.Errorf("chosen %v, want c", store.chosen)
 	}
 }

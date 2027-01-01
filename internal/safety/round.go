@@ -125,7 +125,6 @@ func lead(k Knowledge, h Hearsay) Decision {
 	return d
 }
 
-// MajorityStreams is whether this primary can confirm a write now.
 func MajorityStreams(k Knowledge) bool {
 	members := k.Log.Membership()
 	with := 1

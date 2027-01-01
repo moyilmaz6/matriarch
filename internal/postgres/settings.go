@@ -109,7 +109,6 @@ func (p *Postgres) matchSettings(control map[string]int64) error {
 	return nil
 }
 
-// lowerSettings keeps a new primary from starting on what the one it was built from ran, which a reload never lowers.
 func (p *Postgres) lowerSettings(control map[string]int64) error {
 	if err := p.matchSettings(control); err != nil {
 		return err

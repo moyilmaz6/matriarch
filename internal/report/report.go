@@ -102,7 +102,6 @@ type Loss struct {
 	SetAside []string          `json:"setAside"`
 }
 
-// Declaration is a machine that a person gave up.
 type Declaration struct {
 	Member cluster.MemberID
 	By     string
@@ -328,7 +327,6 @@ func WriteStatus(w io.Writer, r Report, now time.Time) error {
 	return json.NewEncoder(w).Encode(s)
 }
 
-// Closed is how long the application has to wait while a database moves into one of another size, which opens with its first full copy in the storage. It is a forecast, and nothing is decided by it.
 func Closed(last cluster.Copy, primary *cluster.StatusAnswer) string {
 	size := "The size of the database is not known"
 	if primary != nil && primary.DiskUsed > 0 {

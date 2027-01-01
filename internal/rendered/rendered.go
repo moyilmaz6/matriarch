@@ -24,8 +24,6 @@ type Change struct {
 	FollowsMembers string `json:"followsMembers"`
 	TakesOver      string `json:"takesOver"`
 	CountImage     string `json:"countImage"`
-	// Stop is what v0.2.6 writes. Nothing reads it any more.
-	Stop bool `json:"stop"`
 }
 
 func Parse(data []byte) (Config, error) {
@@ -44,9 +42,7 @@ func FoundingMark(cfg Config) string {
 		Store        string      `json:"store"`
 		RestoreFrom  []string    `json:"restoreFrom"`
 		RestoreUntil config.Time `json:"restoreUntil"`
-		Lost         []string    `json:"lost"`
-		By           string      `json:"by"`
-	}{cfg.Name, cfg.Archive.Store, cfg.Archive.RestoreFrom, cfg.Archive.RestoreUntil, nil, ""}
+	}{cfg.Name, cfg.Archive.Store, cfg.Archive.RestoreFrom, cfg.Archive.RestoreUntil}
 	if cfg.Change.Built {
 		lines.RestoreFrom, lines.RestoreUntil = nil, config.Time{}
 	}

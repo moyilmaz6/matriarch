@@ -3,7 +3,7 @@
 
 It breaks a database in an order of events and checks what Matriarch promises. An ORDER is one of KNOWN. --events runs exactly that list.
 --seed runs random orders until M minutes have passed. Without any of them it runs every known order, then random ones. A seed always gives the same lists.
-An order that begins with released makes its database with that version. Machines are 0, 1 and 2; 0 is the one whose Postgres takes the writes, again means the same as last time, and old means every machine of the database that a planned change replaces. EVENTS says what each event does. Needs docker, mise, kubectl and helm.
+Machines are 0, 1 and 2; 0 is the one whose Postgres takes the writes, again means the same as last time, and old means every machine of the database that a planned change replaces. EVENTS says what each event does. Needs docker, mise, kubectl and helm.
 """
 
 import argparse
@@ -26,7 +26,6 @@ import kubernetes as k
 
 from gate import say
 
-RELEASED = "ghcr.io/moyilmaz6/matriarch:0.2.6"
 BOUND = 420
 STORED_WITHIN = 5
 UNTOUCHED = 100
@@ -49,7 +48,6 @@ KNOWN = {
     "stale-answer": "freeze:1+2,declare,release,serving,freeze:again,lost,nothing,release,serving,freeze:again,lost,nothing,healthy",
     "last-copy": "no-storage,cut:1+2,tried,wipe:0,lost,release,healthy",
     "silent": "freeze:1,replaced,release,healthy",
-    "versions": "released,wipe:1+2,answer,healthy,upgrade,built,midway,ours,healthy,released,healthy,wipe:1,ours,healthy,wipe:1+2,answer,healthy",
 }
 
 WRITER = r'''
@@ -146,9 +144,6 @@ class Order:
             self.happened("start")
             try:
                 self.delete(OBJECTS + ",pvc", *OF_DATABASE)
-                older = self.events[0] == "released"
-                if older:
-                    self.do("released")
                 self.apply()
                 k.WRITER = WRITER
                 k.start_client()
@@ -156,7 +151,7 @@ class Order:
                 self.healthy()
             except Broken as broken:
                 raise RuntimeError(f"the database never started: {broken}") from broken
-            for event in self.events[older:]:
+            for event in self.events:
                 self.do(event)
             self.happened("end")
             self.healthy()
@@ -512,8 +507,6 @@ EVENTS = {
     "release": ("frozen and cut off machines return", Order.release),
     "kill": ("the pod that takes the writes is deleted", Order.kill),
     "restart": ("the operator's pod is deleted", lambda o: k.kubectl("delete", "pod", k.operator_pod(), "--ignore-not-found", "--grace-period=1", "--wait=false", ns=k.OPERATOR_NS)),
-    "released": (f"Matriarch becomes {RELEASED}", lambda o: k.set_operator_image(RELEASED)),
-    "ours": ("Matriarch becomes this build", lambda o: k.set_operator_image(k.IMAGE)),
     "no-storage": ("storage stands still", Order.no_storage),
     "storage": ("storage returns", Order.storage),
     "objects": ("everything but the disks is deleted from Kubernetes", lambda o: o.delete(OBJECTS, *OF_DATABASE)),
@@ -590,7 +583,7 @@ def main():
     signal.signal(signal.SIGTERM, g.interrupted)
     k.work = tempfile.mkdtemp(prefix=f"mtr-gate-chaos-{g.RUN}-")
     k.kubeconfig = os.path.join(k.work, "kubeconfig")
-    k.IMAGES += [k.OLD_IMAGE, RELEASED]
+    k.IMAGES += [k.OLD_IMAGE]
     results, gaps = [], []
     try:
         k.prepare("")

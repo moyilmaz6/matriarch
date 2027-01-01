@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -107,7 +105,6 @@ func podsRun(t *testing.T, cfg config.Config) (pods rendered.Config, refused str
 	return pods, ""
 }
 
-// Everything in Kubernetes can be lost, and the file at hand can be older than the database.
 func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 	id := func(c string) cluster.ClusterID { return cluster.ClusterID(strings.Repeat(c, 32)) }
 	three, err := cluster.NewMembership("x", "y", "z")
@@ -117,7 +114,6 @@ func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 	for name, tc := range map[string]struct {
 		births  string
 		restore string
-		recover bool
 		want    string
 		refused bool
 	}{
@@ -126,9 +122,8 @@ func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 		"recovered":                {births: "a recovered:b", want: "b"},
 		"recovered twice":          {births: "a recovered:b recovered:c", want: "c"},
 		"recovered, then upgraded": {births: "a recovered:b upgraded:c", want: "c"},
-		"the file no longer says it was restored":           {births: "restored:a", want: "a"},
-		"the file still holds the lines of an old recovery": {births: "a recovered:b", restore: "a", recover: true, want: "b"},
-		"the file restores another one over the name":       {births: "a", restore: "f", refused: true},
+		"the file no longer says it was restored":     {births: "restored:a", want: "a"},
+		"the file restores another one over the name": {births: "a", restore: "f", refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := s3test.NewServer()
@@ -157,12 +152,13 @@ func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 					lines.Name, lines.Change.Built = config.ClusterName("orders", n), true
 					born.From, born.Follows = cluster.Folder(older.Archive.Store, last), true
 				}
+				born.Name = lines.Name
 				p := placeUnder(t, lines)
 				err := p.Claim(t.Context(), born)
 				if last != "" {
 					err = errors.Join(err, p.Stop(t.Context(), cluster.Stopped{Cluster: last, HandedTo: born.Cluster}))
 				}
-				err = errors.Join(err, p.Found(t.Context(), cluster.Founded{Cluster: born.Cluster}))
+				err = errors.Join(err, p.Found(t.Context(), cluster.Founded{Cluster: born.Cluster}), p.Open(t.Context(), cluster.Opened{Cluster: born.Cluster}))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -170,9 +166,6 @@ func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 			}
 			if tc.restore != "" {
 				older.Archive.RestoreFrom = folder(tc.restore)
-			}
-			if tc.recover {
-				older.Recover = config.Recover{Lost: []string{"y", "z"}, By: "ops"}
 			}
 			pods, why := podsRun(t, older)
 			if refused := strings.Contains(why, "give it a new name"); refused || tc.refused || why != "" {
@@ -191,21 +184,5 @@ func TestAnOlderFileRunsTheNewestDatabase(t *testing.T) {
 				t.Fatalf("an empty disk of %s does %+v with database %q, want it filled from %q", pods.Name, d.Steps, state.Identity.Cluster, id(tc.want))
 			}
 		})
-	}
-}
-
-// Taken for a restore, or for no founding at all, they keep the database from being rebuilt when its machines are lost.
-func TestTheLinesOfAnOldRecoveryAreNothingToThisVersion(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	old := `{"name":"orders","new":false,"recover":{"lost":["y","z"],"by":"ops"},"archive":{"store":"http://s3.test/bucket","restoreFrom":["http://s3.test/bucket/` + strings.Repeat("a", 32) + `"],"key":"k"},"app":{"passwordSecret":"p"},"certificates":{"issuer":{"name":"i"}},"members":"orders-members","change":{"stop":false}}`
-	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := intent(cfg); got.Kind != founding.DayOne || got.Name != "orders" {
-		t.Fatalf("the agent sets out to %+v", got)
 	}
 }

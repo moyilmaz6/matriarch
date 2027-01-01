@@ -17,7 +17,6 @@ const NotAskedAgain = "the switch was not asked for again within twice primaryLo
 
 func (c Closed) closed() bool { return c.Act != "" && !c.Cancelled }
 
-// SwitchConfirmed is false while a hand-over is in the log and may still be lost with it.
 func SwitchConfirmed(k Knowledge) bool {
 	at := k.Log.SwitchAt()
 	return at == 0 || confirmedAt(k, at)

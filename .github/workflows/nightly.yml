@@ -53,7 +53,7 @@ jobs:
           ASKED: ${{ inputs.chaos }}
         run: |
           seeds=$(for i in 1 2 3 4; do printf ';--seed %s%s --minutes 30' "$GITHUB_RUN_NUMBER" "$i"; done)
-          echo "${ASKED:=upgrade mid-upgrade;storage-alone mid-rebuild;older-file stale-answer versions;last-copy silent;storage-mid-upgrade two-rebuilds$seeds}"
+          echo "${ASKED:=upgrade mid-upgrade;storage-alone mid-rebuild;older-file stale-answer;last-copy silent;storage-mid-upgrade two-rebuilds$seeds}"
           jq -nrc --arg asked "$ASKED" '"arguments=" + ($asked | split(";") | tojson)' >> "$GITHUB_OUTPUT"
 
   chaos:
@@ -72,7 +72,7 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install: false
-      - run: for image in postgres:19.0 postgres:18 versity/versitygw:v1.10.0 ghcr.io/moyilmaz6/matriarch:0.2.6; do docker pull -q "$image"; done
+      - run: for image in postgres:19.0 postgres:18 versity/versitygw:v1.10.0; do docker pull -q "$image"; done
       - run: python3 -B gate/chaos.py $ARGUMENTS
         env:
           ARGUMENTS: ${{ matrix.arguments }}

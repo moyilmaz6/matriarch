@@ -1121,7 +1121,6 @@ func TestTheSwitchIsTheServingClustersYes(t *testing.T) {
 	}
 }
 
-// One machine's disk can be lost with its log, so its hand-over counts only once the store holds it.
 func TestOneMemberHandsOverOnlyWhatTheStoreHolds(t *testing.T) {
 	end := cluster.Position(0x5000)
 	alone := leader(members("a"), end)

@@ -33,7 +33,6 @@ func placeOf(t *testing.T, places Places) *Place {
 	}, nil, slog.New(slog.DiscardHandler))
 }
 
-// A store that lets a record be written again lets two databases both believe they came first.
 func TestAStoreThatTakesASecondWriteIsRefused(t *testing.T) {
 	server := s3test.NewServer()
 	defer server.Close()

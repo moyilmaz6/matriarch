@@ -11,7 +11,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/founding"
 )
 
-// Hear says in one sentence why an answer in the file does nothing. It says nothing about one that fits.
 func Hear(q founding.Question, asks bool, r config.Recover) string {
 	lost, missing := slices.Sorted(slices.Values(r.Lost)), make([]string, len(q.Missing))
 	for i, id := range q.Missing {
@@ -35,7 +34,6 @@ func Hear(q founding.Question, asks bool, r config.Recover) string {
 	return "The lines under recover do nothing: " + why + "."
 }
 
-// Question is a question as a person reads it, with the line that answers it.
 func Question(q founding.Question) string {
 	quoted, said := make([]string, len(q.Missing)), make([]string, len(q.Missing))
 	for i, id := range q.Missing {
@@ -64,7 +62,6 @@ func Question(q founding.Question) string {
 	return b.String()
 }
 
-// Does is what the answer does, without its full stop.
 func Does(q founding.Question) string {
 	from := "the storage at " + q.Source.Place
 	if q.Source.Member != "" {

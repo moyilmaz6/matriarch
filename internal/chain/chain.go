@@ -1,4 +1,3 @@
-// Package chain reads from the store's records which database is current and what a rebuild of it starts from.
 package chain
 
 import (
@@ -11,27 +10,25 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-var ErrOver = fmt.Errorf("%w: the last one ended and nothing came after it", cluster.ErrNoCurrent)
+var (
+	ErrOver  = fmt.Errorf("%w: the last one ended and nothing came after it", cluster.ErrNoCurrent)
+	ErrOlder = fmt.Errorf("%w: an older version of Matriarch made this one, and this version does not run it. Nothing of it is touched. Give the new database a new name", cluster.ErrNoCurrent)
+)
 
-// Record is what the store holds of one database. Err says that a part of it does not open.
 type Record struct {
 	Birth   cluster.Identity
 	Founded cluster.Founded
 	Opened  bool
 	End     cluster.Stopped
-	Next    cluster.ClusterID
 	Err     error
 }
 
-// Records is what the store says of every database. Births are by the mark each was claimed under; one that the key does not open is empty, and Shut says why. Names is which first birth a person said is a name's.
 type Records struct {
 	Births map[string]cluster.Identity
 	Of     map[cluster.ClusterID]Record
-	Names  map[string]cluster.ClusterID
 	Shut   error
 }
 
-// line is a first birth and every database that came after it. With an error it goes as far as the store tells.
 type line struct {
 	walked []cluster.Identity
 	err    error
@@ -47,7 +44,6 @@ func (r Records) births() []cluster.Identity {
 	return births
 }
 
-// lines begins one at each birth of the name that came after no other database and got its first copy.
 func (r Records) lines(name string) []line {
 	var lines []line
 	for _, b := range r.births() {
@@ -58,14 +54,15 @@ func (r Records) lines(name string) []line {
 	return lines
 }
 
-// walk goes from each end to the next database; the last one has no end and is current.
 func (r Records) walk(first cluster.Identity) line {
 	walked, births := []cluster.Identity{first}, r.births()
 	for {
 		at := walked[len(walked)-1]
-		end, err := r.end(at.Cluster)
+		end, err := r.Of[at.Cluster].End, r.Of[at.Cluster].Err
 		i := slices.IndexFunc(births, func(b cluster.Identity) bool { return b.Cluster == end.HandedTo })
 		switch {
+		case at.Name == "":
+			return line{walked, fmt.Errorf("%w: %s", ErrOlder, at.Cluster)}
 		case err != nil || end.Empty():
 			return line{walked, err}
 		case end.HandedTo == "":
@@ -82,7 +79,6 @@ func (r Records) walk(first cluster.Identity) line {
 	}
 }
 
-// Current is every database of a name, and the last one is the current one.
 func (r Records) Current(name string) ([]cluster.Identity, error) {
 	var current [][]cluster.Identity
 	var over error
@@ -99,17 +95,14 @@ func (r Records) Current(name string) ([]cluster.Identity, error) {
 	if len(current) == 0 {
 		return nil, errors.Join(over, r.Shut)
 	}
-	return r.pick(name, current)
+	return one(name, current)
 }
 
-// Named is how a cluster finds its own database: by its name, by what it claimed, and by what its disk holds.
 type Named struct {
 	Endpoint, Name string
-	Built          bool
 	Claimed, Has   cluster.ClusterID
 }
 
-// Own is a name's databases up to the last one that runs under the cluster's own name. One that is still being built stands alone.
 func (r Records) Own(n Named) ([]cluster.Identity, error) {
 	has := cmp.Or(n.Has, n.Claimed)
 	var found [][]cluster.Identity
@@ -117,6 +110,8 @@ func (r Records) Own(n Named) ([]cluster.Identity, error) {
 	for _, l := range r.lines(n.Endpoint) {
 		own := l.walked[:n.last(l.walked)]
 		switch {
+		case errors.Is(l.err, ErrOlder):
+			return nil, l.err
 		case l.err != nil && !errors.Is(l.err, cluster.ErrNoCurrent):
 			failed = errors.Join(failed, l.err)
 		case Includes(own, has):
@@ -135,20 +130,34 @@ func (r Records) Own(n Named) ([]cluster.Identity, error) {
 	case len(found) == 0:
 		return nil, r.Shut
 	}
-	return r.pick(n.Endpoint, found)
+	return one(n.Endpoint, found)
+}
+
+func one(name string, lines [][]cluster.Identity) ([]cluster.Identity, error) {
+	if len(lines) > 1 {
+		return nil, fmt.Errorf("%w: %s and %s are both named %s", cluster.ErrNoCurrent, lines[0][0].Cluster, lines[1][0].Cluster, name)
+	}
+	return lines[0], nil
+}
+
+func (n Named) last(walked []cluster.Identity) int {
+	for i := len(walked); i > 0; i-- {
+		if walked[i-1].Name == n.Name {
+			return i
+		}
+	}
+	return 0
 }
 
 func Includes(line []cluster.Identity, id cluster.ClusterID) bool {
 	return slices.ContainsFunc(line, func(b cluster.Identity) bool { return b.Cluster == id })
 }
 
-// State is the last database of a line as its records say it.
 func (r Records) State(line []cluster.Identity) cluster.PlaceState {
 	of := r.Of[line[len(line)-1].Cluster]
 	return cluster.PlaceState{Reachable: true, Identity: of.Birth, Founded: of.Founded, Stopped: of.End, Rebuild: r.rebuild(line)}
 }
 
-// rebuild is the rebuild that the last database of a line still is, if an answer named it.
 func (r Records) rebuild(line []cluster.Identity) cluster.Rebuild {
 	last := len(line) - 1
 	if last < 1 {
@@ -164,12 +173,11 @@ func (r Records) rebuild(line []cluster.Identity) cluster.Rebuild {
 	return cluster.Rebuild{Cluster: line[last].Cluster, After: after, Answer: answer, Left: left}
 }
 
-// Left says what a rebuild that comes after the last of these starts from: the last one that may have taken writes, and every copy of it that was begun after.
 func (r Records) Left(before []cluster.Identity) cluster.Left {
 	var left cluster.Left
 	var copies []cluster.Identity
 	for i, b := range before {
-		opened := r.Opened(b.Cluster)
+		opened := r.Of[b.Cluster].Opened
 		switch {
 		case opened:
 			left.Last, left.Lost, left.Half, copies = b, nil, cluster.Half{}, nil
@@ -195,7 +203,6 @@ func (r Records) Left(before []cluster.Identity) cluster.Left {
 	return left
 }
 
-// Over is whether a database ended and another one was born from it.
 func (r Records) Over(id cluster.ClusterID) bool {
 	return !r.Of[id].End.Empty() && slices.ContainsFunc(r.births(), func(b cluster.Identity) bool { return b.FromCluster == id || b.TakesOver == id })
 }

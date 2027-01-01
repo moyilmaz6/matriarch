@@ -85,7 +85,6 @@ type Place interface {
 	Stored(ctx context.Context, left cluster.Left) ([]cluster.Source, error)
 	Stopped(ctx context.Context, id cluster.ClusterID) (cluster.Stopped, error)
 	Stop(ctx context.Context, end cluster.Stopped) error
-	Choose(ctx context.Context, a *cluster.Ambiguous, which cluster.ClusterID, answer cluster.LossAnswer) error
 }
 
 type Cable interface {
@@ -416,7 +415,7 @@ func (c *Cluster) observe(ctx context.Context, desired rendered.Config) (houseke
 		return k, day, errors.New("the config and the one the controller started with differ in whether they make a replica install")
 	}
 	k.Members, k.Replicas = desired.Instances, desired.Replica.Instances
-	k.Follows = desired.Change.FollowsMembers != ""
+	k.Follows = desired.Change.Follows != ""
 	k.Declared, k.Recovery.Before = c.part.lost, c.part.before
 	c.seen = seen{cfg: desired, cutOff: map[string]bool{}, strays: map[string]kube.Claim{}}
 	member, replica := Selector(c.cfg.Name, ComponentMember), Selector(c.cfg.Name, ComponentReplica)
@@ -897,7 +896,6 @@ func diskOf(s housekeeping.Slot, node string, late bool) founding.Disk {
 	return d
 }
 
-// rebuildSource is where the rebuild starts from, as far as it is read.
 func (c *Cluster) rebuildSource(k housekeeping.Knowledge, read placeRead) cluster.Source {
 	sources, left := slices.Clone(read.sources), read.place.Rebuild.Left
 	for _, s := range k.Slots {
@@ -912,7 +910,6 @@ func (c *Cluster) rebuildSource(k housekeeping.Knowledge, read placeRead) cluste
 	return best
 }
 
-// stranded names what a cluster that is still being built lost when it cannot be finished without it.
 func stranded(k housekeeping.Knowledge, v housekeeping.View, place cluster.PlaceState, unanswered map[cluster.MemberID]bool) []string {
 	var lost []string
 	birth := place.Identity

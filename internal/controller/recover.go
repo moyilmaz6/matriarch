@@ -17,14 +17,12 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/report"
 )
 
-// looked is what a cluster saw in its last round.
 type looked struct {
 	view  housekeeping.View
 	disks []founding.Disk
 	whole bool
 }
 
-// half is how far an upgrade that is being built follows a database.
 func (l looked) half(follows cluster.ClusterID) cluster.Half {
 	p := l.view.Primary
 	if p == nil || p.Applied == 0 || p.Follows.Cluster != follows {
@@ -33,21 +31,18 @@ func (l looked) half(follows cluster.ClusterID) cluster.Half {
 	return cluster.Half{Cluster: p.Status.Cluster, History: cluster.History{Term: p.Follows.Term, End: p.Applied}}
 }
 
-// pause is since when the answer to one question stands in the file, and what was last said about it. An operator that restarts waits again.
 type pause struct {
 	question string
 	since    time.Time
 	said     string
 }
 
-// recovery is what the answer in the file does in this round.
 type recovery struct {
 	asks, note string
 	lost       []cluster.MemberID
 	ended      bool
 }
 
-// passed is when an answer that fits takes effect, and whether it does now.
 func (c *Controller) passed(u config.Config, question string, now time.Time) (time.Time, bool) {
 	if c.pause.question != question || c.pause.since.IsZero() {
 		c.pause = pause{question: question, since: now}
@@ -151,7 +146,6 @@ func (c *Controller) recovery(ctx context.Context, u config.Config, at line, now
 	return recovery{ended: true}, nil
 }
 
-// after names the database that comes after one that was lost, the same however often its end is tried.
 func after(id cluster.ClusterID) cluster.ClusterID {
 	sum := sha256.Sum256([]byte(id))
 	return cluster.ClusterID(hex.EncodeToString(sum[:])[:32])

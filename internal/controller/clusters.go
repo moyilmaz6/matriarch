@@ -44,7 +44,6 @@ type Controller struct {
 	serving          *Cluster
 	refusal, refused string
 	storeUnread      bool
-	choice           string
 	pause            pause
 }
 
@@ -96,7 +95,6 @@ type objects struct {
 	last         rendered.Config
 }
 
-// line is which cluster serves, which one its end already names, and every birth the store holds by its cluster's number. Of the chain, last counts the databases up to the newest one that may take writes. Beside is what may take writes too and is no part of the chain.
 type line struct {
 	serving, named int
 	chain          []cluster.Identity
@@ -110,7 +108,6 @@ func (at line) rebuilds() bool {
 	return at.last < len(at.chain) && at.chain[len(at.chain)-1].Rebuilds()
 }
 
-// removal is why a cluster goes, and which one must be heard serving first when it was being built to come after it.
 type removal struct{ why, from string }
 
 type steps struct {
@@ -244,12 +241,10 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 	at := line{serving: 1, records: records}
 	if !u.Replicas() {
 		if at, err = c.stand(u, clusters, records); err != nil {
-			return c.ambiguous(readCtx, u, fingerprint, err)
+			return err
 		}
 	}
-	c.choose("", "")
-	runs, err := restores(u, c.cfg.Name, clusters[1].last, at)
-	if err != nil {
+	if err := restores(u, clusters[1].last, at); err != nil {
 		c.now = before
 		c.refuse(ctx, fingerprint, err)
 		return fmt.Errorf("read the desired state: %w", err)
@@ -270,8 +265,6 @@ func (c *Controller) round(ctx context.Context) (failed error) {
 			return err
 		}
 	}
-	u = runs
-	c.now = u
 	s := at.serving
 	abandoned := at.abandoned(clusters)
 	st, err := c.decide(readCtx, u, clusters, at)
@@ -416,7 +409,6 @@ func number(name, clusterName string) (int, bool) {
 
 func (c *Controller) stand(u config.Config, clusters map[int]objects, records chain.Records) (line, error) {
 	w := c.handed(u)
-	nameBirths(w, records.Births, clusters)
 	at := line{serving: 1, records: records, births: numbered(w, records.Births), beside: map[int]cluster.ClusterID{}}
 	current, err := records.Current(w.EndpointName())
 	first := records.Of[c.running(w.Name)].Birth
@@ -435,7 +427,7 @@ func (c *Controller) stand(u config.Config, clusters map[int]objects, records ch
 		return at, nil
 	}
 	at.chain, at.last = current, len(current)
-	for at.last > 1 && !records.Opened(current[at.last-1].Cluster) {
+	for at.last > 1 && !records.Of[current[at.last-1].Cluster].Opened {
 		at.last--
 	}
 	numbers := make([]int, len(current))
@@ -458,14 +450,13 @@ func (c *Controller) stand(u config.Config, clusters map[int]objects, records ch
 		case b.Endpoint != w.EndpointName() || !of.End.Empty() || chain.Includes(current, b.Cluster):
 		case of.Err != nil:
 			return at, fmt.Errorf("read whether folder %s may take writes: %w", b.Cluster, of.Err)
-		case records.Opened(b.Cluster):
+		case records.Of[b.Cluster].Opened:
 			at.beside[numberOf(w.Name, b)] = b.Cluster
 		}
 	}
 	return at, nil
 }
 
-// keeps says why a cluster stays although the config does not run it: something in it may hold writes that nothing came after.
 func (at line) keeps(name string, n int) string {
 	birth, has := at.births[n]
 	switch id := at.beside[n]; {
@@ -477,7 +468,6 @@ func (at line) keeps(name string, n int) string {
 	return ""
 }
 
-// abandoned is every build that was given up: born, named by no end, and nothing of it left in Kubernetes. No end will ever name it.
 func (at line) abandoned(clusters map[int]objects) []cluster.ClusterID {
 	var gone []cluster.ClusterID
 	for n, b := range at.births {
@@ -503,7 +493,6 @@ func (at line) current(name string) int {
 	return numberOf(name, at.chain[len(at.chain)-1])
 }
 
-// before is the current database and every one that led to it.
 func (at line) before() (current cluster.ClusterID, before []cluster.ClusterID) {
 	for _, b := range at.chain {
 		if current != "" {
@@ -514,7 +503,6 @@ func (at line) before() (current cluster.ClusterID, before []cluster.ClusterID) 
 	return current, before
 }
 
-// numbered is every birth by its cluster's number. One that cannot be read is empty.
 func numbered(u config.Config, births map[string]cluster.Identity) map[int]cluster.Identity {
 	all := map[int]cluster.Identity{}
 	for _, b := range births {
@@ -567,9 +555,7 @@ func render(u config.Config, n int, o objects, birth cluster.Identity) rendered.
 			}
 		}
 	}
-	if n == 1 {
-		keepRecovery(&r, last)
-	} else {
+	if n > 1 {
 		r.New, r.Change.Built = true, true
 		r.Archive.RestoreFrom, r.Archive.RestoreUntil = nil, config.Time{}
 		if birth.FromCluster != "" {
@@ -581,6 +567,18 @@ func render(u config.Config, n int, o objects, birth cluster.Identity) rendered.
 
 func foundingMark(u config.Config, n int) string {
 	return rendered.FoundingMark(render(u, n, objects{}, cluster.Identity{}))
+}
+
+func restores(u config.Config, last rendered.Config, at line) error {
+	_, claimed := at.records.Births[foundingMark(u, 1)]
+	switch {
+	case u.Replicas() || claimed:
+	case last.Name != "" && rendered.FoundingMark(last) != foundingMark(u, 1):
+		return fmt.Errorf("%w: archive.restoreFrom and archive.restoreUntil are the lines the database was founded under: they stay as they are", config.ErrInvalid)
+	case len(at.chain) > 0 && len(u.Archive.RestoreFrom) > 0:
+		return fmt.Errorf("%w: the storage already holds a database named %s, and a restore makes a new one: give it a new name", config.ErrInvalid, u.EndpointName())
+	}
+	return nil
 }
 
 func mode(instances int) string {
@@ -785,7 +783,6 @@ func (c *Controller) decide(ctx context.Context, u config.Config, clusters map[i
 	return st, nil
 }
 
-// buildOf is what a build was begun as: its birth, or what its config says until it has one.
 func buildOf(birth cluster.Identity, last rendered.Config) cluster.Identity {
 	if !birth.Empty() {
 		return birth
@@ -798,7 +795,6 @@ func buildOf(birth cluster.Identity, last rendered.Config) cluster.Identity {
 	return birth
 }
 
-// kind is how a build comes after the current database: it follows its log, moves from it, or goes back to the one before it.
 func kind(b cluster.Identity) string {
 	switch b.TakesOver {
 	case "":
@@ -816,11 +812,9 @@ func folderKept(h cluster.Holds) bool { return !h.Newest.Empty() }
 
 func (c *Controller) building(u config.Config, n int, o objects, b cluster.Identity, serving rendered.Config, major int) (rendered.Config, part) {
 	r := render(u, n, o, b)
-	r.Change.FollowsMembers = serving.Members
+	r.Change.Follows, r.Change.FollowsMembers = serving.Name, serving.Members
 	p := part{major: b.Major}
 	switch kind(b) {
-	case "follows":
-		r.Change.Follows = serving.Name
 	case "moves":
 		r.Change.TakesOver = cluster.Folder(u.Archive.Store, b.TakesOver)
 	case "back":
@@ -1068,14 +1062,12 @@ func (c *Controller) refuse(ctx context.Context, fingerprint string, err error) 
 
 func (c *Controller) Current(now time.Time) report.Report {
 	c.mu.Lock()
-	run, why, fingerprint, choice, unread, unknown := c.serving, c.refusal, c.refused, c.choice, c.storeUnread, report.NoReport
+	run, why, fingerprint, unread, unknown := c.serving, c.refusal, c.refused, c.storeUnread, report.NoReport
 	if unread {
 		unknown = storeUnread
 	}
 	c.mu.Unlock()
 	switch {
-	case choice != "":
-		return report.Make(report.Round{At: now, Config: fingerprint, Question: choice})
 	case why != "":
 		return refused(now, fingerprint, why)
 	case run == nil:

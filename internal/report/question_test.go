@@ -13,7 +13,6 @@ func lost(ids ...cluster.MemberID) founding.Question {
 	return founding.Question{Loss: founding.Loss{Database: "db", Missing: ids}, Where: make([]string, len(ids)), Rebuilds: true}
 }
 
-// Someone reads this once, at the worst moment: without the line, the warning or the half-built upgrade they lose writes they could have kept.
 func TestTheQuestionSaysHowToAnswerItAndWhatIsLost(t *testing.T) {
 	repairs, half := lost("c"), lost("b", "c")
 	repairs.Repairs, repairs.Rebuilds = []cluster.MemberID{"b"}, false

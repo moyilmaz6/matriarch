@@ -126,7 +126,6 @@ func (c *Cable) take(ctx context.Context, place string, client *seal.Store, star
 	return key, putOnce(ctx, client, key, body, true)
 }
 
-// CopyAhead stores the blocks of a disk that is at rest, so that the first copy its database takes stores only what changed since. It is no copy itself.
 func (c *Cable) CopyAhead(ctx context.Context) error {
 	place, err := c.place(ctx, "")
 	if err != nil {

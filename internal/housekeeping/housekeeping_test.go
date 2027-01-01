@@ -136,7 +136,6 @@ func TestNeverMoreDisksThanOneAboveDesired(t *testing.T) {
 	}
 }
 
-// The application cannot reach its database with the password or the certificate of another one.
 func TestTheApplicationSecretIsMadeAgainWhateverItIsBehind(t *testing.T) {
 	abc := members("a", "b", "c")
 	for secret, want := range map[housekeeping.Secret]bool{housekeeping.Missing: true, housekeeping.Behind: true, housekeeping.Made: false} {
@@ -149,7 +148,6 @@ func TestTheApplicationSecretIsMadeAgainWhateverItIsBehind(t *testing.T) {
 	}
 }
 
-// A new disk put on the only machine another copy's disk can use leaves that copy without a place for ever.
 func TestANewDiskWaitsForTheCopiesThatHaveTheirMachine(t *testing.T) {
 	k := whole(3)
 	for i := range 3 {
@@ -365,7 +363,6 @@ func TestAskedReplacementRemovesTheAsker(t *testing.T) {
 	expect(t, k, remove("b", -1))
 }
 
-// A rebuild that runs out of slots never starts, and one that frees the wrong slot loses the newest writes.
 func TestARebuildFreesOnlySlotsItDoesNotRead(t *testing.T) {
 	five := members("a", "b", "c", "d", "e")
 	old := func(id cluster.MemberID) *cluster.StatusAnswer { return answer(id, five, cluster.Standby) }

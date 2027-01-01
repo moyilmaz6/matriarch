@@ -66,7 +66,6 @@ func (d Decision) Waits() string {
 	return ""
 }
 
-// Refused is why the founding stands still, and whether it does for good.
 func (d Decision) Refused() (why string, forGood bool) {
 	for _, s := range d.Steps {
 		switch s := s.(type) {
@@ -79,7 +78,6 @@ func (d Decision) Refused() (why string, forGood bool) {
 	return "", false
 }
 
-// Works is false while every step only says something.
 func (d Decision) Works() bool {
 	return slices.ContainsFunc(d.Steps, func(s Step) bool {
 		switch s.(type) {
@@ -108,7 +106,6 @@ type Ahead struct {
 	Filled bool
 }
 
-// CopyAhead stores what the disk holds, so that the first copy of the new database has little left to store once the old one has closed.
 type CopyAhead struct{}
 
 type Hold struct{}
@@ -155,7 +152,6 @@ type Wait struct{ Why string }
 
 type Refuse struct{ Why string }
 
-// GiveUp is a refusal of a build that can never finish; another one is built.
 type GiveUp struct{ Why string }
 
 func (Claim) step()           {}

@@ -1,10 +1,8 @@
 package controller
 
 import (
-	"encoding/json"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/moyilmaz6/matriarch/config"
 	"github.com/moyilmaz6/matriarch/internal/chain"
@@ -13,7 +11,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/rendered"
 )
 
-// Keeping a build that cannot be finished holds an upgrade up for ever, and removing one the old database handed over to loses the database.
 func TestABuildIsReplacedWhenItCannotBeFinishedAndKeptOnceItMayServe(t *testing.T) {
 	u := config.Default()
 	u.Name, u.New, u.Archive.Store, u.Instances, u.Postgres.Image = "orders", true, "s", 3, "pg:18"
@@ -64,7 +61,6 @@ func TestABuildIsReplacedWhenItCannotBeFinishedAndKeptOnceItMayServe(t *testing.
 	}
 }
 
-// A lower number does not say that a database ended: v0.2.6 could rebuild an old one beside the newest. And a new one still needs the old one until it serves.
 func TestAnOldDatabaseIsRemovedOnlyOnceItEndedAndTheNewestServes(t *testing.T) {
 	u := config.Default()
 	u.Name, u.Archive.Store, u.Instances, u.Postgres.Image = "orders", "s", 3, "pg:18"
@@ -96,47 +92,6 @@ func TestAnOldDatabaseIsRemovedOnlyOnceItEndedAndTheNewestServes(t *testing.T) {
 	}
 }
 
-// During an update the pods of v0.2.6 read what this version renders. They refuse a field they do not know, and the lines of an old recovery tell them which database they are.
-func TestPodsOfV026GoOnWithTheConfigThisVersionRenders(t *testing.T) {
-	const v026 = `{"name":"db","endpoint":"db","new":false,"instances":3,"recover":{"lost":["b","c"],"by":"ops"},"postgres":{"image":"postgres:19.0","storage":"10Gi","storageClass":"","cpu":"1","memory":"2Gi","settings":null,"extensions":null},"archive":{"store":"http://s3.test/bucket","restoreFrom":["http://s3.test/bucket/0123456789abcdef0123456789abcdef"],"restoreUntil":"0001-01-01T00:00:00Z","copyEvery":"24h0m0s","keep":"168h0m0s","hold":"3Gi","credentials":"","key":"k","authority":""},"reads":{"maxLag":"10s"},"replica":{"instances":0,"endpoint":"","writeName":""},"timing":{"primaryLost":"4s","replaceAfter":"30m0s","rebuildEvery":"168h0m0s"},"app":{"passwordSecret":"p"},"certificates":{"issuer":{"name":"i","kind":"Issuer"}},"kubernetes":{"namespace":"","image":"","spreadOver":"topology.kubernetes.io/zone","serviceAccountName":""},"members":"db-members","change":{"built":false,"follows":"","followsMembers":"","takesOver":"","countImage":"","stop":false}}`
-	r, err := rendered.Parse([]byte(v026))
-	if err != nil {
-		t.Fatal(err)
-	}
-	u := r.Config
-	u.New, u.Recover, u.Archive.RestoreFrom, u.Timing.RecoverAfter = true, config.Recover{}, nil, config.Duration{Duration: time.Minute}
-	ours, err := json.Marshal(render(u, 1, objects{last: r}, cluster.Identity{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(ours) != v026 {
-		t.Fatalf("this version renders\n%s\nand v0.2.6 rendered\n%s", ours, v026)
-	}
-}
-
-// A wrong number runs an old database's disks in place of the current one's.
-func TestABirthIsFoundUnderItsNumberWithOrWithoutItsName(t *testing.T) {
-	u := config.Default()
-	u.Name, u.Archive.Store = "orders", "s"
-	births := map[string]cluster.Identity{
-		"first":             {Cluster: "a", Endpoint: "orders"},
-		"recovered":         {Cluster: "r", Endpoint: "orders", TakesOver: "a", Declared: []cluster.MemberID{"m"}},
-		foundingMark(u, 2):  {Cluster: "b", Endpoint: "orders", Follows: true},
-		foundingMark(u, 4):  {Cluster: "d", Endpoint: "orders", Name: "orders-4"},
-		"another database":  {Cluster: "x", Endpoint: "orders-5", Name: "orders-5"},
-		"another database2": {Cluster: "y", Endpoint: "stock", Name: "stock-3"},
-	}
-	nameBirths(u, births, nil)
-	got := numbered(u, births)
-	if len(got) != 2 || got[2].Cluster != "b" || got[4].Cluster != "d" {
-		t.Fatalf("numbered %v", got)
-	}
-	if n := numberOf("orders", births["recovered"]); n != 1 {
-		t.Errorf("a recovery of v0.2.6 is number %d, want 1", n)
-	}
-}
-
-// Giving up a build that lost nothing builds databases without end.
 func TestABuildIsStrandedOnlyByMachinesOfItsOwn(t *testing.T) {
 	membership := func(ids ...cluster.MemberID) cluster.Membership {
 		m, err := cluster.NewMembership(ids...)
@@ -183,7 +138,6 @@ func TestABuildIsStrandedOnlyByMachinesOfItsOwn(t *testing.T) {
 	}
 }
 
-// The data of whatever this names is deleted once its keep runs out.
 func TestOnlyABuildThatNothingRunsAndNoEndNamesIsAbandoned(t *testing.T) {
 	born := func(id cluster.ClusterID) cluster.Identity { return cluster.Identity{Cluster: id} }
 	at := line{

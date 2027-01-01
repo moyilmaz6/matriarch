@@ -17,7 +17,6 @@ func lost(ids ...cluster.MemberID) cluster.Rebuild {
 	}
 }
 
-// answered is an old disk that read the end and stopped.
 func answered(id cluster.MemberID, term cluster.Term, end cluster.Position) cluster.Status {
 	s := of("old", id)
 	s.History, s.Stopped = cluster.History{Term: term, End: end}, true
@@ -31,7 +30,6 @@ func rebuilding(self cluster.MemberID, log cluster.Log, waits []cluster.MemberID
 	return k
 }
 
-// Each case is the shortest way to lose a confirmed write that the model finds without the rule it is named by.
 func TestARebuildTakesTheFurthestHistoryInReach(t *testing.T) {
 	half := func(k founding.Knowledge) founding.Knowledge {
 		k.Place.Rebuild.Left.Before = append(k.Place.Rebuild.Left.Before, "half")
@@ -78,7 +76,6 @@ func TestARebuildTakesTheFurthestHistoryInReach(t *testing.T) {
 	}
 }
 
-// With every slot in use a rebuild of five begins smaller; waiting for a fifth empty disk would be for ever.
 func TestARebuildBeginsWithTheSlotsThereAre(t *testing.T) {
 	two := []cluster.MemberID{"a", "b"}
 	for name, tc := range map[string]struct {
@@ -125,7 +122,6 @@ func silent(id cluster.MemberID, late bool) founding.Disk {
 	return founding.Disk{Member: id, Node: "node-" + string(id), Late: late}
 }
 
-// A missing question leaves a lost database down, and a wrong one can make a person give up a machine that holds the newest writes.
 func TestEveryLossIsAskedAboutWithEveryMissingMachine(t *testing.T) {
 	stays := founding.Disk{Member: "x", Status: &cluster.Status{Member: "x"}}
 	handed := lossOf(3, silent("a", true), silent("b", true), answering("c", 3, 100))
@@ -177,7 +173,6 @@ func TestEveryLossIsAskedAboutWithEveryMissingMachine(t *testing.T) {
 	}
 }
 
-// Rule code: an answer to an earlier question would give up machines that came back, and a code that moves by itself can never be answered.
 func TestTheCodeChangesOnlyWhenTheDatabaseDid(t *testing.T) {
 	code := func(d founding.Day) string {
 		t.Helper()
@@ -233,7 +228,6 @@ func TestTheCodeChangesOnlyWhenTheDatabaseDid(t *testing.T) {
 	}
 }
 
-// Its writes cannot be used, and giving them up without a word would lose them in silence.
 func TestTheQuestionKnowsWhenAHalfBuiltUpgradeIsAhead(t *testing.T) {
 	for end, want := range map[cluster.Position]bool{0: false, 90: false, 200: true} {
 		d := lossOf(3, answering("a", 3, 100))

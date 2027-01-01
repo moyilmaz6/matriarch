@@ -7,7 +7,6 @@ import (
 	"github.com/moyilmaz6/matriarch/internal/cluster"
 )
 
-// rebuild founds the database that an answer named in the end of the one before it. That end is written, so nothing here can be taken back.
 func rebuild(k Knowledge) Decision {
 	r, marker := k.Place.Rebuild, k.Place.Identity
 	k.Intent = Intent{Kind: Recovering, Name: r.Answer.Name, Endpoint: k.Intent.Endpoint}
@@ -37,7 +36,6 @@ func rebuild(k Knowledge) Decision {
 	return claim(k)
 }
 
-// Empties is how many empty disks a rebuild begins with. It begins smaller where the machines it waits for hold the slots, and grows afterwards.
 func Empties(members int, source cluster.Source, waits []cluster.MemberID) int {
 	if source.Member != "" {
 		members--
@@ -45,7 +43,6 @@ func Empties(members int, source cluster.Source, waits []cluster.MemberID) int {
 	return min(members, cluster.MaxSlots-len(waits))
 }
 
-// sources is everything a founding may take its data from. Only a rebuild takes it from a disk, and one of one instance has all of it in the store.
 func sources(k Knowledge) []cluster.Source {
 	all, left := slices.Clone(k.Sources), k.Place.Rebuild.Left
 	if k.Members == 1 {
@@ -68,7 +65,6 @@ func holds(left cluster.Left, d cluster.Status) bool {
 	return ok
 }
 
-// DiskSource is a machine's disk as something to rebuild from.
 func DiskSource(left cluster.Left, d cluster.Status) (cluster.Source, bool) {
 	reach, ok := left.Holds(d.Cluster, d.History, d.Lineage)
 	if d.Cluster == "" || !ok || d.Marked || d.Unreadable || d.History == (cluster.History{}) {

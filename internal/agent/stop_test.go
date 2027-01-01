@@ -75,7 +75,6 @@ func (f *folder) Holds(context.Context, cluster.ClusterID) (cluster.Holds, error
 	return f.holds, f.err
 }
 
-// seconds runs a round every second and reads each end again every four.
 func seconds(t *testing.T, f *folder, round func(ctx context.Context, second int, s *agent.Stopping)) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
@@ -94,7 +93,6 @@ func seconds(t *testing.T, f *folder, round func(ctx context.Context, second int
 	})
 }
 
-// A database that ended elsewhere while it ran must not go on taking writes, and a store that is silent must not stop one.
 func TestTheEndIsReadAgainWhileItRuns(t *testing.T) {
 	f := &folder{err: cluster.ErrUnreachable}
 	seconds(t, f, func(ctx context.Context, second int, s *agent.Stopping) {
@@ -120,7 +118,6 @@ func TestTheEndIsReadAgainWhileItRuns(t *testing.T) {
 	})
 }
 
-// Opening earlier takes writes in a database whose start a lost machine would take with it, or beside the old one.
 func TestANewDatabaseOpensOnlyOnceTheStoreHoldsItsStart(t *testing.T) {
 	start := cluster.History{Term: 3, End: 200}
 	copied := cluster.Holds{Newest: cluster.Copy{Name: "first"}, Shipped: start}
@@ -147,7 +144,7 @@ func TestANewDatabaseOpensOnlyOnceTheStoreHoldsItsStart(t *testing.T) {
 			seconds(t, f, func(ctx context.Context, _ int, s *agent.Stopping) {
 				stopped, known := s.Stopped(ctx, "b")
 				if known && !s.Opened("b") {
-					s.Open(ctx, "b", start, cluster.Stopped{})
+					s.Open(ctx, "b", start, cluster.Stopped{Cluster: "a", HandedTo: "b"})
 				}
 				opened = opened || known && !stopped && s.Opened("b")
 			})

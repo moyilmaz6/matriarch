@@ -27,8 +27,7 @@ const StoreStandby = "store"
 
 const (
 	MaxReplicas = 5
-	// MaxSlots is how many disks of one cluster run at a time.
-	MaxSlots = 6
+	MaxSlots    = 6
 )
 
 type Upstream struct {

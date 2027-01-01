@@ -66,7 +66,6 @@ type Retirement struct {
 	Member MemberID
 }
 
-// Switched's End is the last record before it, and every write the application had a yes for is before that.
 type Switched struct {
 	To     Follows
 	Number uint64
@@ -74,7 +73,6 @@ type Switched struct {
 	Last   Position `json:",omitzero"`
 }
 
-// Serving's Ended is the end of the cluster that handed over, for when that one is lost before it wrote it.
 type Serving struct {
 	Number uint64
 	Ended  Stopped `json:",omitzero"`
@@ -323,7 +321,6 @@ func (l Log) SwitchAt() Position {
 	return 0
 }
 
-// Ended is the end of a cluster that handed over, as its own log says it.
 func (l Log) Ended() Stopped {
 	if !l.Handed() || l.Switched.To.Cluster != l.Follows().Cluster || l.Switched.Last == 0 {
 		return Stopped{}
